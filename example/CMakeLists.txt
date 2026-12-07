@@ -1,0 +1,11 @@
+# 获取当前目录下的所有源文件
+file(GLOB SRCS ${CMAKE_CURRENT_SOURCE_DIR}/testort.c)
+
+add_executable(testort ${SRCS}) # 可执行目标
+
+target_include_directories(testort PRIVATE ${ORT_DIR}/include)
+target_link_libraries(testort PRIVATE ${ORT_DIR}/lib/onnxruntime.lib)
+
+add_custom_command(TARGET testort POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+  ${ORT_DIR}/lib/onnxruntime.dll $<TARGET_FILE_DIR:testort>)

@@ -60,10 +60,59 @@ int main(void) {
     CHECK_ORT(ort->SessionGetOutputCount(session, &n_out));
     printf("inputs: %zu, outputs: %zu\n", n_in, n_out);
 
+    /* 5. 造一个假输入：1×3×48×320 的 float 张量 */
+    float input_data[1 * 3 * 48 * 320] = {0};
+
+    /* 6. 把裸数组包成 OrtValue（引擎认识的张量对象） */
+    OrtMemoryInfo* mem_info = NULL;
+    CHECK_ORT(ort->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &mem_info));
+
+    int64_t input_shape[4] = {1, 3, 48, 320};
+    OrtValue* input_tensor = NULL;
+    CHECK_ORT(ort->CreateTensorWithDataAsOrtValue(
+        mem_info, input_data, sizeof(input_data),
+        input_shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &input_tensor)
+    );
+
+    /* PS: 查真实的输入输出名字 */
+    OrtAllocator* allocator = NULL;
+    CHECK_ORT(ort->CreateAllocator(session, mem_info, &allocator));
+
+    for (size_t i = 0; i < n_in; i++) {
+        char* name = NULL;
+        CHECK_ORT(ort->SessionGetInputName(session, i, allocator, &name));
+        printf("input[%zu]: %s\n", i, name);
+        CHECK_ORT(ort->AllocatorFree(allocator, name));
+    }
+    for (size_t i = 0; i < n_out; i++) {
+        char* name = NULL;
+        CHECK_ORT(ort->SessionGetOutputName(session, i, allocator, &name));
+        printf("output[%zu]: %s\n", i, name);
+        CHECK_ORT(ort->AllocatorFree(allocator, name));
+    }
+
+    /* 7. 跑推理 */
+    const char* input_names[]  = {"x"};
+    const char* output_names[] = {"fetch_name_0"};
+    OrtValue* output_tensor = NULL;
+    CHECK_ORT(ort->Run(session, NULL, input_names, (const OrtValue* const*)&input_tensor,
+                    1, output_names, 1, &output_tensor));
+
+    /* 8. 看输出的形状 */
+    OrtTensorTypeAndShapeInfo* out_info = NULL;
+    CHECK_ORT(ort->GetTensorTypeAndShape(output_tensor, &out_info));
+    size_t out_dims = 0;
+    CHECK_ORT(ort->GetDimensionsCount(out_info, &out_dims));
+    int64_t dims[4] = {0};
+    CHECK_ORT(ort->GetDimensions(out_info, dims, out_dims));
+    printf("output shape: [%lld, %lld, %lld]\n", dims[0], dims[1], dims[2]);
+
     /* 收尾 */
     ort->ReleaseSession(session);
     ort->ReleaseSessionOptions(opts);
     ort->ReleaseEnv(env);
+
+
 
     return 0;
 }
