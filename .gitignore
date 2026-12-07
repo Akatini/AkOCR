@@ -13,5 +13,9 @@ CMakeFiles/
 *.ilk
 *.pdb
 
-# ORT 压缩包与已解压的 third_party/onnxruntime/ 重复，只留能用解压树
+# ORT 压缩包
 third_party/*.zip
+
+# 资源目录及其内容
+assets/*
+!assets/.gitkeep
