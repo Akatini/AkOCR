@@ -1,0 +1,17 @@
+# 构建输出
+/bin/
+/build/
+
+# 在源码目录内直接 configure 时 CMake 生成的（会刷出上千个文件）
+CMakeCache.txt
+CMakeFiles/
+
+# 编译/链接中间产物
+*.o
+*.obj
+*.exe
+*.ilk
+*.pdb
+
+# ORT 压缩包与已解压的 third_party/onnxruntime/ 重复，只留能用解压树
+third_party/*.zip
