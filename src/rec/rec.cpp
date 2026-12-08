@@ -5,8 +5,6 @@
 #include <stdlib.h>
 #include <fstream>
 
-#define STB_IMAGE_IMPLEMENTATION
-#include "stb/stb_image.h"
 
 TextRecognizer::TextRecognizer(const Ort::Env &env, const ORTCHAR_T *model_path,
                                const Ort::SessionOptions &options,
@@ -158,7 +156,7 @@ void load_image_as_tensor(const char *path, float *out, int W, int H) {
             size_t dst = (size_t)(top + y) * W + x;
 
             for (int c = 0; c < 3; c++) {
-                int pixel = img[src + c];
+                int pixel = img[src + c]; // RGB
                 if (invert) {
                     pixel = 255 - pixel;
                 }
