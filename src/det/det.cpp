@@ -137,6 +137,93 @@ DetProbabilityMap TextDetector::predict(const char *image_path) {
     };
 }
 
+struct DetBox {
+    int left;
+    int top;
+    int right;
+    int bottom;
+    std::size_t area;  // 连通区域里的像素数
+};
+
+// 查找概率矩阵中所有概率大于阈值的连通区域，返回所有连通区域的边界框
+static std::vector<DetBox> find_det_boxes(const DetProbabilityMap &map, float threshold) {
+    const auto width = static_cast<std::size_t>(map.width);
+    // BFS 遍历概率矩阵，找到所有概率大于阈值的连通区域
+    std::vector<unsigned char> visited(map.pixels.size(), 0);
+    std::vector<std::size_t> queue;
+    std::vector<DetBox> boxes;
+
+    for (std::size_t start = 0; start < map.pixels.size(); ++start) {
+        if (visited[start] || map.pixels[start] < threshold) {
+            continue;
+        }
+
+        const int start_x = static_cast<int>(start % width);
+        const int start_y = static_cast<int>(start / width);
+        DetBox box{start_x, start_y, start_x, start_y, 0};
+
+        queue.clear();
+        queue.push_back(start);
+        visited[start] = 1;
+
+        for (std::size_t head = 0; head < queue.size(); ++head) {
+            const int x = static_cast<int>(queue[head] % width);
+            const int y = static_cast<int>(queue[head] / width);
+
+            box.left = std::min(box.left, x);
+            box.top = std::min(box.top, y);
+            box.right = std::max(box.right, x);
+            box.bottom = std::max(box.bottom, y);
+
+            // 检查周围 8 个位置，斜着相接的亮点也归到同一区域。
+            for (int ny = std::max(0, y - 1); ny <= std::min(map.height - 1, y + 1); ++ny) {
+                for (int nx = std::max(0, x - 1); nx <= std::min(map.width - 1, x + 1); ++nx) {
+                    const auto next = static_cast<std::size_t>(ny) * width + nx;
+                    if (!visited[next] && map.pixels[next] >= threshold) {
+                        visited[next] = 1;
+                        queue.push_back(next);
+                    }
+                }
+            }
+        }
+
+        box.area = queue.size();
+        boxes.push_back(box);
+    }
+
+    return boxes;
+}
+
+// 把概率矩阵中的坐标映射到原图坐标
+static DetBox to_image_box(const DetBox &box, const DetProbabilityMap &map,
+                           int image_width, int image_height) {
+    const double scale_x = static_cast<double>(image_width) / map.width;
+    const double scale_y = static_cast<double>(image_height) / map.height;
+
+    return {
+        static_cast<int>(std::floor(box.left * scale_x)),
+        static_cast<int>(std::floor(box.top * scale_y)),
+        std::min(image_width, static_cast<int>(std::ceil((box.right + 1) * scale_x))),
+        std::min(image_height, static_cast<int>(std::ceil((box.bottom + 1) * scale_y))),
+        box.area
+    };
+}
+
+// 框体外扩，尽量遮罩句子整体
+static DetBox expand_image_box(DetBox box, int image_width, int image_height) {
+    const int box_width = box.right - box.left;
+    const int box_height = box.bottom - box.top;
+    const int short_side = std::min(box_width, box_height);
+    const double margin_ratio = 1.0 / 3.0;
+    const int margin = static_cast<int>(std::ceil(short_side * margin_ratio));
+
+    box.left = std::max(0, box.left - margin);
+    box.top = std::max(0, box.top - margin);
+    box.right = std::min(image_width, box.right + margin);
+    box.bottom = std::min(image_height, box.bottom + margin);
+    return box;
+}
+
 /** 测试用 */
 #ifdef AK_OCR_DET_TEST
 
@@ -223,8 +310,50 @@ int main(int argc, char **argv) {
         map.height, map.width, map.pixels.size());
     printf("det values: min=%.4f, max=%.4f\n", *min_value, *max_value);
     
-    if (!save_probability_bmp("bin/det_probability.bmp", map)) {
-        fprintf(stderr, "cannot write det probability image\n");
+    const auto boxes = find_det_boxes(map, 0.3f);
+    printf("det boxes: %zu\n", boxes.size());
+
+    for (const auto &box : boxes) {
+        printf("box: (%d, %d) -> (%d, %d), area=%zu\n",
+            box.left, box.top, box.right, box.bottom, box.area);
+    }
+
+    // 把概率矩阵中的框映射到原图坐标，并在原图上画出框
+    DetProbabilityMap preview{};
+    std::unique_ptr<unsigned char, decltype(&stbi_image_free)> gray(
+        stbi_load("assets/images/test.png", &preview.width, &preview.height, nullptr, 1),
+        stbi_image_free);
+
+    if (!gray) {
+        fprintf(stderr, "cannot load image for box preview\n");
+        return 1;
+    }
+
+    preview.pixels.resize(static_cast<std::size_t>(preview.width) * preview.height);
+    for (std::size_t i = 0; i < preview.pixels.size(); ++i) {
+        preview.pixels[i] = (gray.get()[i] / 255.0f) * 0.5f; // 原图灰度从 0～255 归一化到 0～1，再把亮度减半
+    }
+
+    for (const auto &box : boxes) {
+        const auto mapped = to_image_box(box, map, preview.width, preview.height);
+        const auto b = expand_image_box(mapped, preview.width, preview.height);
+        printf("image box: [%d, %d) x [%d, %d)\n", b.left, b.right, b.top, b.bottom);
+
+        // 每个框的四条边描成白色，便于观察检测结果
+        for (int x = b.left; x < b.right; ++x) {
+            preview.pixels[static_cast<std::size_t>(b.top) * preview.width + x] = 1.0f;
+            preview.pixels[static_cast<std::size_t>(b.bottom - 1) * preview.width + x] = 1.0f;
+        }
+        for (int y = b.top; y < b.bottom; ++y) {
+            const auto row = static_cast<std::size_t>(y) * preview.width;
+            preview.pixels[row + b.left] = 1.0f;
+            preview.pixels[row + b.right - 1] = 1.0f;
+        }
+    }
+
+    // 保存带框预览图
+    if (!save_probability_bmp("bin/det_boxes.bmp", preview)) {
+        fprintf(stderr, "cannot write det box preview\n");
         return 1;
     }
 
