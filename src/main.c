@@ -59,19 +59,42 @@ static int load_dict(const char* file) {
 /* 读图 + 缩放到 48×320 + 归一化，按 CHW 排进 out */
 static void load_image_as_tensor(const char *path, float *out, int W, int H) {
     int iw, ih, ch;
-    unsigned char *img = stbi_load(path, &iw, &ih, &ch, 3);  // 强制转 3 通道 RGB
-    if (!img) { printf("load image failed: %s\n", path); exit(1); }
-    
-    for (int c = 0; c < 3; c++) {
-        for (int y = 0; y < H; y++) {
-            for (int x = 0; x < W; x++) {
-                int sx = x * iw / W;              // 最近邻：按比例找原图像素
-                int sy = y * ih / H;
-                float v = img[(sy * iw + sx) * 3 + c] / 255.0f;
-                out[c * H * W + y * W + x] = (v - 0.5f) / 0.5f;  // 归一化到 -1~1
+    unsigned char *img = stbi_load(path, &iw, &ih, &ch, 3);
+    if (!img) {
+        printf("load image failed: %s\n", path);
+        exit(1);
+    }
+
+    double scale_w = (double)W / iw;
+    double scale_h = (double)H / ih;
+    double scale = scale_w < scale_h ? scale_w : scale_h;
+
+    int resized_w = (int)(iw * scale + 0.5);
+    int resized_h = (int)(ih * scale + 0.5);
+    if (resized_w < 1) resized_w = 1;
+    if (resized_h < 1) resized_h = 1;
+
+    int top = (H - resized_h) / 2;
+    size_t plane_size = (size_t)H * W;
+
+    for (size_t i = 0; i < 3 * plane_size; i++) {
+        out[i] = 0.0f;
+    }
+    // 上下居中填充、左对齐，剩余填 0（黑），与训练一致
+    for (int y = 0; y < resized_h; y++) {
+        int sy = (int)((size_t)y * ih / resized_h);
+        for (int x = 0; x < resized_w; x++) {
+            int sx = (int)((size_t)x * iw / resized_w);
+            size_t src = ((size_t)sy * iw + sx) * 3;
+            size_t dst = (size_t)(top + y) * W + x;
+
+            for (int c = 0; c < 3; c++) {
+                float v = img[src + c] / 255.0f;
+                out[c * plane_size + dst] = (v - 0.5f) / 0.5f;
             }
         }
     }
+
     stbi_image_free(img);
 }
 
