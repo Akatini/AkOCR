@@ -4,6 +4,9 @@
 
 #include <onnxruntime_c_api.h>
 
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb\stb_image.h"
+
 
 
 #define CHECK_ORT(call) do { \
@@ -18,6 +21,8 @@
 
 /* ---------- 路径工具 ---------- */
 static char g_project_dir[MAX_PATH];
+static char g_dict[20000][5];   // 每个字符最多 4 字节（UTF-8 汉字）+ \0
+static int g_dict_size = 0;
 
 static void init_project_dir(void) {
     GetModuleFileNameA(NULL, g_project_dir, MAX_PATH);
@@ -29,9 +34,58 @@ static void get_model_path(char *buf, size_t len, const char *file) {
     snprintf(buf, len, "%s\\assets\\models\\%s", g_project_dir, file);
 }
 
+static void get_dict_path(char *buf, size_t len, const char *file) {
+    snprintf(buf, len, "%s\\assets\\models\\%s", g_project_dir, file);
+}
 
+static int load_dict(const char* file) {
+    char dict_path[MAX_PATH];
+    snprintf(dict_path, MAX_PATH, "%s\\assets\\models\\%s", g_project_dir, file);
+    FILE *fp = fopen(dict_path, "rb");
+    if (!fp) { printf("dict not found\n"); return -1; }
+
+    char line[64];
+    while (fgets(line, sizeof(line), fp) && g_dict_size < 20000) {
+        size_t len = strlen(line);
+        if (len > 0 && line[len-1] == '\n') line[len-1] = '\0';   // 去掉换行
+        if (len > 0 && line[len-1] == '\r') line[len-1] = '\0';   // 兼容 Windows 换行
+        snprintf(g_dict[g_dict_size++], 5, "%s", line);
+    }
+    fclose(fp);
+    printf("dict size: %d\n", g_dict_size);
+    return g_dict_size;
+}
+
+/* 读图 + 缩放到 48×320 + 归一化，按 CHW 排进 out */
+static void load_image_as_tensor(const char *path, float *out, int W, int H) {
+    int iw, ih, ch;
+    unsigned char *img = stbi_load(path, &iw, &ih, &ch, 3);  // 强制转 3 通道 RGB
+    if (!img) { printf("load image failed: %s\n", path); exit(1); }
+    
+    for (int c = 0; c < 3; c++) {
+        for (int y = 0; y < H; y++) {
+            for (int x = 0; x < W; x++) {
+                int sx = x * iw / W;              // 最近邻：按比例找原图像素
+                int sy = y * ih / H;
+                float v = img[(sy * iw + sx) * 3 + c] / 255.0f;
+                out[c * H * W + y * W + x] = (v - 0.5f) / 0.5f;  // 归一化到 -1~1
+            }
+        }
+    }
+    stbi_image_free(img);
+}
+
+// 单个文件导入
+static void load_image(const char *file, float *out, int W, int H) {
+    char img_path[MAX_PATH];
+    snprintf(img_path, MAX_PATH, "%s\\assets\\images\\%s", g_project_dir, file);
+    load_image_as_tensor(img_path, out, W, H);
+    printf("image loaded: %s\n", img_path);
+}
 
 int main(void) {
+    SetConsoleOutputCP(CP_UTF8); // 终端输出转UTF-8
+
     init_project_dir();
 
     // ORT版本
@@ -43,12 +97,15 @@ int main(void) {
     /* 2. 会话选项：先用默认 */
     OrtSessionOptions* opts = NULL;
     CHECK_ORT(ort->CreateSessionOptions(&opts));
-    /* 3. 加载模型 */
+    /* 3. 加载 */
+    // 加载模型
     char model_path[MAX_PATH];
     get_model_path(model_path, MAX_PATH, "PP-OCRv5_server_rec_infer.onnx");
     wchar_t wpath[MAX_PATH]; // UTF-8 -> UTF-16(Win)
     MultiByteToWideChar(CP_UTF8, 0, model_path, -1, wpath, MAX_PATH);
     printf("model path: %s\n", model_path);
+    // 加载字典
+    if (load_dict("ppocrv5_dict.txt") < 0) return 1;
 
     OrtSession* session = NULL;
     CHECK_ORT(ort->CreateSession(env, wpath, opts, &session));
@@ -61,7 +118,8 @@ int main(void) {
     printf("inputs: %zu, outputs: %zu\n", n_in, n_out);
 
     /* 5. 造一个假输入：1×3×48×320 的 float 张量 */
-    float input_data[1 * 3 * 48 * 320] = {0};
+    float input_data[1 * 3 * 48 * 320];
+    load_image("test.png", input_data, 320, 48);
 
     /* 6. 把裸数组包成 OrtValue（引擎认识的张量对象） */
     OrtMemoryInfo* mem_info = NULL;
@@ -107,12 +165,33 @@ int main(void) {
     CHECK_ORT(ort->GetDimensions(out_info, dims, out_dims));
     printf("output shape: [%lld, %lld, %lld]\n", dims[0], dims[1], dims[2]);
 
+
+    /* 拿输出数据指针 + CTC 解码 */
+    float *out_data = NULL;
+    CHECK_ORT(ort->GetTensorMutableData(output_tensor, (void**)&out_data));
+
+    int T = (int)dims[1]; int C = (int)dims[2];         // 时间步、类别数（用实际打印的值）
+    int last = 0;                   // 上一步的编号，用于去重
+    printf("OCR result: ");
+    for (int t = 0; t < T; t++) {
+        int best = 0;
+        float best_p = out_data[t * C + 0];
+        for (int c = 1; c < C; c++) {           // argmax：找概率最大的字符
+            if (out_data[t * C + c] > best_p) {
+                best_p = out_data[t * C + c];
+                best = c;
+            }
+        }
+        if (best != 0 && best != last)          // 跳过空白符(0)和相邻重复
+            printf("%s", g_dict[best - 1]);       // 编号 i 对应字典第 i-1 行
+        last = best;
+    }
+    printf("\n");
+
     /* 收尾 */
     ort->ReleaseSession(session);
     ort->ReleaseSessionOptions(opts);
     ort->ReleaseEnv(env);
-
-
 
     return 0;
 }
