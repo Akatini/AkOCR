@@ -56,7 +56,32 @@ static int load_dict(const char* file) {
     return g_dict_size;
 }
 
-/* 读图 + 缩放到 48×320 + 归一化，按 CHW 排进 out */
+
+static int rgb_luma(const unsigned char *pixel) {
+    return (77 * pixel[0] + 150 * pixel[1] + 29 * pixel[2]) / 256;
+}
+
+/* 判断边框是否偏暗（黑底白字），是则返回 1 */
+static int has_dark_border(const unsigned char *img, int w, int h) {
+    unsigned long long sum = 0;
+    size_t stride = (size_t)w * 3;
+
+    for (int x = 0; x < w; x++) {
+        size_t col = (size_t)x * 3;
+        sum += rgb_luma(img + col);
+        sum += rgb_luma(img + (size_t)(h - 1) * stride + col);
+    }
+
+    for (int y = 0; y < h; y++) {
+        const unsigned char *row = img + (size_t)y * stride;
+        sum += rgb_luma(row);
+        sum += rgb_luma(row + stride - 3);
+    }
+
+    return sum < 128ULL * (2ULL * w + 2ULL * h);
+}
+
+/* 读图 + 按比例缩放补边 + 归一化，HWC 转 CHW 排进 out */
 static void load_image_as_tensor(const char *path, float *out, int W, int H) {
     int iw, ih, ch;
     unsigned char *img = stbi_load(path, &iw, &ih, &ch, 3);
@@ -64,6 +89,7 @@ static void load_image_as_tensor(const char *path, float *out, int W, int H) {
         printf("load image failed: %s\n", path);
         exit(1);
     }
+    int invert = has_dark_border(img, iw, ih);
 
     double scale_w = (double)W / iw;
     double scale_h = (double)H / ih;
@@ -89,7 +115,11 @@ static void load_image_as_tensor(const char *path, float *out, int W, int H) {
             size_t dst = (size_t)(top + y) * W + x;
 
             for (int c = 0; c < 3; c++) {
-                float v = img[src + c] / 255.0f;
+                int pixel = img[src + c];
+                if (invert) {
+                    pixel = 255 - pixel;
+                }
+                float v = pixel / 255.0f;
                 out[c * plane_size + dst] = (v - 0.5f) / 0.5f;
             }
         }
