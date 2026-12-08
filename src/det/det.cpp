@@ -133,7 +133,9 @@ DetProbabilityMap TextDetector::predict(const char *image_path) {
     return {
         static_cast<int>(dims[3]),
         static_cast<int>(dims[2]),
-        std::vector<float>(data, data + info.GetElementCount())
+        std::vector<float>(data, data + info.GetElementCount()),
+        input.image_width,
+        input.image_height
     };
 }
 
@@ -194,6 +196,24 @@ static std::vector<DetBox> find_det_boxes(const DetProbabilityMap &map, float th
     return boxes;
 }
 
+// 根据框体内概率统计得分
+static float score_det_box(const DetProbabilityMap &map, const DetBox &box) {
+    double sum = 0.0;
+
+    // 概率图上的 right 和 bottom 包含最后一个像素。
+    for (int y = box.top; y <= box.bottom; ++y) {
+        const auto row = static_cast<std::size_t>(y) * map.width;
+        for (int x = box.left; x <= box.right; ++x) {
+            sum += map.pixels[row + x];
+        }
+    }
+
+    const int box_width = box.right - box.left + 1;
+    const int box_height = box.bottom - box.top + 1;
+    const auto pixel_count = static_cast<std::size_t>(box_width) * box_height;
+    return static_cast<float>(sum / pixel_count);
+}
+
 // 把概率矩阵中的坐标映射到原图坐标
 static DetBox to_image_box(const DetBox &box, const DetProbabilityMap &map,
                            int image_width, int image_height) {
@@ -222,6 +242,33 @@ static DetBox expand_image_box(DetBox box, int image_width, int image_height) {
     box.right = std::min(image_width, box.right + margin);
     box.bottom = std::min(image_height, box.bottom + margin);
     return box;
+}
+
+std::vector<TextBox> TextDetector::detect(const char *image_path) {
+    constexpr float pixel_threshold = 0.30f;
+    constexpr float box_score_threshold = 0.60f;
+
+    const auto map = predict(image_path);
+    const auto candidates = find_det_boxes(map, pixel_threshold);
+
+    std::vector<TextBox> boxes;
+    for (const auto &candidate : candidates) {
+        const float score = score_det_box(map, candidate);
+        if (score < box_score_threshold) {
+            continue;
+        }
+
+        const auto mapped = to_image_box(
+            candidate, map, map.image_width, map.image_height);
+        const auto expanded = expand_image_box(
+            mapped, map.image_width, map.image_height);
+
+        boxes.push_back({
+            expanded.left, expanded.top, expanded.right, expanded.bottom, score
+        });
+    }
+
+    return boxes;
 }
 
 /** 测试用 */
@@ -292,58 +339,43 @@ int main(int argc, char **argv) {
 
     Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "det");
     Ort::SessionOptions options;
-    const Ort::Session session(env, model_path.c_str(), options);
     TextDetector detector(env, model_path.c_str(), options);
     detector.print_model_info();
 
-    const auto input = load_det_input("assets/images/test.png");
-    printf("image: %d x %d\n", input.image_width, input.image_height);
-    printf("det input: [1, 3, %d, %d], floats: %zu\n",
-       input.height, input.width, input.pixels.size());
-
-    const auto map = detector.predict("assets/images/test.png");
-    const auto [min_value, max_value] =
-        std::minmax_element(map.pixels.begin(), map.pixels.end()
-    );
-
-    printf("det output shape: [1, 1, %d, %d], floats: %zu\n",
-        map.height, map.width, map.pixels.size());
-    printf("det values: min=%.4f, max=%.4f\n", *min_value, *max_value);
-    
-    const auto boxes = find_det_boxes(map, 0.3f);
+    const char *image_path = "assets/images/test.png";
+    const auto boxes = detector.detect(image_path);
     printf("det boxes: %zu\n", boxes.size());
 
-    for (const auto &box : boxes) {
-        printf("box: (%d, %d) -> (%d, %d), area=%zu\n",
-            box.left, box.top, box.right, box.bottom, box.area);
-    }
-
-    // 把概率矩阵中的框映射到原图坐标，并在原图上画出框
+    // 读取原图，作为原图坐标下的画框底图。
     DetProbabilityMap preview{};
     std::unique_ptr<unsigned char, decltype(&stbi_image_free)> gray(
-        stbi_load("assets/images/test.png", &preview.width, &preview.height, nullptr, 1),
+        stbi_load(image_path, &preview.width, &preview.height, nullptr, 1),
         stbi_image_free);
 
     if (!gray) {
-        fprintf(stderr, "cannot load image for box preview\n");
+        fprintf(stderr, "cannot load image for box preview: %s\n", image_path);
         return 1;
     }
 
-    preview.pixels.resize(static_cast<std::size_t>(preview.width) * preview.height);
-    for (std::size_t i = 0; i < preview.pixels.size(); ++i) {
-        preview.pixels[i] = (gray.get()[i] / 255.0f) * 0.5f; // 原图灰度从 0～255 归一化到 0～1，再把亮度减半
+    const auto pixel_count = static_cast<std::size_t>(preview.width) * preview.height;
+    preview.pixels.resize(pixel_count);
+
+    for (std::size_t i = 0; i < pixel_count; ++i) {
+        const float normalized_gray = gray.get()[i] / 255.0f;
+        preview.pixels[i] = normalized_gray * 0.5f;
     }
 
-    for (const auto &box : boxes) {
-        const auto mapped = to_image_box(box, map, preview.width, preview.height);
-        const auto b = expand_image_box(mapped, preview.width, preview.height);
-        printf("image box: [%d, %d) x [%d, %d)\n", b.left, b.right, b.top, b.bottom);
+    for (const auto &b : boxes) {
+        printf("image box: [%d, %d) x [%d, %d), score=%.3f\n",
+            b.left, b.right, b.top, b.bottom, b.score);
 
-        // 每个框的四条边描成白色，便于观察检测结果
+        const auto top_row = static_cast<std::size_t>(b.top) * preview.width;
+        const auto bottom_row = static_cast<std::size_t>(b.bottom - 1) * preview.width;
         for (int x = b.left; x < b.right; ++x) {
-            preview.pixels[static_cast<std::size_t>(b.top) * preview.width + x] = 1.0f;
-            preview.pixels[static_cast<std::size_t>(b.bottom - 1) * preview.width + x] = 1.0f;
+            preview.pixels[top_row + x] = 1.0f;
+            preview.pixels[bottom_row + x] = 1.0f;
         }
+
         for (int y = b.top; y < b.bottom; ++y) {
             const auto row = static_cast<std::size_t>(y) * preview.width;
             preview.pixels[row + b.left] = 1.0f;
@@ -351,7 +383,6 @@ int main(int argc, char **argv) {
         }
     }
 
-    // 保存带框预览图
     if (!save_probability_bmp("bin/det_boxes.bmp", preview)) {
         fprintf(stderr, "cannot write det box preview\n");
         return 1;
