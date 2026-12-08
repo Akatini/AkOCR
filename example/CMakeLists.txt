@@ -1,5 +1,5 @@
 # 获取当前目录下的所有源文件
-file(GLOB SRCS ${CMAKE_CURRENT_SOURCE_DIR}/testort.c)
+file(GLOB SRCS ${CMAKE_CURRENT_SOURCE_DIR}/testort.cpp)
 
 add_executable(testort ${SRCS}) # 可执行目标
 

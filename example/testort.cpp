@@ -1,0 +1,82 @@
+#include <windows.h>
+#include <string.h>
+#include <stdio.h>
+
+#include <onnxruntime_cxx_api.h>
+
+/* ---------- 路径工具 ---------- */
+static char g_project_dir[MAX_PATH];
+
+static void init_project_dir(void) {
+    GetModuleFileNameA(NULL, g_project_dir, MAX_PATH);
+    *strrchr(g_project_dir, '\\') = '\0';   // 去掉 exe 名 → bin
+    *strrchr(g_project_dir, '\\') = '\0';   // 去掉 bin → 项目根
+}
+
+static void get_model_path(char *buf, size_t len, const char *file) {
+    snprintf(buf, len, "%s\\assets\\models\\%s", g_project_dir, file);
+}
+
+
+
+int main() try {
+    init_project_dir();
+
+    printf("ONNX Runtime API version: %u\n", ORT_API_VERSION);
+    Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "test");
+    Ort::SessionOptions opts;
+
+    char model_path[MAX_PATH];
+    get_model_path(model_path, MAX_PATH, "PP-OCRv5_server_rec_infer.onnx");
+    wchar_t wpath[MAX_PATH]; // UTF-8 -> UTF-16(Win)
+    if (MultiByteToWideChar(CP_UTF8, 0, model_path, -1, wpath, MAX_PATH) == 0) {
+        fprintf(stderr, "cannot convert model path: %s\n", model_path);
+        return 1;
+    }
+    printf("model path: %s\n", model_path);
+
+    Ort::Session session(env, wpath, opts);
+    printf("model loaded: %s\n", model_path);
+
+    /* 4. 验证：查模型的输入输出个数 */
+    const size_t n_in = session.GetInputCount();
+    const size_t n_out = session.GetOutputCount();
+    printf("inputs: %zu, outputs: %zu\n", n_in, n_out);
+    if (n_in != 1 || n_out != 1) {
+        fprintf(stderr, "expected one recognition input and one output\n");
+        return 1;
+    }
+
+    /* 5. 造一个假输入：1×3×48×320 的 float 张量 */
+    float input_data[1 * 3 * 48 * 320] = {0};
+
+    const auto mem_info = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+    const int64_t input_shape[] = {1, 3, 48, 320};
+    auto input_tensor = Ort::Value::CreateTensor<float>(
+        mem_info, input_data, sizeof(input_data) / sizeof(input_data[0]), input_shape, 4);
+
+    Ort::AllocatorWithDefaultOptions allocator;
+    const auto input_name = session.GetInputNameAllocated(0, allocator);
+    const auto output_name = session.GetOutputNameAllocated(0, allocator);
+    printf("input[0]: %s\n", input_name.get());
+    printf("output[0]: %s\n", output_name.get());
+
+    const char *input_names[] = {input_name.get()};
+    const char *output_names[] = {output_name.get()};
+    const auto outputs = session.Run(Ort::RunOptions{nullptr}, input_names,
+                                     &input_tensor, 1, output_names, 1);
+    const auto output_info = outputs.front().GetTensorTypeAndShapeInfo();
+    const auto dims = output_info.GetShape();
+    if (dims.size() != 3) {
+        fprintf(stderr, "expected a three-dimensional recognition output\n");
+        return 1;
+    }
+    printf("output shape: [%lld, %lld, %lld]\n",
+           static_cast<long long>(dims[0]), static_cast<long long>(dims[1]),
+           static_cast<long long>(dims[2]));
+
+    return 0;
+} catch (const Ort::Exception &error) {
+    fprintf(stderr, "ORT error: %s\n", error.what());
+    return 1;
+}
