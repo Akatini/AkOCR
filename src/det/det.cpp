@@ -11,6 +11,7 @@
 #ifdef AK_OCR_DET_TEST
 #include <windows.h>
 #include <filesystem>
+#include <fstream>
 #endif
 
 // 计算检测模型输入尺寸：长边不超 960，宽高对齐到 32 的倍数
@@ -98,9 +99,91 @@ void TextDetector::print_model_info() const {
     }
 }
 
+DetProbabilityMap TextDetector::predict(const char *image_path) {
+    auto input = load_det_input(image_path);
 
+    const auto memory_info = Ort::MemoryInfo::CreateCpu(
+        OrtArenaAllocator, OrtMemTypeDefault
+    );
+    const int64_t input_shape[] = {1, 3, input.height, input.width};
+    auto input_tensor = Ort::Value::CreateTensor<float>(
+        memory_info, input.pixels.data(), input.pixels.size(), input_shape, 4
+    );
 
+    Ort::AllocatorWithDefaultOptions allocator;
+    const auto input_name = session_.GetInputNameAllocated(0, allocator);
+    const auto output_name = session_.GetOutputNameAllocated(0, allocator);
+    const char *input_names[] = {input_name.get()};
+    const char *output_names[] = {output_name.get()};
+
+    const auto outputs = session_.Run(
+        Ort::RunOptions{nullptr}, input_names, &input_tensor, 1, output_names, 1);
+
+    const auto &output = outputs.front();
+    const auto info = output.GetTensorTypeAndShapeInfo();
+    const auto dims = info.GetShape();
+
+    if (dims.size() != 4 || dims[0] != 1 || dims[1] != 1 ||
+        dims[2] <= 0 || dims[3] <= 0 ||
+        info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+        throw std::runtime_error("expected float det output of shape [1, 1, H, W]");
+    }
+
+    const float *data = output.GetTensorData<float>();
+    return {
+        static_cast<int>(dims[3]),
+        static_cast<int>(dims[2]),
+        std::vector<float>(data, data + info.GetElementCount())
+    };
+}
+
+/** 测试用 */
 #ifdef AK_OCR_DET_TEST
+
+// 输出概率灰度图
+static bool save_probability_bmp(const char *path, const DetProbabilityMap &map) {
+    const unsigned row_bytes = (static_cast<unsigned>(map.width) * 3 + 3) & ~3u;
+    const unsigned pixel_bytes = row_bytes * static_cast<unsigned>(map.height);
+
+    unsigned char header[54] = {'B', 'M'};
+    const auto write_u32 = [&header](int offset, unsigned value) {
+        for (int i = 0; i < 4; ++i) {
+            header[offset + i] = static_cast<unsigned char>(value >> (8 * i));
+        }
+    };
+
+    write_u32(2, 54 + pixel_bytes);
+    write_u32(10, 54);  // 像素数据起始位置
+    write_u32(14, 40);  // DIB 头长度
+    write_u32(18, map.width);
+    write_u32(22, map.height);
+    header[26] = 1;    // 色彩平面数
+    header[28] = 24;   // 每像素 24 位
+    write_u32(34, pixel_bytes);
+
+    std::ofstream file(path, std::ios::binary);
+    if (!file) {
+        return false;
+    }
+
+    file.write(reinterpret_cast<const char *>(header), sizeof(header));
+    std::vector<char> row(row_bytes, 0);
+
+    // 正高度的 BMP 从底行开始存，每行补齐到 4 字节。
+    for (int y = map.height - 1; y >= 0; --y) {
+        for (int x = 0; x < map.width; ++x) {
+            const float p = map.pixels[static_cast<std::size_t>(y) * map.width + x];
+            const auto gray = static_cast<char>(std::clamp(p, 0.0f, 1.0f) * 255.0f + 0.5f);
+            const auto offset = static_cast<std::size_t>(x) * 3;
+            row[offset] = row[offset + 1] = row[offset + 2] = gray;
+        }
+        file.write(row.data(), row.size());
+    }
+
+    file.close();
+    return static_cast<bool>(file);
+}
+
 int main(int argc, char **argv) {
     wchar_t wpath[MAX_PATH];
     std::filesystem::path model_path;
@@ -123,13 +206,27 @@ int main(int argc, char **argv) {
     Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "det");
     Ort::SessionOptions options;
     const Ort::Session session(env, model_path.c_str(), options);
-    const TextDetector detector(env, model_path.c_str(), options);
+    TextDetector detector(env, model_path.c_str(), options);
     detector.print_model_info();
 
     const auto input = load_det_input("assets/images/test.png");
     printf("image: %d x %d\n", input.image_width, input.image_height);
     printf("det input: [1, 3, %d, %d], floats: %zu\n",
        input.height, input.width, input.pixels.size());
+
+    const auto map = detector.predict("assets/images/test.png");
+    const auto [min_value, max_value] =
+        std::minmax_element(map.pixels.begin(), map.pixels.end()
+    );
+
+    printf("det output shape: [1, 1, %d, %d], floats: %zu\n",
+        map.height, map.width, map.pixels.size());
+    printf("det values: min=%.4f, max=%.4f\n", *min_value, *max_value);
+    
+    if (!save_probability_bmp("bin/det_probability.bmp", map)) {
+        fprintf(stderr, "cannot write det probability image\n");
+        return 1;
+    }
 
     return 0;
 }
