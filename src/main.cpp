@@ -4,7 +4,7 @@
 
 #include <onnxruntime_cxx_api.h>
 
-#include "rec_preprocess.h"
+#include "rec/rec_preprocess.h"
 
 /* ---------- 路径工具 ---------- */
 static char g_project_dir[MAX_PATH];
