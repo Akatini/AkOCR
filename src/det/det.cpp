@@ -6,12 +6,17 @@
 #include <filesystem>
 #endif
 
+TextDetector::TextDetector(const Ort::Env &env, const ORTCHAR_T *model_path,
+                           const Ort::SessionOptions &options)
+    : session_(env, model_path, options) 
+{}
+
 // 查看检测模型信息
-void det_print_model_info(const Ort::Session &session) {
+void TextDetector::print_model_info() const {
     Ort::AllocatorWithDefaultOptions allocator;
-    const auto input_name = session.GetInputNameAllocated(0, allocator);
-    const auto output_name = session.GetOutputNameAllocated(0, allocator);
-    const auto input_type = session.GetInputTypeInfo(0);
+    const auto input_name = session_.GetInputNameAllocated(0, allocator);
+    const auto output_name = session_.GetOutputNameAllocated(0, allocator);
+    const auto input_type = session_.GetInputTypeInfo(0);
     const auto dims = input_type.GetTensorTypeAndShapeInfo().GetShape();
 
     printf("det input: %s\n", input_name.get());
@@ -49,7 +54,8 @@ int main(int argc, char **argv) try {
     Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "det");
     Ort::SessionOptions options;
     const Ort::Session session(env, model_path.c_str(), options);
-    det_print_model_info(session);
+    const TextDetector detector(env, model_path.c_str(), options);
+    detector.print_model_info();
     return 0;
 } catch (const Ort::Exception &error) {
     fprintf(stderr, "det error: %s\n", error.what());
