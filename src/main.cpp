@@ -1,101 +1,37 @@
 #include <windows.h>
+
 #include <cstdio>
 #include <exception>
-#include <string.h>
+#include <filesystem>
 
-#include <onnxruntime_cxx_api.h>
-
-#include "rec/rec.h"
-#include "det/det.h"
-#include "ocr/ocr.h"
-#include "ocr/reading_order.h"
-
-/* ---------- 路径工具 ---------- */
-static char g_project_dir[MAX_PATH];
-
-static bool init_project_dir() {
-    const DWORD length = GetModuleFileNameA(nullptr, g_project_dir, MAX_PATH);
-    if (length == 0 || length >= MAX_PATH) {
-        return false;
-    }
-
-    char *separator = strrchr(g_project_dir, '\\');
-    if (!separator) {
-        return false;
-    }
-    *separator = '\0';  // 去掉 exe 文件名
-
-    separator = strrchr(g_project_dir, '\\');
-    if (!separator) {
-        return false;
-    }
-    *separator = '\0';  // 去掉 bin
-
-    return true;
-}
-
-static void get_model_path(char *buf, size_t len, const char *file) {
-    snprintf(buf, len, "%s\\assets\\models\\%s", g_project_dir, file);
-}
-
-static void get_dict_path(char *buf, size_t len, const char *file) {
-    snprintf(buf, len, "%s\\assets\\models\\%s", g_project_dir, file);
-}
-
-static void get_image_path(char *buf, size_t len, const char *file) {
-    snprintf(buf, len, "%s\\assets\\images\\%s", g_project_dir, file);
-}
-
-/* Ort::Session 在 Windows 下要求宽字符模型路径 */
-static bool to_wide_path(const char *path, wchar_t *out, int out_len) {
-    return MultiByteToWideChar(CP_ACP, 0, path, -1, out, out_len) != 0;
-}
+#include "ocr/engine.h"
 
 int main() try {
     SetConsoleOutputCP(CP_UTF8);
 
-    if (!init_project_dir()) {
-        fprintf(stderr, "cannot determine project directory\n");
+    wchar_t exe_path[MAX_PATH];
+    const DWORD length = GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        std::fprintf(stderr, "cannot determine project directory\n");
         return 1;
     }
 
-    char rec_model_path[MAX_PATH];
-    char dict_path[MAX_PATH];
-    char image_path[MAX_PATH];
-    char det_model_path[MAX_PATH];
+    const auto project_dir = std::filesystem::path(exe_path).parent_path().parent_path();
+    const auto assets_dir = project_dir / "assets";
+    const auto models_dir = assets_dir / "models";
 
-    get_model_path(rec_model_path, sizeof(rec_model_path), "PP-OCRv5_server_rec_infer.onnx");
-    get_dict_path(dict_path, sizeof(dict_path), "ppocrv5_dict.txt");
-    get_image_path(image_path, sizeof(image_path), "test.png");
-    get_model_path(det_model_path, sizeof(det_model_path), "PP-OCRv5_server_det_infer.onnx");
-
-    wchar_t rec_model_wpath[MAX_PATH];
-    if (!to_wide_path(rec_model_path, rec_model_wpath, MAX_PATH)) {
-        fprintf(stderr, "cannot convert model path: %s\n", rec_model_path);
-        return 1;
-    }
-
-    wchar_t det_model_wpath[MAX_PATH];
-    if (!to_wide_path(det_model_path, det_model_wpath, MAX_PATH)) {
-        fprintf(stderr, "cannot convert model path: %s\n", det_model_path);
-        return 1;
-    }
-
-    Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "ak_ocr");
-    Ort::SessionOptions options;
-    TextRecognizer recognizer(env, rec_model_wpath, options, dict_path);
-
-    TextDetector detector(env, det_model_wpath, options);
-    OcrPipeline pipeline(detector, recognizer);
-    const auto page = pipeline.recognize_image(image_path);
-    const auto lines = reading_order(page);
-    const auto text = join_text_lines(page, lines);
-    if (!text.empty()) {
-        printf("%s\n", text.c_str());
+    OcrEngine engine({
+        models_dir / "PP-OCRv5_server_det_infer.onnx",
+        models_dir / "PP-OCRv5_server_rec_infer.onnx",
+        models_dir / "ppocrv5_dict.txt"
+    });
+    const auto result = engine.recognize(assets_dir / "images" / "test.png");
+    if (!result.text.empty()) {
+        std::printf("%s\n", result.text.c_str());
     }
 
     return 0;
 } catch (const std::exception &error) {
-    fprintf(stderr, "OCR error: %s\n", error.what());
+    std::fprintf(stderr, "OCR error: %s\n", error.what());
     return 1;
 }

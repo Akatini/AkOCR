@@ -1,6 +1,7 @@
 #pragma once
 
 #include <onnxruntime_cxx_api.h>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -12,7 +13,7 @@ struct RecognitionResult {
 class TextRecognizer {
 public:
     TextRecognizer(const Ort::Env &env, const ORTCHAR_T *model_path,
-                   const Ort::SessionOptions &options, const char *dict_path);
+                   const Ort::SessionOptions &options, const std::filesystem::path &dict_path);
 
     // 通过图片路径识别并返回纯文本。
     std::string recognize(const char *image_path);

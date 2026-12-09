@@ -1,10 +1,12 @@
 #include "ocr.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <memory>
 #include <stdexcept>
 #include <utility>
 
+#include "det/det.h"
 #include "image/crop.h"
 #include "rec/rec.h"
 #include "stb/stb_image.h"
@@ -81,18 +83,30 @@ static TextBox to_image_box(TextBox box, const TextBox &parent) {
 OcrPipeline::OcrPipeline(TextDetector &detector, TextRecognizer &recognizer)
     : detector_(detector), recognizer_(recognizer) {}
 
-OcrPage OcrPipeline::recognize_image(const char *image_path) {
+OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path) {
     constexpr float min_rec_score = 0.80f;
     constexpr int local_crop_margin = 4;
 
-    const auto boxes = detector_.detect(image_path);
+#ifdef _WIN32
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> source(
+        _wfopen(image_path.c_str(), L"rb"), std::fclose);
+#else
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> source(
+        std::fopen(image_path.c_str(), "rb"), std::fclose);
+#endif
+    if (!source) {
+        throw std::runtime_error("cannot open image: " + image_path.u8string());
+    }
+
     OcrPage page;
     std::unique_ptr<unsigned char, decltype(&stbi_image_free)> image(
-        stbi_load(image_path, &page.image_width, &page.image_height, nullptr, 3),
+        stbi_load_from_file(source.get(), &page.image_width, &page.image_height, nullptr, 3),
         stbi_image_free);
+    source.reset();
     if (!image) {
-        throw std::runtime_error(std::string("cannot load image for cropping: ") + image_path);
+        throw std::runtime_error("cannot decode image: " + image_path.u8string());
     }
+    const auto boxes = detector_.detect(image.get(), page.image_width, page.image_height);
 
     const auto recognize_crop = [&](const RgbImage &crop, const TextBox &detection,
                                     const OcrRect &crop_rect, bool from_local_detection) {

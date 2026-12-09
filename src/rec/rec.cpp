@@ -4,13 +4,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <fstream>
+#include <memory>
+#include <stdexcept>
 
 #include "stb/stb_image.h"
 
 
 TextRecognizer::TextRecognizer(const Ort::Env &env, const ORTCHAR_T *model_path,
                                const Ort::SessionOptions &options,
-                               const char *dict_path)
+                               const std::filesystem::path &dict_path)
     : session_(env, model_path, options) {
     if (session_.GetInputCount() != 1 || session_.GetOutputCount() != 1) {
         throw std::runtime_error("expected one recognition input and one output");
@@ -18,7 +20,7 @@ TextRecognizer::TextRecognizer(const Ort::Env &env, const ORTCHAR_T *model_path,
 
     std::ifstream file(dict_path, std::ios::binary);
     if (!file) {
-        throw std::runtime_error(std::string("cannot open dictionary: ") + dict_path);
+        throw std::runtime_error("cannot open dictionary: " + dict_path.u8string());
     }
 
     std::string line;
@@ -29,7 +31,7 @@ TextRecognizer::TextRecognizer(const Ort::Env &env, const ORTCHAR_T *model_path,
         dict_.push_back(line);
     }
     if (file.bad() || dict_.empty()) {
-        throw std::runtime_error(std::string("cannot read dictionary: ") + dict_path);
+        throw std::runtime_error("cannot read dictionary: " + dict_path.u8string());
     }
 
     dict_.push_back(" ");  // 最后一个识别类别对应半角空格

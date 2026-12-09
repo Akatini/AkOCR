@@ -284,6 +284,10 @@ std::vector<TextBox> TextDetector::detect(const char *image_path) {
     return boxes_from_map(predict(image_path), true);
 }
 
+std::vector<TextBox> TextDetector::detect(const unsigned char *rgb, int width, int height) {
+    return boxes_from_map(predict_rgb(rgb, width, height, 1.0), true);
+}
+
 std::vector<TextBox> TextDetector::detect_local(const unsigned char *rgb, int width, int height) {
     constexpr double local_scale = 3.0;
     return boxes_from_map(predict_rgb(rgb, width, height, local_scale), false);
