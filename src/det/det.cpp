@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "stb/stb_image.h"
+
 #ifdef AK_OCR_DET_TEST
 #include <windows.h>
 #include <filesystem>
@@ -16,21 +18,19 @@
 #endif
 
 // 计算检测模型输入尺寸：长边不超 960，宽高对齐到 32 的倍数
-static void get_det_input_size(int image_width, int image_height,
+static void get_det_input_size(int image_width, int image_height, double resize_scale,
                                int &input_width, int &input_height) {
     constexpr int max_side = 960;
     constexpr int alignment = 32; // Det下采样倍数
 
     const int long_side = std::max(image_width, image_height);
-    const double scale = std::min(1.0, static_cast<double>(max_side) / long_side);
+    const double scale = std::min(resize_scale, static_cast<double>(max_side) / long_side);
 
     input_width = alignment * std::max(
         1, static_cast<int>(std::lround(image_width * scale / alignment)));
     input_height = alignment * std::max(
         1, static_cast<int>(std::lround(image_height * scale / alignment)));
 }
-
-#include "stb/stb_image.h"
 
 struct DetInput {
     int image_width = 0;
@@ -40,21 +40,20 @@ struct DetInput {
     std::vector<float> pixels;
 };
 
-static DetInput load_det_input(const char *image_path) {
+static DetInput make_det_input(const unsigned char *rgb, int image_width, int image_height,
+                               double resize_scale) {
+    if (!rgb || image_width <= 0 || image_height <= 0) {
+        throw std::invalid_argument("invalid RGB image for detection");
+    }
+
     constexpr int channels = 3;
     constexpr float mean[] = {0.485f, 0.456f, 0.406f};
     constexpr float stddev[] = {0.229f, 0.224f, 0.225f};
 
     DetInput input;
-    using StbImage = std::unique_ptr<unsigned char, decltype(&stbi_image_free)>;
-    StbImage image(stbi_load(image_path, &input.image_width, &input.image_height,
-                           nullptr, channels), stbi_image_free);
-
-    if (!image) {
-        throw std::runtime_error(std::string("cannot load det image: ") + image_path);
-    }
-
-    get_det_input_size(input.image_width, input.image_height, input.width, input.height);
+    input.image_width = image_width;
+    input.image_height = image_height;
+    get_det_input_size(image_width, image_height, resize_scale, input.width, input.height);
     const auto plane_size = static_cast<std::size_t>(input.width) * input.height;
     input.pixels.resize(channels * plane_size);
 
@@ -66,7 +65,7 @@ static DetInput load_det_input(const char *image_path) {
             const auto dst = static_cast<std::size_t>(y) * input.width + x;
 
             for (int c = 0; c < channels; ++c) {
-                const float value = image.get()[src + (2 - c)] / 255.0f; // RGB -> BGR 并归一化
+                const float value = rgb[src + (2 - c)] / 255.0f; // RGB -> BGR 并归一化
                 input.pixels[c * plane_size + dst] = (value - mean[c]) / stddev[c]; // 标准化后的图像数据（3 通道，BGR，0 附近的浮点）
             }
         }
@@ -101,7 +100,19 @@ void TextDetector::print_model_info() const {
 }
 
 DetProbabilityMap TextDetector::predict(const char *image_path) {
-    auto input = load_det_input(image_path);
+    int width = 0;
+    int height = 0;
+    std::unique_ptr<unsigned char, decltype(&stbi_image_free)> image(
+        stbi_load(image_path, &width, &height, nullptr, 3), stbi_image_free);
+    if (!image) {
+        throw std::runtime_error(std::string("cannot load det image: ") + image_path);
+    }
+    return predict_rgb(image.get(), width, height, 1.0);
+}
+
+DetProbabilityMap TextDetector::predict_rgb(const unsigned char *rgb, int width, int height,
+                                            double resize_scale) {
+    auto input = make_det_input(rgb, width, height, resize_scale);
 
     const auto memory_info = Ort::MemoryInfo::CreateCpu(
         OrtArenaAllocator, OrtMemTypeDefault
@@ -245,11 +256,10 @@ static DetBox expand_image_box(DetBox box, int image_width, int image_height) {
     return box;
 }
 
-std::vector<TextBox> TextDetector::detect(const char *image_path) {
+static std::vector<TextBox> boxes_from_map(const DetProbabilityMap &map, bool expand_boxes) {
     constexpr float pixel_threshold = 0.30f;
     constexpr float box_score_threshold = 0.60f;
 
-    const auto map = predict(image_path);
     const auto candidates = find_det_boxes(map, pixel_threshold);
 
     std::vector<TextBox> boxes;
@@ -259,17 +269,24 @@ std::vector<TextBox> TextDetector::detect(const char *image_path) {
             continue;
         }
 
-        const auto mapped = to_image_box(
+        auto box = to_image_box(
             candidate, map, map.image_width, map.image_height);
-        const auto expanded = expand_image_box(
-            mapped, map.image_width, map.image_height);
-
-        boxes.push_back({
-            expanded.left, expanded.top, expanded.right, expanded.bottom, score
-        });
+        if (expand_boxes) {
+            box = expand_image_box(box, map.image_width, map.image_height);
+        }
+        boxes.push_back({box.left, box.top, box.right, box.bottom, score});
     }
 
     return boxes;
+}
+
+std::vector<TextBox> TextDetector::detect(const char *image_path) {
+    return boxes_from_map(predict(image_path), true);
+}
+
+std::vector<TextBox> TextDetector::detect_local(const unsigned char *rgb, int width, int height) {
+    constexpr double local_scale = 3.0;
+    return boxes_from_map(predict_rgb(rgb, width, height, local_scale), false);
 }
 
 /** 测试用 */
@@ -319,12 +336,19 @@ static bool save_probability_bmp(const char *path, const DetProbabilityMap &map)
     return static_cast<bool>(file);
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char **argv) try {
+    const bool local = argc > 1 && std::string(argv[1]) == "--local";
+    if (local && argc < 3) {
+        fprintf(stderr, "usage: det_test --local <crop_image> [model_path]\n");
+        return 1;
+    }
+    const char *image_path = local ? argv[2] : "assets/images/test.png";
+    const int model_arg = local ? 3 : 1;
     wchar_t wpath[MAX_PATH];
     std::filesystem::path model_path;
-    if (argc > 1) {
-        if (MultiByteToWideChar(CP_UTF8, 0, argv[1], -1, wpath, MAX_PATH) == 0) {
-            fprintf(stderr, "cannot convert model path: %s\n", argv[1]);
+    if (argc > model_arg) {
+        if (MultiByteToWideChar(CP_UTF8, 0, argv[model_arg], -1, wpath, MAX_PATH) == 0) {
+            fprintf(stderr, "cannot convert model path: %s\n", argv[model_arg]);
             return 1;
         }
         model_path = wpath;
@@ -343,11 +367,7 @@ int main(int argc, char **argv) {
     TextDetector detector(env, model_path.c_str(), options);
     detector.print_model_info();
 
-    const char *image_path = "assets/images/test.png";
-    const auto boxes = detector.detect(image_path);
-    printf("det boxes: %zu\n", boxes.size());
-
-    // 读取原图，作为原图坐标下的画框底图。
+    // 读取整图或裁图，作为对应坐标下的画框底图。
     DetProbabilityMap preview{};
     std::unique_ptr<unsigned char, decltype(&stbi_image_free)> rgb(
         stbi_load(image_path, &preview.width, &preview.height, nullptr, 3),
@@ -357,6 +377,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, "cannot load image for box preview: %s\n", image_path);
         return 1;
     }
+
+    const auto boxes = local
+        ? detector.detect_local(rgb.get(), preview.width, preview.height)
+        : detector.detect(image_path);
+    printf("%s: %d x %d, boxes: %zu\n",
+           local ? "local det" : "det", preview.width, preview.height, boxes.size());
 
     const auto pixel_count = static_cast<std::size_t>(preview.width) * preview.height;
     preview.pixels.resize(pixel_count);
@@ -369,8 +395,8 @@ int main(int argc, char **argv) {
         preview.pixels[i] = normalized_gray * 0.5f;
     }
 
-    // 临时：单独保存前两个框的裁图。灰度化只为复用 BMP 保存函数，crop.pixels 里仍是 RGB。
-    for (std::size_t i = 0; i < boxes.size(); ++i) {
+    // 仅在整图测试时导出裁图，保留局部测试的输入文件。
+    for (std::size_t i = 0; !local && i < boxes.size(); ++i) {
         const auto &box = boxes[i];
         const auto crop = crop_rgb(rgb.get(), preview.width, preview.height,
                                 box.left, box.top, box.right, box.bottom);
@@ -415,12 +441,16 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (!save_probability_bmp("bin/det_boxes.bmp", preview)) {
-        fprintf(stderr, "cannot write det box preview\n");
+    const char *preview_path = local ? "bin/det_local_boxes.bmp" : "bin/det_boxes.bmp";
+    if (!save_probability_bmp(preview_path, preview)) {
+        fprintf(stderr, "cannot write det box preview: %s\n", preview_path);
         return 1;
     }
 
     return 0;
+} catch (const std::exception &error) {
+    fprintf(stderr, "det error: %s\n", error.what());
+    return 1;
 }
 #endif
 

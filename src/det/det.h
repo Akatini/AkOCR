@@ -1,6 +1,7 @@
 #pragma once
 
 #include <onnxruntime_cxx_api.h>
+#include <vector>
 
 struct DetProbabilityMap {
     int width;
@@ -29,7 +30,12 @@ public:
     // 推理并返回文本框
     std::vector<TextBox> detect(const char *image_path);
 
+    // 放大紧密排列的 RGB 裁图进行检测，返回裁图坐标下外扩前的框。
+    std::vector<TextBox> detect_local(const unsigned char *rgb, int width, int height);
+
 private:
+    DetProbabilityMap predict_rgb(const unsigned char *rgb, int width, int height,
+                                  double resize_scale);
     Ort::Session session_;
 };
 
