@@ -12,6 +12,7 @@
 #include <windows.h>
 #include <filesystem>
 #include <fstream>
+#include "image/crop.h"
 #endif
 
 // 计算检测模型输入尺寸：长边不超 960，宽高对齐到 32 的倍数
@@ -348,11 +349,11 @@ int main(int argc, char **argv) {
 
     // 读取原图，作为原图坐标下的画框底图。
     DetProbabilityMap preview{};
-    std::unique_ptr<unsigned char, decltype(&stbi_image_free)> gray(
-        stbi_load(image_path, &preview.width, &preview.height, nullptr, 1),
+    std::unique_ptr<unsigned char, decltype(&stbi_image_free)> rgb(
+        stbi_load(image_path, &preview.width, &preview.height, nullptr, 3),
         stbi_image_free);
 
-    if (!gray) {
+    if (!rgb) {
         fprintf(stderr, "cannot load image for box preview: %s\n", image_path);
         return 1;
     }
@@ -361,8 +362,39 @@ int main(int argc, char **argv) {
     preview.pixels.resize(pixel_count);
 
     for (std::size_t i = 0; i < pixel_count; ++i) {
-        const float normalized_gray = gray.get()[i] / 255.0f;
+        const std::size_t offset = i * 3;
+        const float gray = (rgb.get()[offset] + rgb.get()[offset + 1] +
+                            rgb.get()[offset + 2]) / 3.0f;
+        const float normalized_gray = gray / 255.0f;
         preview.pixels[i] = normalized_gray * 0.5f;
+    }
+
+    // 临时：单独保存前两个框的裁图。灰度化只为复用 BMP 保存函数，crop.pixels 里仍是 RGB。
+    for (std::size_t i = 0; i < boxes.size(); ++i) {
+        const auto &box = boxes[i];
+        const auto crop = crop_rgb(rgb.get(), preview.width, preview.height,
+                                box.left, box.top, box.right, box.bottom);
+
+        DetProbabilityMap crop_preview{};
+        crop_preview.width = crop.width;
+        crop_preview.height = crop.height;
+        crop_preview.pixels.resize(crop.pixels.size() / 3);
+
+        for (std::size_t p = 0; p < crop_preview.pixels.size(); ++p) {
+            const std::size_t offset = p * 3;
+            const float gray = (crop.pixels[offset] + crop.pixels[offset + 1] +
+                                crop.pixels[offset + 2]) / 3.0f;
+            crop_preview.pixels[p] = gray / 255.0f;
+        }
+
+        const auto path = "bin/crop_" + std::to_string(i) + ".bmp";
+        if (!save_probability_bmp(path.c_str(), crop_preview)) {
+            fprintf(stderr, "cannot write crop preview: %s\n", path.c_str());
+            return 1;
+        }
+
+        printf("crop %zu: %d x %d, RGB bytes: %zu\n",
+            i, crop.width, crop.height, crop.pixels.size());
     }
 
     for (const auto &b : boxes) {
@@ -393,6 +425,6 @@ int main(int argc, char **argv) {
 #endif
 
 /**
- * g++ -std=c++17 '-D_stdcall=__attribute__((__stdcall__))' -DAK_OCR_DET_TEST src\det\det.cpp src\image\stb_image.cpp -o bin\det_test.exe -I third_party\onnxruntime\include -I third_party -L third_party\onnxruntime\lib -lonnxruntime
+ * g++ -std=c++17 '-D_stdcall=__attribute__((__stdcall__))' -DAK_OCR_DET_TEST src\det\det.cpp src\image\stb_image.cpp src\image\crop.cpp -o bin\det_test.exe -I src -I third_party\onnxruntime\include -I third_party -L third_party\onnxruntime\lib -lonnxruntime
  * 
  */

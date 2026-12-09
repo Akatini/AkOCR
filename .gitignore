@@ -19,3 +19,6 @@ third_party/*.zip
 # 资源目录及其内容
 assets/*
 !assets/.gitkeep
+
+# IDE
+.qoder/

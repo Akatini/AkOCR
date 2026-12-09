@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <fstream>
 
+#include "stb/stb_image.h"
+
 
 TextRecognizer::TextRecognizer(const Ort::Env &env, const ORTCHAR_T *model_path,
                                const Ort::SessionOptions &options,
