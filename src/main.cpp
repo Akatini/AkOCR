@@ -8,6 +8,7 @@
 #include "rec/rec.h"
 #include "det/det.h"
 #include "ocr/ocr.h"
+#include "ocr/reading_order.h"
 
 /* ---------- 路径工具 ---------- */
 static char g_project_dir[MAX_PATH];
@@ -87,26 +88,10 @@ int main() try {
     TextDetector detector(env, det_model_wpath, options);
     OcrPipeline pipeline(detector, recognizer);
     const auto page = pipeline.recognize_image(image_path);
-    printf("det boxes: %zu\n", page.regions.size());
-
-    for (std::size_t i = 0; i < page.regions.size(); ++i) {
-        const auto &region = page.regions[i];
-        for (std::size_t j = 0; j < region.recognitions.size(); ++j) {
-            const auto &result = region.recognitions[j];
-            if (!result.accepted) {
-                continue;
-            }
-
-            if (result.from_local_detection) {
-                const auto &crop = result.crop;
-                printf("box %zu.%zu [%d, %d) x [%d, %d), det=%.3f rec=%.3f text=%s\n",
-                       i, j, crop.left, crop.right, crop.top, crop.bottom,
-                       result.detection.score, result.rec_score, result.text.c_str());
-            } else {
-                printf("box %zu det=%.3f rec=%.3f text=%s\n",
-                       i, result.detection.score, result.rec_score, result.text.c_str());
-            }
-        }
+    const auto lines = reading_order(page);
+    const auto text = join_text_lines(page, lines);
+    if (!text.empty()) {
+        printf("%s\n", text.c_str());
     }
 
     return 0;
