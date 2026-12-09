@@ -31,16 +31,50 @@ TextRecognizer::TextRecognizer(const Ort::Env &env, const ORTCHAR_T *model_path,
     if (file.bad() || dict_.empty()) {
         throw std::runtime_error(std::string("cannot read dictionary: ") + dict_path);
     }
+
+    dict_.push_back(" ");  // 最后一个识别类别对应半角空格
 }
 
+
+static void rgb_as_tensor(const unsigned char *img, int iw, int ih,
+                          float *out, int W, int H);
+
 std::string TextRecognizer::recognize(const char *image_path) {
+    int width = 0;
+    int height = 0;
+    std::unique_ptr<unsigned char, decltype(&stbi_image_free)> image(
+        stbi_load(image_path, &width, &height, nullptr, 3),
+        stbi_image_free);
+
+    if (!image) {
+        throw std::runtime_error(std::string("cannot load rec image: ") + image_path);
+    }
+
+    return recognize(image.get(), width, height);
+}
+
+std::string TextRecognizer::recognize(const unsigned char *rgb,
+                                      int image_width, int image_height) {
+    return recognize_with_score(rgb, image_width, image_height).text;
+}
+
+RecognitionResult TextRecognizer::recognize_with_score(const unsigned char *rgb,
+                                      int image_width, int image_height) {
+    // 基本参数校验：识别接口要求合法的三通道 RGB 图像。
+    if (!rgb || image_width <= 0 || image_height <= 0) {
+        throw std::invalid_argument("invalid RGB image for recognition");
+    }
+
+    // 识别模型的固定输入尺寸：NCHW = [1, 3, 48, 320]。
+    // rgb_as_tensor 负责缩放、居中补边、归一化以及 HWC -> CHW 转换。
     constexpr int width = 320;
     constexpr int height = 48;
     constexpr int channels = 3;
 
     float input_data[channels * height * width];
-    load_image_as_tensor(image_path, input_data, width, height);
+    rgb_as_tensor(rgb, image_width, image_height, input_data, width, height);
 
+    // 创建 CPU 输入 tensor。input_data 在本次 Run 调用期间保持有效。
     const auto memory_info = Ort::MemoryInfo::CreateCpu(
         OrtArenaAllocator, OrtMemTypeDefault
     );
@@ -49,6 +83,7 @@ std::string TextRecognizer::recognize(const char *image_path) {
         memory_info, input_data, channels * height * width, input_shape, 4
     );
 
+    // ONNX Runtime 需要输入输出名称；名称由 allocator 管理生命周期。
     Ort::AllocatorWithDefaultOptions allocator;
     const auto input_name = session_.GetInputNameAllocated(0, allocator);
     const auto output_name = session_.GetOutputNameAllocated(0, allocator);
@@ -59,6 +94,8 @@ std::string TextRecognizer::recognize(const char *image_path) {
         Ort::RunOptions{nullptr}, input_names, &input_tensor, 1, output_names, 1
     );
 
+    // 识别模型的输出应为 [1, T, C]：
+    // T 表示时间步/序列长度，C 表示字符类别数（包含 CTC blank）。
     const auto &output = outputs.front();
     const auto output_info = output.GetTensorTypeAndShapeInfo();
     const auto dims = output_info.GetShape();
@@ -72,18 +109,32 @@ std::string TextRecognizer::recognize(const char *image_path) {
     const auto class_count = static_cast<std::size_t>(dims[2]);
 
     std::string text;
+    double score_sum = 0.0;
+    std::size_t emitted_count = 0;
+
+    // CTC 贪心解码时，需要和“上一时间步的原始 argmax 标签”比较，
+    // 而不是和“上一次实际追加的字符”比较。last 包含 blank 标签 0。
     std::size_t last = 0;
 
     for (std::size_t t = 0; t < time_steps; ++t) {
         const float *scores = data + t * class_count;
-        std::size_t best = 0;
 
+        // CTC 解码只需要每帧的 argmax；无需先做 softmax，
+        // 因为 softmax 不改变每一帧最大值对应的类别。
+        std::size_t best = 0;
         for (std::size_t c = 1; c < class_count; ++c) {
             if (scores[c] > scores[best]) {
                 best = c;
             }
         }
 
+        // CTC greedy 解码规则：
+        // 1. 合并连续相同的原始标签；
+        // 2. 删除 blank（类别 0）。
+        //
+        // 因此只有“当前帧不是 blank”且“当前标签不同于上一帧标签”时才输出。
+        // 若相同字符中间夹了 blank，例如 A blank A，则上一帧标签为 blank，
+        // 后一个 A 会再次被输出，符合 CTC 规则。
         if (best != 0 && best != last) {
             const auto index = best - 1;
             if (index >= dict_.size()) {
@@ -91,12 +142,19 @@ std::string TextRecognizer::recognize(const char *image_path) {
                     "recognition class missing from dictionary: " + std::to_string(best));
             }
             text += dict_[index];
+            score_sum += scores[best];
+            ++emitted_count;
         }
 
+        // 保存本帧原始 argmax（包括 blank），供下一帧做连续标签合并。
         last = best;
     }
 
-    return text;
+    const float mean_score = emitted_count > 0
+                            ? static_cast<float>(score_sum / emitted_count)
+                            : 0.0f;
+
+    return {text, mean_score};
 }
 
 /** 缩放并反色 */
@@ -124,14 +182,10 @@ static int has_dark_border(const unsigned char *img, int w, int h) {
     return sum < 128ULL * (2ULL * w + 2ULL * h);
 }
 
-/* 读图 + 按比例缩放补边 + 归一化，HWC 转 CHW 排进 out */
-void load_image_as_tensor(const char *path, float *out, int W, int H) {
-    int iw, ih, ch;
-    unsigned char *img = stbi_load(path, &iw, &ih, &ch, 3);
-    if (!img) {
-        printf("load image failed: %s\n", path);
-        exit(1);
-    }
+
+/* 按比例缩放补边 + 归一化，HWC 转 CHW 排进 out */
+static void rgb_as_tensor(const unsigned char *img, int iw, int ih,
+                          float *out, int W, int H) {
     int invert = has_dark_border(img, iw, ih);
 
     double scale_w = (double)W / iw;
@@ -167,6 +221,4 @@ void load_image_as_tensor(const char *path, float *out, int W, int H) {
             }
         }
     }
-
-    stbi_image_free(img);
 }

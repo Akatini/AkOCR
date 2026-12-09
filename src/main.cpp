@@ -4,10 +4,14 @@
 #include <string.h>
 #include <stdio.h>
 #include <filesystem>
+#include <memory>
 
 #include <onnxruntime_cxx_api.h>
 
 #include "rec/rec.h"
+#include "det/det.h"
+#include "image/crop.h"
+#include "stb/stb_image.h"
 
 /* ---------- 路径工具 ---------- */
 static char g_project_dir[MAX_PATH];
@@ -47,6 +51,11 @@ static void get_image_path(char *buf, size_t len, const char *file) {
     snprintf(buf, len, "%s\\assets\\images\\%s", g_project_dir, file);
 }
 
+/* Ort::Session 在 Windows 下要求宽字符模型路径 */
+static bool to_wide_path(const char *path, wchar_t *out, int out_len) {
+    return MultiByteToWideChar(CP_ACP, 0, path, -1, out, out_len) != 0;
+}
+
 int main() {
     SetConsoleOutputCP(CP_UTF8);
 
@@ -55,25 +64,62 @@ int main() {
         return 1;
     }
 
-    char model_path[MAX_PATH];
+    char rec_model_path[MAX_PATH];
     char dict_path[MAX_PATH];
     char image_path[MAX_PATH];
+    char det_model_path[MAX_PATH];
 
-    get_model_path(model_path, sizeof(model_path), "PP-OCRv5_server_rec_infer.onnx");
+    get_model_path(rec_model_path, sizeof(rec_model_path), "PP-OCRv5_server_rec_infer.onnx");
     get_dict_path(dict_path, sizeof(dict_path), "ppocrv5_dict.txt");
     get_image_path(image_path, sizeof(image_path), "test.png");
+    get_model_path(det_model_path, sizeof(det_model_path), "PP-OCRv5_server_det_infer.onnx");
 
-    wchar_t model_wpath[MAX_PATH];
-    if (MultiByteToWideChar(CP_ACP, 0, model_path, -1, model_wpath, MAX_PATH) == 0) {
-        fprintf(stderr, "cannot convert model path: %s\n", model_path);
+    wchar_t rec_model_wpath[MAX_PATH];
+    if (!to_wide_path(rec_model_path, rec_model_wpath, MAX_PATH)) {
+        fprintf(stderr, "cannot convert model path: %s\n", rec_model_path);
+        return 1;
+    }
+
+    wchar_t det_model_wpath[MAX_PATH];
+    if (!to_wide_path(det_model_path, det_model_wpath, MAX_PATH)) {
+        fprintf(stderr, "cannot convert model path: %s\n", det_model_path);
         return 1;
     }
 
     Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "ak_ocr");
     Ort::SessionOptions options;
-    TextRecognizer recognizer(env, model_wpath, options, dict_path);
+    TextRecognizer recognizer(env, rec_model_wpath, options, dict_path);
 
-    const std::string text = recognizer.recognize(image_path);
-    printf("OCR result: %s\n", text.c_str());
+    TextDetector detector(env, det_model_wpath, options);
+    const auto boxes = detector.detect(image_path);
+    printf("det boxes: %zu\n", boxes.size());
+
+    int image_width = 0;
+    int image_height = 0;
+    std::unique_ptr<unsigned char, decltype(&stbi_image_free)> image(
+        stbi_load(image_path, &image_width, &image_height, nullptr, 3),
+        stbi_image_free);
+
+    if (!image) {
+        fprintf(stderr, "cannot load image for cropping: %s\n", image_path);
+        return 1;
+    }
+
+    constexpr float min_rec_score = 0.80f; // rec置信度阈值
+    for (std::size_t i = 0; i < boxes.size(); ++i) {
+        const auto &box = boxes[i];
+        const auto crop = crop_rgb(image.get(), image_width, image_height,
+                                box.left, box.top, box.right, box.bottom);
+        const auto result = recognizer.recognize_with_score(
+            crop.pixels.data(), crop.width, crop.height);
+            
+        if (result.text.empty() || result.score < min_rec_score) {
+            continue;
+        }    
+
+        printf("box %zu det=%.3f rec=%.3f text=%s\n",
+               i, box.score, result.score,
+               result.text.empty() ? "<blank>" : result.text.c_str());
+    }
     return 0;
 }

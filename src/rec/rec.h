@@ -4,12 +4,25 @@
 #include <string>
 #include <vector>
 
+struct RecognitionResult {
+    std::string text;
+    float score;
+};
+
 class TextRecognizer {
 public:
     TextRecognizer(const Ort::Env &env, const ORTCHAR_T *model_path,
                    const Ort::SessionOptions &options, const char *dict_path);
 
+    // 通过图片路径识别并返回纯文本。
     std::string recognize(const char *image_path);
+
+    // 通过 RGB 图像数据识别并返回纯文本。
+    std::string recognize(const unsigned char *rgb, int image_width, int image_height);
+    
+    // 通过 RGB 图像数据识别并返回带置信度的结果。
+    RecognitionResult recognize_with_score(const unsigned char *rgb,
+                                       int image_width, int image_height); 
 
 private:
     Ort::Session session_;
