@@ -11,6 +11,20 @@
 #include "rec/rec.h"
 #include "stb/stb_image.h"
 
+template <typename Function>
+static auto measure_stage(OcrStageTiming *timing, Function run) {
+    if (!timing) {
+        return run();
+    }
+
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    auto result = run();
+    timing->elapsed += Clock::now() - start;
+    ++timing->calls;
+    return result;
+}
+
 static std::vector<TextBox> group_local_boxes(const std::vector<TextBox> &boxes) {
     struct TextRow {
         TextBox anchor;
@@ -83,7 +97,7 @@ static TextBox to_image_box(TextBox box, const TextBox &parent) {
 OcrPipeline::OcrPipeline(TextDetector &detector, TextRecognizer &recognizer)
     : detector_(detector), recognizer_(recognizer) {}
 
-OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path) {
+OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, OcrTimings *timings) {
     constexpr float min_rec_score = 0.80f;
     constexpr int local_crop_margin = 4;
 
@@ -106,12 +120,15 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path) {
     if (!image) {
         throw std::runtime_error("cannot decode image: " + image_path.u8string());
     }
-    const auto boxes = detector_.detect(image.get(), page.image_width, page.image_height);
+    const auto boxes = measure_stage(timings ? &timings->page_detection : nullptr, [&] {
+        return detector_.detect(image.get(), page.image_width, page.image_height);
+    });
 
     const auto recognize_crop = [&](const RgbImage &crop, const TextBox &detection,
                                     const OcrRect &crop_rect, bool from_local_detection) {
-        auto result = recognizer_.recognize_with_score(
-            crop.pixels.data(), crop.width, crop.height);
+        auto result = measure_stage(timings ? &timings->recognition : nullptr, [&] {
+            return recognizer_.recognize_with_score(crop.pixels.data(), crop.width, crop.height);
+        });
         const bool accepted = !result.text.empty() && result.score >= min_rec_score;
         return OcrRecognition{
             detection, crop_rect, std::move(result.text), result.score, accepted,
@@ -124,8 +141,9 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path) {
         OcrRegion region{box, {}, {}};
         const auto crop = crop_rgb(image.get(), page.image_width, page.image_height,
                                    box.left, box.top, box.right, box.bottom);
-        const auto local_boxes = detector_.detect_local(
-            crop.pixels.data(), crop.width, crop.height);
+        const auto local_boxes = measure_stage(timings ? &timings->local_detection : nullptr, [&] {
+            return detector_.detect_local(crop.pixels.data(), crop.width, crop.height);
+        });
 
         for (const auto &local_box : local_boxes) {
             region.local_detections.push_back(to_image_box(local_box, box));

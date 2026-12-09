@@ -9,3 +9,10 @@ target_link_libraries(testort PRIVATE ${ORT_DIR}/lib/onnxruntime.lib)
 add_custom_command(TARGET testort POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
   ${ORT_DIR}/lib/onnxruntime.dll $<TARGET_FILE_DIR:testort>)
+
+add_executable(ocr_benchmark ocr_benchmark.cpp)
+target_link_libraries(ocr_benchmark PRIVATE ak_ocr_lib)
+
+add_custom_command(TARGET ocr_benchmark POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+  "${ORT_DIR}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:ocr_benchmark>")
