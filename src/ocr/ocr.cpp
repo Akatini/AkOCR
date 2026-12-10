@@ -96,7 +96,7 @@ static TextBox to_image_box(TextBox box, const TextBox &parent) {
     return box;
 }
 
-static bool edge_has_strokes(const RgbImage &crop, int left, int right) {
+static bool range_has_strokes(const RgbImage &crop, int left, int right) {
     constexpr int min_contrast = 32;
     const int min_columns = std::max(2, crop.height / 5);
     const auto stride = static_cast<std::size_t>(crop.width) * 3;
@@ -125,6 +125,19 @@ static bool edge_has_strokes(const RgbImage &crop, int left, int right) {
     return false;
 }
 
+static bool has_uncovered_strokes(const RgbImage &crop,
+                                  std::vector<std::pair<int, int>> &covered_spans) {
+    std::sort(covered_spans.begin(), covered_spans.end());
+    int covered_right = 0;
+    for (const auto &[left, right] : covered_spans) {
+        if (range_has_strokes(crop, covered_right, left)) {
+            return true;
+        }
+        covered_right = std::max(covered_right, right);
+    }
+    return range_has_strokes(crop, covered_right, crop.width);
+}
+
 static std::size_t non_space_characters(std::string_view text) {
     std::size_t count = 0;
     while (!text.empty()) {
@@ -151,6 +164,7 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
     constexpr float min_rec_score = 0.80f;
     constexpr int local_crop_margin = 4;
     constexpr int long_line_aspect_ratio = 14;
+    constexpr double short_box_max_score_drop = 0.04;
 
 #ifdef _WIN32
     std::unique_ptr<std::FILE, decltype(&std::fclose)> source(
@@ -200,10 +214,9 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
             region.local_detections.push_back(to_image_box(local_box, box));
         }
 
-        bool recognized_local_text = false;
-        int covered_left = crop.width;
-        int covered_right = 0;
+        std::vector<std::pair<int, int>> covered_spans;
         std::size_t local_character_count = 0;
+        double local_score_sum = 0.0;
         const auto groups = group_local_boxes(local_boxes);
         for (const auto &local_box : groups) {
             const int left = std::max(0, local_box.left - local_crop_margin);
@@ -217,25 +230,28 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
             auto recognition = recognize_crop(
                 local_crop, to_image_box(local_box, box), crop_rect, true);
             if (recognition.accepted) {
-                recognized_local_text = true;
-                covered_left = std::min(covered_left, left);
-                covered_right = std::max(covered_right, right);
-                local_character_count += non_space_characters(recognition.text);
+                covered_spans.emplace_back(left, right);
+                const auto count = non_space_characters(recognition.text);
+                local_character_count += count;
+                local_score_sum += static_cast<double>(recognition.rec_score) * count;
             }
             region.recognitions.push_back(std::move(recognition));
         }
 
-        // 只在长行的未覆盖边缘检查笔画，短标签继续由局部框去除图标。
-        const bool uncovered_edge = recognized_local_text &&
-            crop.width / crop.height >= long_line_aspect_ratio &&
-            (edge_has_strokes(crop, 0, covered_left) ||
-             edge_has_strokes(crop, covered_right, crop.width));
-        if (!recognized_local_text || uncovered_edge) {
+        // 一级框的两端和相邻裁图之间都可能有未识别的笔画。
+        const bool uncovered_text = !covered_spans.empty() &&
+            has_uncovered_strokes(crop, covered_spans);
+        if (covered_spans.empty() || uncovered_text) {
             const OcrRect crop_rect{box.left, box.top, box.right, box.bottom};
             auto parent = recognize_crop(crop, box, crop_rect, false);
-            if (uncovered_edge) {
+            if (uncovered_text) {
+                const bool long_line = crop.width / crop.height >= long_line_aspect_ratio;
+                // 短框容易把图标认成额外字符，一级结果的分数应接近局部结果。
+                const bool score_is_close = (parent.rec_score + short_box_max_score_drop) *
+                    local_character_count >= local_score_sum;
                 parent.accepted = parent.accepted &&
-                    non_space_characters(parent.text) > local_character_count;
+                    non_space_characters(parent.text) > local_character_count &&
+                    (long_line || score_is_close);
                 if (parent.accepted) {
                     for (auto &recognition : region.recognitions) {
                         recognition.accepted = false;
