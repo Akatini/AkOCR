@@ -1,0 +1,5 @@
+tencent_ocr:
+  secret_id: ""
+  secret_key: ""
+  region: ""
+  timeout_seconds: 15
