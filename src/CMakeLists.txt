@@ -11,6 +11,9 @@ target_include_directories(ak_ocr_lib
     PRIVATE "${ORT_DIR}/include" "${CMAKE_SOURCE_DIR}/third_party"
 )
 target_link_libraries(ak_ocr_lib PRIVATE "${ORT_DIR}/lib/onnxruntime.lib" Threads::Threads)
+if(WIN32)
+  target_link_libraries(ak_ocr_lib PRIVATE dxgi)
+endif()
 
 add_executable(ak_ocr main.cpp)
 target_link_libraries(ak_ocr PRIVATE ak_ocr_lib)

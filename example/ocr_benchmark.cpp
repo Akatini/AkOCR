@@ -1,6 +1,4 @@
 #include <windows.h>
-#include <dxgi.h>
-#include <wrl/client.h>
 
 #include <algorithm>
 #include <array>
@@ -81,22 +79,16 @@ static void print_result(const char *name, const BenchmarkResult &result) {
     std::fflush(stdout);
 }
 
-static std::string adapter_name(int device_id) {
-    Microsoft::WRL::ComPtr<IDXGIFactory> factory;
-    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
-    DXGI_ADAPTER_DESC description{};
-    if (FAILED(CreateDXGIFactory(IID_PPV_ARGS(factory.GetAddressOf()))) ||
-        FAILED(factory->EnumAdapters(static_cast<UINT>(device_id), adapter.GetAddressOf())) ||
-        FAILED(adapter->GetDesc(&description))) {
-        throw std::runtime_error("cannot find DXGI adapter " + std::to_string(device_id));
+static void print_device(const OcrEngine &engine, const char *requested) {
+    const auto &device = engine.active_device();
+    std::printf("Requested device: %s\n", requested);
+    if (device.provider == OcrExecutionProvider::directml) {
+        std::printf("Active device: DirectML adapter %d (%s)\n", device.device_id, device.name.c_str());
+    } else {
+        std::printf("Active device: CPU\n");
     }
-
-    char name[512]{};
-    if (WideCharToMultiByte(CP_UTF8, 0, description.Description, -1, name, sizeof(name),
-                            nullptr, nullptr) == 0) {
-        throw std::runtime_error("cannot encode DXGI adapter name");
-    }
-    return name;
+    std::printf("Rec worker limit: %zu\n", engine.rec_worker_count());
+    std::fflush(stdout);
 }
 
 static void compare_gpu_backend(const OcrModelPaths &paths, const std::filesystem::path &images,
@@ -105,10 +97,8 @@ static void compare_gpu_backend(const OcrModelPaths &paths, const std::filesyste
     std::array<BenchmarkResult, names.size()> gpu_results;
     const OcrCpuOptions cpu_options{1, 0};
     {
-        const auto name = adapter_name(device_id);
-        std::printf("\nDirectML adapter %d: %s (one rec worker)\n", device_id, name.c_str());
-        std::fflush(stdout);
         OcrEngine gpu(paths, cpu_options, {OcrExecutionProvider::directml, device_id});
+        print_device(gpu, "gpu");
         for (std::size_t i = 0; i < names.size(); ++i) {
             gpu_results[i] = measure_image(gpu, images / names[i]);
             print_result(names[i], gpu_results[i]);
@@ -137,11 +127,27 @@ int main(int argc, char **argv) try {
 
     const bool compare_cpu = argc > 1 && std::string_view(argv[1]) == "--compare-cpu";
     const bool compare_gpu = argc > 1 && std::string_view(argv[1]) == "--compare-gpu";
-    if (argc > 4 || (compare_gpu && argc > 3) || (argc > 1 && !compare_cpu && !compare_gpu)) {
+    const bool select_device = argc > 1 && std::string_view(argv[1]) == "auto";
+    if (argc > 4 || ((compare_gpu || select_device) && argc > 3) ||
+        (argc > 1 && !compare_cpu && !compare_gpu && !select_device)) {
         throw std::invalid_argument(
-            "usage: ocr_benchmark [--compare-cpu [rec_intra_op_threads [rec_workers|auto]]"
+            "usage: ocr_benchmark [auto [cpu|gpu] | --compare-cpu [rec_intra_op_threads [rec_workers|auto]]"
             " | --compare-gpu [dxgi_adapter]]");
     }
+    OcrDeviceOptions device;
+    const char *requested_device = "cpu";
+    if (select_device) {
+        requested_device = argc == 3 ? argv[2] : "auto";
+        const std::string_view value(requested_device);
+        if (argc == 2) {
+            device.provider = OcrExecutionProvider::automatic;
+        } else if (value == "gpu") {
+            device.provider = OcrExecutionProvider::directml;
+        } else if (value != "cpu") {
+            throw std::invalid_argument("auto accepts cpu or gpu as the device parameter");
+        }
+    }
+
     int device_id = 0;
     if (compare_gpu && argc == 3) {
         const std::string_view value(argv[2]);
@@ -199,11 +205,9 @@ int main(int argc, char **argv) try {
     }
     if (!compare_cpu) {
         const auto load_start = Clock::now();
-        OcrEngine engine(paths);
+        OcrEngine engine(paths, {}, device);
         std::printf("Model initialization: %.2f ms\n", milliseconds(Clock::now() - load_start));
-        std::printf("CPU rec worker limit: %zu (auto); ORT rec intra-op threads: default (0)\n",
-                    engine.rec_worker_count());
-        std::fflush(stdout);
+        print_device(engine, requested_device);
         for (const auto *name : {"test1.png", "test2.png", "test3.png", "test4.png"}) {
             print_result(name, measure_image(engine, images / name));
         }

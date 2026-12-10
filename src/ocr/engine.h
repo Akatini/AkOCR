@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <string>
 
 #include "result.h"
 #include "timings.h"
@@ -20,12 +21,19 @@ struct OcrCpuOptions {
 
 enum class OcrExecutionProvider {
     cpu,
-    directml
+    directml,
+    automatic
 };
 
 struct OcrDeviceOptions {
     OcrExecutionProvider provider = OcrExecutionProvider::cpu;
-    int device_id = 0; // DirectML 使用 DXGI 适配器编号
+    int device_id = -1; // -1 自动选显卡，其他非负值为 DXGI 适配器编号
+};
+
+struct OcrDeviceInfo {
+    OcrExecutionProvider provider;
+    int device_id; // CPU 为 -1
+    std::string name; // UTF-8
 };
 
 class OcrEngine {
@@ -33,6 +41,8 @@ public:
     explicit OcrEngine(const OcrModelPaths &paths, const OcrCpuOptions &cpu = {},
                        const OcrDeviceOptions &device = {});
     ~OcrEngine();
+
+    const OcrDeviceInfo &active_device() const noexcept;
 
     // 页面实际使用的工作线程数还会受一级框数量限制。
     std::size_t rec_worker_count() const noexcept;
