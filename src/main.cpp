@@ -25,7 +25,7 @@ int main() try {
         models_dir / "PP-OCRv5_server_rec_infer.onnx",
         models_dir / "ppocrv5_dict.txt"
     });
-    const auto result = engine.recognize(assets_dir / "images" / "test.png");
+    const auto result = engine.recognize(assets_dir / "images" / "test3.png");
     if (!result.text.empty()) {
         std::printf("%s\n", result.text.c_str());
     }
