@@ -2,10 +2,15 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
 
 #include "ocr/engine.h"
 
@@ -15,8 +20,92 @@ static double milliseconds(Clock::duration elapsed) {
     return std::chrono::duration<double, std::milli>(elapsed).count();
 }
 
-int main() try {
+constexpr std::size_t runs = 3;
+
+struct BenchmarkResult {
+    OcrResult ocr;
+    std::array<OcrTimings, runs> samples;
+};
+
+static BenchmarkResult measure_image(OcrEngine &engine, const std::filesystem::path &image_path) {
+    BenchmarkResult result;
+    const auto warmup = engine.recognize(image_path);
+    for (auto &sample : result.samples) {
+        result.ocr = engine.recognize(image_path, sample);
+        if (result.ocr.text != warmup.text) {
+            throw std::runtime_error("OCR text changed between runs: " + image_path.u8string());
+        }
+    }
+    std::sort(result.samples.begin(), result.samples.end(), [](const OcrTimings &a, const OcrTimings &b) {
+        return a.total < b.total;
+    });
+    return result;
+}
+
+static void print_result(const char *name, const BenchmarkResult &result) {
+    const auto &ocr = result.ocr;
+    const auto &samples = result.samples;
+    const auto &median = samples[runs / 2];
+    const auto other = median.total - median.page_detection.elapsed -
+                       median.local_detection.elapsed - median.recognition_wall;
+    const auto &rec = median.rec_detail;
+    const auto rec_other = median.recognition.elapsed - rec.preprocessing -
+                           rec.inference - rec.decoding;
+
+    std::size_t fragments = 0;
+    for (const auto &line : ocr.lines) {
+        fragments += line.size();
+    }
+
+    std::printf("\n%s (%d x %d), %zu lines, %zu fragments\n",
+                name, ocr.page.image_width, ocr.page.image_height, ocr.lines.size(), fragments);
+    std::printf("Total: %.2f ms (%.2f-%.2f ms)\n", milliseconds(median.total),
+                milliseconds(samples.front().total), milliseconds(samples.back().total));
+    std::printf("Page det: %.2f ms (%zu calls)\n",
+                milliseconds(median.page_detection.elapsed), median.page_detection.calls);
+    std::printf("Local det: %.2f ms (%zu calls)\n",
+                milliseconds(median.local_detection.elapsed), median.local_detection.calls);
+    std::printf("Rec phase wall time: %.2f ms\n", milliseconds(median.recognition_wall));
+    std::printf("Rec accumulated: %.2f ms (%zu crops)\n",
+                milliseconds(median.recognition.elapsed), median.recognition.calls);
+    std::printf("  Preprocess: %.2f ms\n", milliseconds(rec.preprocessing));
+    std::printf("  Run: %.2f ms (%zu calls), including %.2f ms on %zu multi-window crops\n",
+                milliseconds(rec.inference), rec.inference_calls,
+                milliseconds(rec.multi_window_inference), rec.multi_window_crops);
+    std::printf("  Decode: %.2f ms\n", milliseconds(rec.decoding));
+    std::printf("  Rec other: %.2f ms\n", milliseconds(rec_other));
+    std::printf("Other: %.2f ms\n", milliseconds(other));
+    std::printf("%s\n", ocr.text.c_str());
+    std::fflush(stdout);
+}
+
+int main(int argc, char **argv) try {
     SetConsoleOutputCP(CP_UTF8);
+
+    const bool compare_cpu = argc > 1 && std::string_view(argv[1]) == "--compare-cpu";
+    if (argc > 4 || (argc > 1 && !compare_cpu)) {
+        throw std::invalid_argument(
+            "usage: ocr_benchmark [--compare-cpu [rec_intra_op_threads [rec_workers]]]");
+    }
+    int rec_threads = 4;
+    if (argc >= 3) {
+        const std::string_view value(argv[2]);
+        const auto end = value.data() + value.size();
+        const auto parsed = std::from_chars(value.data(), end, rec_threads);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || rec_threads < 0) {
+            throw std::invalid_argument(
+                "rec_intra_op_threads must be a non-negative integer (0 uses the ORT default)");
+        }
+    }
+    std::size_t compare_workers = 2;
+    if (argc == 4) {
+        const std::string_view value(argv[3]);
+        const auto end = value.data() + value.size();
+        const auto parsed = std::from_chars(value.data(), end, compare_workers);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || compare_workers < 2) {
+            throw std::invalid_argument("rec_workers must be an integer of at least 2 for comparison");
+        }
+    }
 
     wchar_t exe_path[MAX_PATH];
     const DWORD length = GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
@@ -28,62 +117,54 @@ int main() try {
     const auto assets = std::filesystem::path(exe_path).parent_path().parent_path() / "assets";
     const auto models = assets / "models";
 
-    const auto load_start = Clock::now();
-    OcrEngine engine({
+    const OcrModelPaths paths{
         models / "PP-OCRv5_server_det_infer.onnx",
         models / "PP-OCRv5_server_rec_infer.onnx",
         models / "ppocrv5_dict.txt"
-    });
-    std::printf("Model initialization: %.2f ms\n", milliseconds(Clock::now() - load_start));
-    constexpr std::size_t runs = 3;
+    };
+    const auto images = assets / "images";
     std::printf("Per image: 1 warm-up, %zu timed runs; stages from the median-total run.\n", runs);
-    std::fflush(stdout);
 
-    for (const char *name : {"test1.png", "test2.png", "test3.png", "test4.png"}) {
-        const auto image_path = assets / "images" / name;
-        engine.recognize(image_path);
-
-        std::array<OcrTimings, runs> samples;
-        OcrResult result;
-        for (auto &sample : samples) {
-            result = engine.recognize(image_path, sample);
-        }
-
-        std::sort(samples.begin(), samples.end(), [](const OcrTimings &a, const OcrTimings &b) {
-            return a.total < b.total;
-        });
-        const auto &median = samples[runs / 2];
-        const auto other = median.total - median.page_detection.elapsed -
-                           median.local_detection.elapsed - median.recognition.elapsed;
-        const auto &rec = median.rec_detail;
-        const auto rec_other = median.recognition.elapsed - rec.preprocessing -
-                               rec.inference - rec.decoding;
-
-        std::size_t fragments = 0;
-        for (const auto &line : result.lines) {
-            fragments += line.size();
-        }
-
-        std::printf("\n%s (%d x %d), %zu lines, %zu fragments\n",
-                    name, result.page.image_width, result.page.image_height,
-                    result.lines.size(), fragments);
-        std::printf("Total: %.2f ms (%.2f-%.2f ms)\n", milliseconds(median.total),
-                    milliseconds(samples.front().total), milliseconds(samples.back().total));
-        std::printf("Page det: %.2f ms (%zu calls)\n",
-                    milliseconds(median.page_detection.elapsed), median.page_detection.calls);
-        std::printf("Local det: %.2f ms (%zu calls)\n",
-                    milliseconds(median.local_detection.elapsed), median.local_detection.calls);
-        std::printf("Rec: %.2f ms (%zu crops)\n",
-                    milliseconds(median.recognition.elapsed), median.recognition.calls);
-        std::printf("  Preprocess: %.2f ms\n", milliseconds(rec.preprocessing));
-        std::printf("  Run: %.2f ms (%zu calls), including %.2f ms on %zu multi-window crops\n",
-                    milliseconds(rec.inference), rec.inference_calls,
-                    milliseconds(rec.multi_window_inference), rec.multi_window_crops);
-        std::printf("  Decode: %.2f ms\n", milliseconds(rec.decoding));
-        std::printf("  Rec other: %.2f ms\n", milliseconds(rec_other));
-        std::printf("Other: %.2f ms\n", milliseconds(other));
-        std::printf("%s\n", result.text.c_str());
+    if (!compare_cpu) {
+        const auto load_start = Clock::now();
+        OcrEngine engine(paths);
+        std::printf("Model initialization: %.2f ms\n", milliseconds(Clock::now() - load_start));
         std::fflush(stdout);
+        for (const auto *name : {"test1.png", "test2.png", "test3.png", "test4.png"}) {
+            print_result(name, measure_image(engine, images / name));
+        }
+        return 0;
+    }
+
+    constexpr std::array<const char *, 2> names{"test1.png", "test3.png"};
+    std::array<BenchmarkResult, names.size()> baseline;
+    const std::string thread_label = rec_threads == 0 ? "default (0)" : std::to_string(rec_threads);
+    std::printf("CPU comparison: 1 vs %zu rec workers; ORT rec intra-op threads: %s\n",
+                compare_workers, thread_label.c_str());
+    for (const auto workers : {std::size_t{1}, compare_workers}) {
+        OcrEngine engine(paths, {workers, rec_threads});
+        std::printf("\nCPU rec workers: %zu; ORT rec intra-op threads: %s\n",
+                    workers, thread_label.c_str());
+        std::fflush(stdout);
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            auto result = measure_image(engine, images / names[i]);
+            print_result(names[i], result);
+            if (workers == 1) {
+                baseline[i] = std::move(result);
+                continue;
+            }
+            const auto &before = baseline[i];
+            const auto &serial = before.samples[runs / 2];
+            const auto &parallel = result.samples[runs / 2];
+            if (result.ocr.text != before.ocr.text ||
+                parallel.recognition.calls != serial.recognition.calls ||
+                parallel.rec_detail.inference_calls != serial.rec_detail.inference_calls) {
+                throw std::runtime_error("OCR output or recognition work differs between worker counts");
+            }
+            std::printf("Comparison %s: %.2fx page speed, identical text and inference counts\n",
+                        names[i], milliseconds(serial.total) / milliseconds(parallel.total));
+            std::fflush(stdout);
+        }
     }
     return 0;
 } catch (const std::exception &error) {

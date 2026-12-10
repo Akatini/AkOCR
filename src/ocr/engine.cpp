@@ -1,25 +1,39 @@
 #include "engine.h"
 
+#include <stdexcept>
+
 #include "det/det.h"
 #include "ocr.h"
 #include "reading_order.h"
 #include "rec/rec.h"
 
+static Ort::SessionOptions make_rec_options(const OcrCpuOptions &cpu) {
+    if (cpu.rec_workers == 0 || cpu.rec_intra_op_threads < 0) {
+        throw std::invalid_argument("invalid CPU recognition thread settings");
+    }
+    Ort::SessionOptions options;
+    if (cpu.rec_intra_op_threads != 0) {
+        options.SetIntraOpNumThreads(cpu.rec_intra_op_threads);
+    }
+    return options;
+}
+
 struct OcrEngine::Impl {
-    explicit Impl(const OcrModelPaths &paths)
-        : detector(env, paths.detector.c_str(), options),
-          recognizer(env, paths.recognizer.c_str(), options, paths.dictionary),
-          pipeline(detector, recognizer) {}
+    Impl(const OcrModelPaths &paths, const OcrCpuOptions &cpu)
+        : rec_options(make_rec_options(cpu)),
+          detector(env, paths.detector.c_str(), Ort::SessionOptions{}),
+          recognizer(env, paths.recognizer.c_str(), rec_options, paths.dictionary),
+          pipeline(detector, recognizer, cpu.rec_workers) {}
 
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "ak_ocr"};
-    Ort::SessionOptions options;
+    Ort::SessionOptions rec_options;
     TextDetector detector;
     TextRecognizer recognizer;
     OcrPipeline pipeline;
 };
 
-OcrEngine::OcrEngine(const OcrModelPaths &paths)
-    : impl_(std::make_unique<Impl>(paths)) {}
+OcrEngine::OcrEngine(const OcrModelPaths &paths, const OcrCpuOptions &cpu)
+    : impl_(std::make_unique<Impl>(paths, cpu)) {}
 
 OcrEngine::~OcrEngine() = default;
 

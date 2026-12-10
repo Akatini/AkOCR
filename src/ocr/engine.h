@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <filesystem>
 #include <memory>
 
@@ -12,9 +13,14 @@ struct OcrModelPaths {
     std::filesystem::path dictionary;
 };
 
+struct OcrCpuOptions {
+    std::size_t rec_workers = 1;
+    int rec_intra_op_threads = 0; // 0 使用 ONNX Runtime 的默认设置
+};
+
 class OcrEngine {
 public:
-    explicit OcrEngine(const OcrModelPaths &paths);
+    explicit OcrEngine(const OcrModelPaths &paths, const OcrCpuOptions &cpu = {});
     ~OcrEngine();
 
     // 每次调用返回独立的一页结果。一个引擎可串行识别多张图片。

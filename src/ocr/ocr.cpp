@@ -1,8 +1,10 @@
 #include "ocr.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <future>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
@@ -157,8 +159,8 @@ static std::size_t non_space_characters(std::string_view text) {
     return count;
 }
 
-OcrPipeline::OcrPipeline(TextDetector &detector, TextRecognizer &recognizer)
-    : detector_(detector), recognizer_(recognizer) {}
+OcrPipeline::OcrPipeline(TextDetector &detector, TextRecognizer &recognizer, std::size_t rec_workers)
+    : detector_(detector), recognizer_(recognizer), rec_workers_(rec_workers) {}
 
 OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, OcrTimings *timings) {
     constexpr float min_rec_score = 0.80f;
@@ -190,11 +192,12 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
     });
 
     const auto recognize_crop = [&](const RgbImage &crop, const TextBox &detection,
-                                    const OcrRect &crop_rect, bool from_local_detection) {
-        auto result = measure_stage(timings ? &timings->recognition : nullptr, [&] {
+                                    const OcrRect &crop_rect, bool from_local_detection,
+                                    OcrTimings *worker_timings) {
+        auto result = measure_stage(worker_timings ? &worker_timings->recognition : nullptr, [&] {
             return recognizer_.recognize_with_score(
                 crop.pixels.data(), crop.width, crop.height,
-                timings ? &timings->rec_detail : nullptr);
+                worker_timings ? &worker_timings->rec_detail : nullptr);
         });
         const bool accepted = !result.text.empty() && result.score >= min_rec_score;
         return OcrRecognition{
@@ -203,6 +206,8 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
         };
     };
 
+    std::vector<std::vector<TextBox>> groups_by_region;
+    groups_by_region.reserve(boxes.size());
     page.regions.reserve(boxes.size());
     for (const auto &box : boxes) {
         OcrRegion region{box, {}, {}};
@@ -215,12 +220,19 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
         for (const auto &local_box : local_boxes) {
             region.local_detections.push_back(to_image_box(local_box, box));
         }
+        groups_by_region.push_back(group_local_boxes(local_boxes));
+        page.regions.push_back(std::move(region));
+    }
 
+    const auto recognize_region = [&](std::size_t index, OcrTimings *worker_timings) {
+        auto &region = page.regions[index];
+        const auto &box = region.detection;
+        const auto crop = crop_rgb(image.get(), page.image_width, page.image_height,
+                                   box.left, box.top, box.right, box.bottom);
         std::vector<std::pair<int, int>> covered_spans;
         std::size_t local_character_count = 0;
         double local_score_sum = 0.0;
-        const auto groups = group_local_boxes(local_boxes);
-        for (const auto &local_box : groups) {
+        for (const auto &local_box : groups_by_region[index]) {
             const int left = std::max(0, local_box.left - local_crop_margin);
             const int top = std::max(0, local_box.top - local_crop_margin);
             const int right = std::min(crop.width, local_box.right + local_crop_margin);
@@ -230,7 +242,7 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
             const OcrRect crop_rect{box.left + left, box.top + top,
                                     box.left + right, box.top + bottom};
             auto recognition = recognize_crop(
-                local_crop, to_image_box(local_box, box), crop_rect, true);
+                local_crop, to_image_box(local_box, box), crop_rect, true, worker_timings);
             if (recognition.accepted) {
                 covered_spans.emplace_back(left, right);
                 const auto count = non_space_characters(recognition.text);
@@ -245,7 +257,7 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
             has_uncovered_strokes(crop, covered_spans);
         if (covered_spans.empty() || uncovered_text) {
             const OcrRect crop_rect{box.left, box.top, box.right, box.bottom};
-            auto parent = recognize_crop(crop, box, crop_rect, false);
+            auto parent = recognize_crop(crop, box, crop_rect, false, worker_timings);
             if (uncovered_text) {
                 const bool long_line = crop.width / crop.height >= long_line_aspect_ratio;
                 // 短框容易把图标认成额外字符，一级结果的分数应接近局部结果。
@@ -263,7 +275,56 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
             region.recognitions.push_back(std::move(parent));
         }
 
-        page.regions.push_back(std::move(region));
+    };
+
+    if (page.regions.empty()) {
+        return page;
+    }
+    using Clock = std::chrono::steady_clock;
+    const auto rec_start = timings ? Clock::now() : Clock::time_point{};
+    const auto worker_count = std::min(rec_workers_, page.regions.size());
+    if (worker_count == 1) {
+        for (std::size_t index = 0; index < page.regions.size(); ++index) {
+            recognize_region(index, timings);
+        }
+    } else {
+        // 任务只写入自己的一级框，完成顺序不影响原来的框编号。
+        std::atomic<std::size_t> next_region{0};
+        std::vector<OcrTimings> worker_timings(timings ? worker_count : 0);
+        const auto work = [&](std::size_t worker) {
+            auto *stats = timings ? &worker_timings[worker] : nullptr;
+            for (;;) {
+                const auto index = next_region.fetch_add(1, std::memory_order_relaxed);
+                if (index >= page.regions.size()) {
+                    return;
+                }
+                recognize_region(index, stats);
+            }
+        };
+        std::vector<std::future<void>> workers;
+        workers.reserve(worker_count - 1);
+        for (std::size_t worker = 1; worker < worker_count; ++worker) {
+            workers.push_back(std::async(std::launch::async, work, worker));
+        }
+        work(0);
+        for (auto &worker : workers) {
+            worker.get();
+        }
+        for (const auto &stats : worker_timings) {
+            timings->recognition.elapsed += stats.recognition.elapsed;
+            timings->recognition.calls += stats.recognition.calls;
+            auto &total = timings->rec_detail;
+            const auto &rec = stats.rec_detail;
+            total.preprocessing += rec.preprocessing;
+            total.inference += rec.inference;
+            total.multi_window_inference += rec.multi_window_inference;
+            total.decoding += rec.decoding;
+            total.inference_calls += rec.inference_calls;
+            total.multi_window_crops += rec.multi_window_crops;
+        }
+    }
+    if (timings) {
+        timings->recognition_wall = Clock::now() - rec_start;
     }
 
     return page;

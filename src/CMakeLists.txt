@@ -4,12 +4,13 @@ file(GLOB SRCS CONFIGURE_DEPENDS
 )
 
 add_library(ak_ocr_lib STATIC ${SRCS})
+find_package(Threads REQUIRED)
 
 target_include_directories(ak_ocr_lib
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
     PRIVATE "${ORT_DIR}/include" "${CMAKE_SOURCE_DIR}/third_party"
 )
-target_link_libraries(ak_ocr_lib PRIVATE "${ORT_DIR}/lib/onnxruntime.lib")
+target_link_libraries(ak_ocr_lib PRIVATE "${ORT_DIR}/lib/onnxruntime.lib" Threads::Threads)
 
 add_executable(ak_ocr main.cpp)
 target_link_libraries(ak_ocr PRIVATE ak_ocr_lib)
