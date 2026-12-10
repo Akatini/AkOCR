@@ -18,9 +18,20 @@ struct OcrCpuOptions {
     int rec_intra_op_threads = 0; // 0 使用 ONNX Runtime 的默认设置
 };
 
+enum class OcrExecutionProvider {
+    cpu,
+    directml
+};
+
+struct OcrDeviceOptions {
+    OcrExecutionProvider provider = OcrExecutionProvider::cpu;
+    int device_id = 0; // DirectML 使用 DXGI 适配器编号
+};
+
 class OcrEngine {
 public:
-    explicit OcrEngine(const OcrModelPaths &paths, const OcrCpuOptions &cpu = {});
+    explicit OcrEngine(const OcrModelPaths &paths, const OcrCpuOptions &cpu = {},
+                       const OcrDeviceOptions &device = {});
     ~OcrEngine();
 
     // 页面实际使用的工作线程数还会受一级框数量限制。

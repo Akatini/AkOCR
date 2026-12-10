@@ -1,4 +1,6 @@
 #include <windows.h>
+#include <dxgi.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <array>
@@ -79,16 +81,78 @@ static void print_result(const char *name, const BenchmarkResult &result) {
     std::fflush(stdout);
 }
 
+static std::string adapter_name(int device_id) {
+    Microsoft::WRL::ComPtr<IDXGIFactory> factory;
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC description{};
+    if (FAILED(CreateDXGIFactory(IID_PPV_ARGS(factory.GetAddressOf()))) ||
+        FAILED(factory->EnumAdapters(static_cast<UINT>(device_id), adapter.GetAddressOf())) ||
+        FAILED(adapter->GetDesc(&description))) {
+        throw std::runtime_error("cannot find DXGI adapter " + std::to_string(device_id));
+    }
+
+    char name[512]{};
+    if (WideCharToMultiByte(CP_UTF8, 0, description.Description, -1, name, sizeof(name),
+                            nullptr, nullptr) == 0) {
+        throw std::runtime_error("cannot encode DXGI adapter name");
+    }
+    return name;
+}
+
+static void compare_gpu_backend(const OcrModelPaths &paths, const std::filesystem::path &images,
+                                int device_id) {
+    constexpr std::array<const char *, 2> names{"test1.png", "test3.png"};
+    std::array<BenchmarkResult, names.size()> gpu_results;
+    const OcrCpuOptions cpu_options{1, 0};
+    {
+        const auto name = adapter_name(device_id);
+        std::printf("\nDirectML adapter %d: %s (one rec worker)\n", device_id, name.c_str());
+        std::fflush(stdout);
+        OcrEngine gpu(paths, cpu_options, {OcrExecutionProvider::directml, device_id});
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            gpu_results[i] = measure_image(gpu, images / names[i]);
+            print_result(names[i], gpu_results[i]);
+        }
+    }
+
+    std::printf("\nCPU (one rec worker, ORT default threads)\n");
+    std::fflush(stdout);
+    OcrEngine cpu(paths, cpu_options);
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const auto result = measure_image(cpu, images / names[i]);
+        print_result(names[i], result);
+        const auto &gpu = gpu_results[i];
+        const auto &cpu_median = result.samples[runs / 2];
+        const auto &gpu_median = gpu.samples[runs / 2];
+        std::printf("GPU comparison %s: %.2fx page speed, text %s, rec Run calls %zu (CPU) / %zu (GPU)\n",
+                    names[i], milliseconds(cpu_median.total) / milliseconds(gpu_median.total),
+                    result.ocr.text == gpu.ocr.text ? "identical" : "differs",
+                    cpu_median.rec_detail.inference_calls, gpu_median.rec_detail.inference_calls);
+        std::fflush(stdout);
+    }
+}
+
 int main(int argc, char **argv) try {
     SetConsoleOutputCP(CP_UTF8);
 
     const bool compare_cpu = argc > 1 && std::string_view(argv[1]) == "--compare-cpu";
-    if (argc > 4 || (argc > 1 && !compare_cpu)) {
+    const bool compare_gpu = argc > 1 && std::string_view(argv[1]) == "--compare-gpu";
+    if (argc > 4 || (compare_gpu && argc > 3) || (argc > 1 && !compare_cpu && !compare_gpu)) {
         throw std::invalid_argument(
-            "usage: ocr_benchmark [--compare-cpu [rec_intra_op_threads [rec_workers|auto]]]");
+            "usage: ocr_benchmark [--compare-cpu [rec_intra_op_threads [rec_workers|auto]]"
+            " | --compare-gpu [dxgi_adapter]]");
+    }
+    int device_id = 0;
+    if (compare_gpu && argc == 3) {
+        const std::string_view value(argv[2]);
+        const auto end = value.data() + value.size();
+        const auto parsed = std::from_chars(value.data(), end, device_id);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || device_id < 0) {
+            throw std::invalid_argument("dxgi_adapter must be a non-negative integer");
+        }
     }
     int rec_threads = 4;
-    if (argc >= 3) {
+    if (compare_cpu && argc >= 3) {
         const std::string_view value(argv[2]);
         const auto end = value.data() + value.size();
         const auto parsed = std::from_chars(value.data(), end, rec_threads);
@@ -129,6 +193,10 @@ int main(int argc, char **argv) try {
     const auto images = assets / "images";
     std::printf("Per image: 1 warm-up, %zu timed runs; stages from the median-total run.\n", runs);
 
+    if (compare_gpu) {
+        compare_gpu_backend(paths, images, device_id);
+        return 0;
+    }
     if (!compare_cpu) {
         const auto load_start = Clock::now();
         OcrEngine engine(paths);
