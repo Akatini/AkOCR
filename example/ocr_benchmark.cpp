@@ -85,7 +85,7 @@ int main(int argc, char **argv) try {
     const bool compare_cpu = argc > 1 && std::string_view(argv[1]) == "--compare-cpu";
     if (argc > 4 || (argc > 1 && !compare_cpu)) {
         throw std::invalid_argument(
-            "usage: ocr_benchmark [--compare-cpu [rec_intra_op_threads [rec_workers]]]");
+            "usage: ocr_benchmark [--compare-cpu [rec_intra_op_threads [rec_workers|auto]]]");
     }
     int rec_threads = 4;
     if (argc >= 3) {
@@ -100,10 +100,14 @@ int main(int argc, char **argv) try {
     std::size_t compare_workers = 2;
     if (argc == 4) {
         const std::string_view value(argv[3]);
-        const auto end = value.data() + value.size();
-        const auto parsed = std::from_chars(value.data(), end, compare_workers);
-        if (parsed.ec != std::errc{} || parsed.ptr != end || compare_workers < 2) {
-            throw std::invalid_argument("rec_workers must be an integer of at least 2 for comparison");
+        if (value == "auto") {
+            compare_workers = 0;
+        } else {
+            const auto end = value.data() + value.size();
+            const auto parsed = std::from_chars(value.data(), end, compare_workers);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || compare_workers < 2) {
+                throw std::invalid_argument("rec_workers must be auto or an integer of at least 2");
+            }
         }
     }
 
@@ -129,6 +133,8 @@ int main(int argc, char **argv) try {
         const auto load_start = Clock::now();
         OcrEngine engine(paths);
         std::printf("Model initialization: %.2f ms\n", milliseconds(Clock::now() - load_start));
+        std::printf("CPU rec worker limit: %zu (auto); ORT rec intra-op threads: default (0)\n",
+                    engine.rec_worker_count());
         std::fflush(stdout);
         for (const auto *name : {"test1.png", "test2.png", "test3.png", "test4.png"}) {
             print_result(name, measure_image(engine, images / name));
@@ -139,13 +145,19 @@ int main(int argc, char **argv) try {
     constexpr std::array<const char *, 2> names{"test1.png", "test3.png"};
     std::array<BenchmarkResult, names.size()> baseline;
     const std::string thread_label = rec_threads == 0 ? "default (0)" : std::to_string(rec_threads);
-    std::printf("CPU comparison: 1 vs %zu rec workers; ORT rec intra-op threads: %s\n",
-                compare_workers, thread_label.c_str());
+    const std::string comparison_label = compare_workers == 0 ? "auto" : std::to_string(compare_workers);
+    std::printf("CPU comparison: 1 vs %s rec workers; ORT rec intra-op threads: %s\n",
+                comparison_label.c_str(), thread_label.c_str());
     for (const auto workers : {std::size_t{1}, compare_workers}) {
         OcrEngine engine(paths, {workers, rec_threads});
-        std::printf("\nCPU rec workers: %zu; ORT rec intra-op threads: %s\n",
-                    workers, thread_label.c_str());
+        const auto worker_limit = engine.rec_worker_count();
+        std::printf("\nCPU rec worker limit: %zu%s; ORT rec intra-op threads: %s\n",
+                    worker_limit, workers == 0 ? " (auto)" : "", thread_label.c_str());
         std::fflush(stdout);
+        if (workers == 0 && worker_limit == 1) {
+            std::printf("Auto selected the baseline worker count.\n");
+            break;
+        }
         for (std::size_t i = 0; i < names.size(); ++i) {
             auto result = measure_image(engine, images / names[i]);
             print_result(names[i], result);

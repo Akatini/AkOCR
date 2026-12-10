@@ -12,6 +12,8 @@ class OcrPipeline {
 public:
     OcrPipeline(TextDetector &detector, TextRecognizer &recognizer, std::size_t rec_workers);
 
+    std::size_t rec_worker_count() const noexcept { return rec_workers_; }
+
     // 识别图片中的文字
     OcrPage recognize_image(const std::filesystem::path &image_path, OcrTimings *timings = nullptr);
 
