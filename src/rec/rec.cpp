@@ -1,11 +1,13 @@
 #include "rec.h"
 
+#include <algorithm>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <fstream>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 
 #include "stb/stb_image.h"
 
@@ -38,8 +40,21 @@ TextRecognizer::TextRecognizer(const Ort::Env &env, const ORTCHAR_T *model_path,
 }
 
 
-static void rgb_as_tensor(const unsigned char *img, int iw, int ih,
-                          float *out, int W, int H);
+constexpr int rec_width = 320;
+constexpr int rec_height = 48;
+constexpr int rec_channels = 3;
+constexpr std::size_t rec_plane_size = rec_width * rec_height;
+constexpr std::size_t rec_input_size = rec_channels * rec_plane_size;
+
+struct RecResize {
+    std::size_t width;
+    int height;
+    bool invert;
+};
+
+static bool has_dark_border(const unsigned char *img, int w, int h);
+static void rgb_as_tensor(const unsigned char *img, int iw, int ih, float *out,
+                          const RecResize &resize, std::size_t window_left);
 
 std::string TextRecognizer::recognize(const char *image_path) {
     int width = 0;
@@ -67,22 +82,67 @@ RecognitionResult TextRecognizer::recognize_with_score(const unsigned char *rgb,
         throw std::invalid_argument("invalid RGB image for recognition");
     }
 
-    // 识别模型的固定输入尺寸：NCHW = [1, 3, 48, 320]。
-    // rgb_as_tensor 负责缩放、居中补边、归一化以及 HWC -> CHW 转换。
-    constexpr int width = 320;
-    constexpr int height = 48;
-    constexpr int channels = 3;
+    const auto scaled_width = (static_cast<std::size_t>(image_width) * rec_height +
+                               image_height - 1) / image_height;
+    const bool invert = has_dark_border(rgb, image_width, image_height);
+    float input_data[rec_input_size];
 
-    float input_data[channels * height * width];
-    rgb_as_tensor(rgb, image_width, image_height, input_data, width, height);
+    if (scaled_width <= rec_width) {
+        const double scale = static_cast<double>(rec_height) / image_height;
+        const auto resized_width = std::max<std::size_t>(1, image_width * scale + 0.5);
+        rgb_as_tensor(rgb, image_width, image_height, input_data,
+                      {resized_width, rec_height, invert}, 0);
+        return decode_frames(infer_window(input_data));
+    }
+
+    // 所有窗口共用高 48 的等比缩放坐标，按模型的帧步长移动。
+    const RecResize resize{scaled_width, rec_height, invert};
+    rgb_as_tensor(rgb, image_width, image_height, input_data, resize, 0);
+    auto frames = infer_window(input_data);
+    const std::size_t window_steps = frames.size();
+    if (window_steps < 4 || rec_width % window_steps != 0) {
+        throw std::runtime_error("cannot align recognition frames with the input window");
+    }
+
+    const std::size_t frame_stride = rec_width / window_steps;
+    const std::size_t line_steps = (scaled_width + frame_stride - 1) / frame_stride;
+    const std::size_t last_window = line_steps - window_steps;
+    const std::size_t window_step = window_steps - window_steps / 4;
+    std::vector<FramePrediction> line_frames;
+    line_frames.reserve(line_steps);
+
+    for (std::size_t window_start = 0; window_start < last_window;) {
+        const std::size_t next_start = std::min(window_start + window_step, last_window);
+        rgb_as_tensor(rgb, image_width, image_height, input_data,
+                      resize, next_start * frame_stride);
+        auto next_frames = infer_window(input_data);
+        if (next_frames.size() != window_steps) {
+            throw std::runtime_error("inconsistent recognition frame count across windows");
+        }
+
+        // 在重叠区中间交接，让每一帧来自离窗口边缘更远的一侧。
+        const std::size_t overlap = window_start + window_steps - next_start;
+        const std::size_t cut = next_start + overlap / 2;
+        line_frames.insert(line_frames.end(), frames.begin() + (line_frames.size() - window_start),
+                           frames.begin() + (cut - window_start));
+        frames = std::move(next_frames);
+        window_start = next_start;
+    }
+
+    line_frames.insert(line_frames.end(), frames.begin() + (line_frames.size() - last_window),
+                       frames.end());
+    return decode_frames(line_frames);
+}
+
+std::vector<TextRecognizer::FramePrediction> TextRecognizer::infer_window(float *input_data) {
 
     // 创建 CPU 输入 tensor。input_data 在本次 Run 调用期间保持有效。
     const auto memory_info = Ort::MemoryInfo::CreateCpu(
         OrtArenaAllocator, OrtMemTypeDefault
     );
-    const int64_t input_shape[] = {1, channels, height, width};
+    const int64_t input_shape[] = {1, rec_channels, rec_height, rec_width};
     auto input_tensor = Ort::Value::CreateTensor<float>(
-        memory_info, input_data, channels * height * width, input_shape, 4
+        memory_info, input_data, rec_input_size, input_shape, 4
     );
 
     // ONNX Runtime 需要输入输出名称；名称由 allocator 管理生命周期。
@@ -110,14 +170,9 @@ RecognitionResult TextRecognizer::recognize_with_score(const unsigned char *rgb,
     const auto time_steps = static_cast<std::size_t>(dims[1]);
     const auto class_count = static_cast<std::size_t>(dims[2]);
 
-    std::string text;
-    double score_sum = 0.0;
-    std::size_t emitted_count = 0;
-
-    // CTC 贪心解码时，需要和“上一时间步的原始 argmax 标签”比较，
-    // 而不是和“上一次实际追加的字符”比较。last 包含 blank 标签 0。
-    std::size_t last = 0;
-
+    // 重叠位置只会选择一个窗口的帧，先保留每帧的最佳类别和分数即可。
+    std::vector<FramePrediction> frames;
+    frames.reserve(time_steps);
     for (std::size_t t = 0; t < time_steps; ++t) {
         const float *scores = data + t * class_count;
 
@@ -130,6 +185,19 @@ RecognitionResult TextRecognizer::recognize_with_score(const unsigned char *rgb,
             }
         }
 
+        frames.push_back({best, scores[best]});
+    }
+    return frames;
+}
+
+RecognitionResult TextRecognizer::decode_frames(const std::vector<FramePrediction> &frames) const {
+    std::string text;
+    double score_sum = 0.0;
+    std::size_t emitted_count = 0;
+    std::size_t last = 0;
+
+    for (const auto &frame : frames) {
+        const auto best = frame.label;
         // CTC greedy 解码规则：
         // 1. 合并连续相同的原始标签；
         // 2. 删除 blank（类别 0）。
@@ -144,7 +212,7 @@ RecognitionResult TextRecognizer::recognize_with_score(const unsigned char *rgb,
                     "recognition class missing from dictionary: " + std::to_string(best));
             }
             text += dict_[index];
-            score_sum += scores[best];
+            score_sum += frame.score;
             ++emitted_count;
         }
 
@@ -165,7 +233,7 @@ static int rgb_luma(const unsigned char *pixel) {
 }
 
 /* 判断边框是否偏暗（黑底白字），是则返回 1 */
-static int has_dark_border(const unsigned char *img, int w, int h) {
+static bool has_dark_border(const unsigned char *img, int w, int h) {
     unsigned long long sum = 0;
     size_t stride = (size_t)w * 3;
 
@@ -186,40 +254,26 @@ static int has_dark_border(const unsigned char *img, int w, int h) {
 
 
 /* 按比例缩放补边 + 归一化，HWC 转 CHW 排进 out */
-static void rgb_as_tensor(const unsigned char *img, int iw, int ih,
-                          float *out, int W, int H) {
-    int invert = has_dark_border(img, iw, ih);
+static void rgb_as_tensor(const unsigned char *img, int iw, int ih, float *out,
+                          const RecResize &resize, std::size_t window_left) {
+    const auto visible_width = std::min<std::size_t>(rec_width, resize.width - window_left);
+    const int top = (rec_height - resize.height) / 2;
 
-    double scale_w = (double)W / iw;
-    double scale_h = (double)H / ih;
-    double scale = scale_w < scale_h ? scale_w : scale_h;
-
-    int resized_w = (int)(iw * scale + 0.5);
-    int resized_h = (int)(ih * scale + 0.5);
-    if (resized_w < 1) resized_w = 1;
-    if (resized_h < 1) resized_h = 1;
-
-    int top = (H - resized_h) / 2;
-    size_t plane_size = (size_t)H * W;
-
-    for (size_t i = 0; i < 3 * plane_size; i++) {
-        out[i] = 0.0f;
-    }
-    // 上下居中填充、左对齐，剩余填 0（黑），与训练一致
-    for (int y = 0; y < resized_h; y++) {
-        int sy = (int)((size_t)y * ih / resized_h);
-        for (int x = 0; x < resized_w; x++) {
-            int sx = (int)((size_t)x * iw / resized_w);
+    std::fill_n(out, rec_input_size, 0.0f);
+    for (int y = 0; y < resize.height; ++y) {
+        const auto sy = static_cast<std::size_t>(y) * ih / resize.height;
+        for (std::size_t x = 0; x < visible_width; ++x) {
+            const auto sx = (window_left + x) * iw / resize.width;
             size_t src = ((size_t)sy * iw + sx) * 3;
-            size_t dst = (size_t)(top + y) * W + x;
+            size_t dst = (size_t)(top + y) * rec_width + x;
 
-            for (int c = 0; c < 3; c++) {
+            for (int c = 0; c < rec_channels; ++c) {
                 int pixel = img[src + c]; // RGB
-                if (invert) {
+                if (resize.invert) {
                     pixel = 255 - pixel;
                 }
                 float v = pixel / 255.0f;
-                out[c * plane_size + dst] = (v - 0.5f) / 0.5f;
+                out[c * rec_plane_size + dst] = (v - 0.5f) / 0.5f;
             }
         }
     }

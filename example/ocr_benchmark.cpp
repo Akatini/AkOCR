@@ -39,7 +39,7 @@ int main() try {
     std::printf("Per image: 1 warm-up, %zu timed runs; stages from the median-total run.\n", runs);
     std::fflush(stdout);
 
-    for (const char *name : {"test1.png", "test2.png", "test3.png"}) {
+    for (const char *name : {"test1.png", "test2.png", "test3.png", "test4.png"}) {
         const auto image_path = assets / "images" / name;
         engine.recognize(image_path);
 
@@ -70,7 +70,7 @@ int main() try {
                     milliseconds(median.page_detection.elapsed), median.page_detection.calls);
         std::printf("Local det: %.2f ms (%zu calls)\n",
                     milliseconds(median.local_detection.elapsed), median.local_detection.calls);
-        std::printf("Rec: %.2f ms (%zu calls)\n",
+        std::printf("Rec: %.2f ms (%zu crops)\n",
                     milliseconds(median.recognition.elapsed), median.recognition.calls);
         std::printf("Other: %.2f ms\n", milliseconds(other));
         std::printf("%s\n", result.text.c_str());

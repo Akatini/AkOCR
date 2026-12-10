@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include "det/det.h"
@@ -94,12 +96,61 @@ static TextBox to_image_box(TextBox box, const TextBox &parent) {
     return box;
 }
 
+static bool edge_has_strokes(const RgbImage &crop, int left, int right) {
+    constexpr int min_contrast = 32;
+    const int min_columns = std::max(2, crop.height / 5);
+    const auto stride = static_cast<std::size_t>(crop.width) * 3;
+    int active_columns = 0;
+
+    for (int x = left; x < right; ++x) {
+        const auto column = static_cast<std::size_t>(x) * 3;
+        for (int y = 1; y < crop.height; ++y) {
+            const auto offset = static_cast<std::size_t>(y) * stride + column;
+            const auto *pixel = crop.pixels.data() + offset;
+            const auto *above = pixel - stride;
+            const int contrast = std::max({
+                std::abs(pixel[0] - above[0]),
+                std::abs(pixel[1] - above[1]),
+                std::abs(pixel[2] - above[2])
+            });
+            if (contrast >= min_contrast) {
+                ++active_columns;
+                break;
+            }
+        }
+        if (active_columns >= min_columns) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static std::size_t non_space_characters(std::string_view text) {
+    std::size_t count = 0;
+    while (!text.empty()) {
+        if (text.substr(0, 3) == "\xe3\x80\x80") { // 全角空格
+            text.remove_prefix(3);
+            continue;
+        }
+        const auto byte = static_cast<unsigned char>(text.front());
+        const bool continuation = (byte & 0xc0) == 0x80;
+        const bool ascii_space = std::string_view(" \t\r\n").find(text.front()) !=
+                                 std::string_view::npos;
+        if (!continuation && !ascii_space) {
+            ++count;
+        }
+        text.remove_prefix(1);
+    }
+    return count;
+}
+
 OcrPipeline::OcrPipeline(TextDetector &detector, TextRecognizer &recognizer)
     : detector_(detector), recognizer_(recognizer) {}
 
 OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, OcrTimings *timings) {
     constexpr float min_rec_score = 0.80f;
     constexpr int local_crop_margin = 4;
+    constexpr int long_line_aspect_ratio = 14;
 
 #ifdef _WIN32
     std::unique_ptr<std::FILE, decltype(&std::fclose)> source(
@@ -150,6 +201,9 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
         }
 
         bool recognized_local_text = false;
+        int covered_left = crop.width;
+        int covered_right = 0;
+        std::size_t local_character_count = 0;
         const auto groups = group_local_boxes(local_boxes);
         for (const auto &local_box : groups) {
             const int left = std::max(0, local_box.left - local_crop_margin);
@@ -162,13 +216,33 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
                                     box.left + right, box.top + bottom};
             auto recognition = recognize_crop(
                 local_crop, to_image_box(local_box, box), crop_rect, true);
-            recognized_local_text = recognized_local_text || recognition.accepted;
+            if (recognition.accepted) {
+                recognized_local_text = true;
+                covered_left = std::min(covered_left, left);
+                covered_right = std::max(covered_right, right);
+                local_character_count += non_space_characters(recognition.text);
+            }
             region.recognitions.push_back(std::move(recognition));
         }
 
-        if (!recognized_local_text) {
+        // 只在长行的未覆盖边缘检查笔画，短标签继续由局部框去除图标。
+        const bool uncovered_edge = recognized_local_text &&
+            crop.width / crop.height >= long_line_aspect_ratio &&
+            (edge_has_strokes(crop, 0, covered_left) ||
+             edge_has_strokes(crop, covered_right, crop.width));
+        if (!recognized_local_text || uncovered_edge) {
             const OcrRect crop_rect{box.left, box.top, box.right, box.bottom};
-            region.recognitions.push_back(recognize_crop(crop, box, crop_rect, false));
+            auto parent = recognize_crop(crop, box, crop_rect, false);
+            if (uncovered_edge) {
+                parent.accepted = parent.accepted &&
+                    non_space_characters(parent.text) > local_character_count;
+                if (parent.accepted) {
+                    for (auto &recognition : region.recognitions) {
+                        recognition.accepted = false;
+                    }
+                }
+            }
+            region.recognitions.push_back(std::move(parent));
         }
 
         page.regions.push_back(std::move(region));

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <onnxruntime_cxx_api.h>
+#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -26,6 +27,14 @@ public:
                                        int image_width, int image_height); 
 
 private:
+    struct FramePrediction {
+        std::size_t label;
+        float score;
+    };
+
+    std::vector<FramePrediction> infer_window(float *input_data);
+    RecognitionResult decode_frames(const std::vector<FramePrediction> &frames) const;
+
     Ort::Session session_;
     std::vector<std::string> dict_;
 };
