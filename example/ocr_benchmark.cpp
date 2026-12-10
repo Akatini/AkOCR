@@ -55,6 +55,9 @@ int main() try {
         const auto &median = samples[runs / 2];
         const auto other = median.total - median.page_detection.elapsed -
                            median.local_detection.elapsed - median.recognition.elapsed;
+        const auto &rec = median.rec_detail;
+        const auto rec_other = median.recognition.elapsed - rec.preprocessing -
+                               rec.inference - rec.decoding;
 
         std::size_t fragments = 0;
         for (const auto &line : result.lines) {
@@ -72,6 +75,12 @@ int main() try {
                     milliseconds(median.local_detection.elapsed), median.local_detection.calls);
         std::printf("Rec: %.2f ms (%zu crops)\n",
                     milliseconds(median.recognition.elapsed), median.recognition.calls);
+        std::printf("  Preprocess: %.2f ms\n", milliseconds(rec.preprocessing));
+        std::printf("  Run: %.2f ms (%zu calls), including %.2f ms on %zu multi-window crops\n",
+                    milliseconds(rec.inference), rec.inference_calls,
+                    milliseconds(rec.multi_window_inference), rec.multi_window_crops);
+        std::printf("  Decode: %.2f ms\n", milliseconds(rec.decoding));
+        std::printf("  Rec other: %.2f ms\n", milliseconds(rec_other));
         std::printf("Other: %.2f ms\n", milliseconds(other));
         std::printf("%s\n", result.text.c_str());
         std::fflush(stdout);

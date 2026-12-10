@@ -1,4 +1,5 @@
 #include "rec.h"
+#include "timings.h"
 
 #include <algorithm>
 #include <stddef.h>
@@ -52,6 +53,23 @@ struct RecResize {
     bool invert;
 };
 
+class RecTimer {
+public:
+    explicit RecTimer(std::chrono::nanoseconds *elapsed)
+        : elapsed_(elapsed), start_(elapsed ? Clock::now() : Clock::time_point{}) {}
+
+    ~RecTimer() {
+        if (elapsed_) {
+            *elapsed_ += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start_);
+        }
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+    std::chrono::nanoseconds *elapsed_;
+    Clock::time_point start_;
+};
+
 static bool has_dark_border(const unsigned char *img, int w, int h);
 static void rgb_as_tensor(const unsigned char *img, int iw, int ih, float *out,
                           const RecResize &resize, std::size_t window_left);
@@ -76,7 +94,8 @@ std::string TextRecognizer::recognize(const unsigned char *rgb,
 }
 
 RecognitionResult TextRecognizer::recognize_with_score(const unsigned char *rgb,
-                                      int image_width, int image_height) {
+                                                       int image_width, int image_height,
+                                                       RecTimings *timings) {
     // 基本参数校验：识别接口要求合法的三通道 RGB 图像。
     if (!rgb || image_width <= 0 || image_height <= 0) {
         throw std::invalid_argument("invalid RGB image for recognition");
@@ -84,21 +103,28 @@ RecognitionResult TextRecognizer::recognize_with_score(const unsigned char *rgb,
 
     const auto scaled_width = (static_cast<std::size_t>(image_width) * rec_height +
                                image_height - 1) / image_height;
-    const bool invert = has_dark_border(rgb, image_width, image_height);
+    const bool invert = [&] {
+        const RecTimer timer(timings ? &timings->preprocessing : nullptr);
+        return has_dark_border(rgb, image_width, image_height);
+    }();
     float input_data[rec_input_size];
+    const auto prepare_window = [&](const RecResize &resize, std::size_t window_left) {
+        const RecTimer timer(timings ? &timings->preprocessing : nullptr);
+        rgb_as_tensor(rgb, image_width, image_height, input_data, resize, window_left);
+    };
 
     if (scaled_width <= rec_width) {
         const double scale = static_cast<double>(rec_height) / image_height;
         const auto resized_width = std::max<std::size_t>(1, image_width * scale + 0.5);
-        rgb_as_tensor(rgb, image_width, image_height, input_data,
-                      {resized_width, rec_height, invert}, 0);
-        return decode_frames(infer_window(input_data));
+        prepare_window({resized_width, rec_height, invert}, 0);
+        return decode_frames(infer_window(input_data, timings), timings);
     }
 
     // 所有窗口共用高 48 的等比缩放坐标，按模型的帧步长移动。
+    const auto initial_inference_time = timings ? timings->inference : std::chrono::nanoseconds{};
     const RecResize resize{scaled_width, rec_height, invert};
-    rgb_as_tensor(rgb, image_width, image_height, input_data, resize, 0);
-    auto frames = infer_window(input_data);
+    prepare_window(resize, 0);
+    auto frames = infer_window(input_data, timings);
     const std::size_t window_steps = frames.size();
     if (window_steps < 4 || rec_width % window_steps != 0) {
         throw std::runtime_error("cannot align recognition frames with the input window");
@@ -113,13 +139,13 @@ RecognitionResult TextRecognizer::recognize_with_score(const unsigned char *rgb,
 
     for (std::size_t window_start = 0; window_start < last_window;) {
         const std::size_t next_start = std::min(window_start + window_step, last_window);
-        rgb_as_tensor(rgb, image_width, image_height, input_data,
-                      resize, next_start * frame_stride);
-        auto next_frames = infer_window(input_data);
+        prepare_window(resize, next_start * frame_stride);
+        auto next_frames = infer_window(input_data, timings);
         if (next_frames.size() != window_steps) {
             throw std::runtime_error("inconsistent recognition frame count across windows");
         }
 
+        const RecTimer timer(timings ? &timings->decoding : nullptr);
         // 在重叠区中间交接，让每一帧来自离窗口边缘更远的一侧。
         const std::size_t overlap = window_start + window_steps - next_start;
         const std::size_t cut = next_start + overlap / 2;
@@ -129,12 +155,20 @@ RecognitionResult TextRecognizer::recognize_with_score(const unsigned char *rgb,
         window_start = next_start;
     }
 
-    line_frames.insert(line_frames.end(), frames.begin() + (line_frames.size() - last_window),
-                       frames.end());
-    return decode_frames(line_frames);
+    {
+        const RecTimer timer(timings ? &timings->decoding : nullptr);
+        line_frames.insert(line_frames.end(), frames.begin() + (line_frames.size() - last_window),
+                           frames.end());
+    }
+    if (timings) {
+        ++timings->multi_window_crops;
+        timings->multi_window_inference += timings->inference - initial_inference_time;
+    }
+    return decode_frames(line_frames, timings);
 }
 
-std::vector<TextRecognizer::FramePrediction> TextRecognizer::infer_window(float *input_data) {
+std::vector<TextRecognizer::FramePrediction> TextRecognizer::infer_window(float *input_data,
+                                                                         RecTimings *timings) {
 
     // 创建 CPU 输入 tensor。input_data 在本次 Run 调用期间保持有效。
     const auto memory_info = Ort::MemoryInfo::CreateCpu(
@@ -152,10 +186,15 @@ std::vector<TextRecognizer::FramePrediction> TextRecognizer::infer_window(float 
     const char *input_names[] = {input_name.get()};
     const char *output_names[] = {output_name.get()};
 
-    const auto outputs = session_.Run(
-        Ort::RunOptions{nullptr}, input_names, &input_tensor, 1, output_names, 1
-    );
+    const auto outputs = [&] {
+        const RecTimer timer(timings ? &timings->inference : nullptr);
+        return session_.Run(Ort::RunOptions{nullptr}, input_names, &input_tensor, 1, output_names, 1);
+    }();
+    if (timings) {
+        ++timings->inference_calls;
+    }
 
+    const RecTimer timer(timings ? &timings->decoding : nullptr);
     // 识别模型的输出应为 [1, T, C]：
     // T 表示时间步/序列长度，C 表示字符类别数（包含 CTC blank）。
     const auto &output = outputs.front();
@@ -190,7 +229,9 @@ std::vector<TextRecognizer::FramePrediction> TextRecognizer::infer_window(float 
     return frames;
 }
 
-RecognitionResult TextRecognizer::decode_frames(const std::vector<FramePrediction> &frames) const {
+RecognitionResult TextRecognizer::decode_frames(const std::vector<FramePrediction> &frames,
+                                                RecTimings *timings) const {
+    const RecTimer timer(timings ? &timings->decoding : nullptr);
     std::string text;
     double score_sum = 0.0;
     std::size_t emitted_count = 0;

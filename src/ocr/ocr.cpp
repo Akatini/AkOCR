@@ -192,7 +192,9 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
     const auto recognize_crop = [&](const RgbImage &crop, const TextBox &detection,
                                     const OcrRect &crop_rect, bool from_local_detection) {
         auto result = measure_stage(timings ? &timings->recognition : nullptr, [&] {
-            return recognizer_.recognize_with_score(crop.pixels.data(), crop.width, crop.height);
+            return recognizer_.recognize_with_score(
+                crop.pixels.data(), crop.width, crop.height,
+                timings ? &timings->rec_detail : nullptr);
         });
         const bool accepted = !result.text.empty() && result.score >= min_rec_score;
         return OcrRecognition{

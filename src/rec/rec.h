@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+struct RecTimings;
+
 struct RecognitionResult {
     std::string text;
     float score;
@@ -24,7 +26,8 @@ public:
     
     // 通过 RGB 图像数据识别并返回带置信度的结果。
     RecognitionResult recognize_with_score(const unsigned char *rgb,
-                                       int image_width, int image_height); 
+                                           int image_width, int image_height,
+                                           RecTimings *timings = nullptr);
 
 private:
     struct FramePrediction {
@@ -32,8 +35,9 @@ private:
         float score;
     };
 
-    std::vector<FramePrediction> infer_window(float *input_data);
-    RecognitionResult decode_frames(const std::vector<FramePrediction> &frames) const;
+    std::vector<FramePrediction> infer_window(float *input_data, RecTimings *timings);
+    RecognitionResult decode_frames(const std::vector<FramePrediction> &frames,
+                                    RecTimings *timings) const;
 
     Ort::Session session_;
     std::vector<std::string> dict_;
