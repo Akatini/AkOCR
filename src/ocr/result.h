@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -16,11 +15,6 @@ struct OcrRect {
     int bottom;
 };
 
-struct OcrPoint {
-    int x;
-    int y;
-};
-
 enum class OcrGeometrySource {
     local_detector,
     ocr_service,
@@ -29,8 +23,18 @@ enum class OcrGeometrySource {
 
 struct OcrGeometry {
     OcrRect bounds;
-    std::optional<std::array<OcrPoint, 4>> polygon;
+    std::optional<TextQuad> polygon;
     OcrGeometrySource source;
+
+    // 从左右边中点的连线计算，逆时针为正。只有矩形时返回空值。
+    std::optional<double> angle_degrees() const noexcept;
+};
+
+struct OcrCropGeometry {
+    OcrRect bounds;
+    TextQuad polygon;
+
+    static OcrCropGeometry from_rectangle(OcrRect bounds) noexcept;
 };
 
 struct OcrTextFragment {
@@ -38,6 +42,8 @@ struct OcrTextFragment {
     std::optional<OcrGeometry> geometry;
     std::optional<float> detection_score;
     std::optional<float> recognition_score;
+    // 实际送去识别的范围，含裁剪时的留边，使用原图坐标。
+    std::optional<OcrCropGeometry> crop{};
 };
 
 struct OcrTextLine {
@@ -47,13 +53,11 @@ struct OcrTextLine {
 
 struct OcrRecognition {
     TextBox detection; // score 为 -1 时，后端未提供独立检测分数。
-    OcrRect crop;
+    std::optional<OcrCropGeometry> crop;
     std::string text;
     float rec_score; // 模型或服务提供的 0～1 识别分数。
     bool accepted;
     bool from_local_detection;
-    // 服务返回的原图四点坐标。矩形检测保存在 detection 中。
-    std::optional<std::array<OcrPoint, 4>> polygon;
     OcrGeometrySource geometry_source = OcrGeometrySource::local_detector;
 };
 
