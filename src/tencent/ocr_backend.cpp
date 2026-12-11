@@ -2,40 +2,23 @@
 
 #include <algorithm>
 #include <chrono>
-#include <fstream>
-#include <stdexcept>
 #include <utility>
 
-#include "stb/stb_image.h"
+#include "image/encoded_image.h"
 
 TencentOcrBackend::TencentOcrBackend(const TencentOcrConfig &config, const TencentOcrProviderConfig &provider)
     : client_(config, provider) {}
 
 OcrResult TencentOcrBackend::recognize(const std::filesystem::path &image_path, OcrTimings *timings) {
-    std::ifstream file(image_path, std::ios::binary | std::ios::ate);
-    if (!file) {
-        throw std::runtime_error("cannot open Tencent OCR image: " + image_path.u8string());
-    }
-    const auto size = static_cast<std::streamoff>(file.tellg());
-    if (size <= 0 || size > static_cast<std::streamoff>(TencentOcrClient::max_image_bytes)) {
-        throw std::runtime_error("Tencent OCR image is empty or exceeds the upload limit");
-    }
-    std::vector<unsigned char> image(static_cast<std::size_t>(size));
-    file.seekg(0);
-    if (!file.read(reinterpret_cast<char *>(image.data()), static_cast<std::streamsize>(size))) {
-        throw std::runtime_error("cannot read Tencent OCR image: " + image_path.u8string());
-    }
-
+    const auto image = load_encoded_image(image_path, TencentOcrClient::max_image_bytes);
     OcrResult result;
     auto &page = result.page;
-    if (!stbi_info_from_memory(image.data(), static_cast<int>(image.size()),
-                              &page.image_width, &page.image_height, nullptr)) {
-        throw std::runtime_error("cannot determine Tencent OCR image dimensions: " + image_path.u8string());
-    }
+    page.image_width = image.width;
+    page.image_height = image.height;
 
     using Clock = std::chrono::steady_clock;
     const auto start = timings ? Clock::now() : Clock::time_point{};
-    auto response = client_.recognize(image);
+    auto response = client_.recognize(image.bytes);
     if (timings) {
         timings->remote_request.elapsed = Clock::now() - start;
         timings->remote_request.calls = 1;

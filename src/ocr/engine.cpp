@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "local_backend.h"
+#include "multimodal/ocr_backend.h"
 #include "reading_order.h"
 #include "tencent/ocr_backend.h"
 
@@ -25,6 +26,13 @@ OcrEngine OcrEngine::tencent_cloud(const TencentOcrConfig &config,
     return OcrEngine(std::make_unique<Impl>(Impl{
         std::make_unique<TencentOcrBackend>(config, provider),
         {OcrExecutionProvider::remote, -1, "Tencent Cloud OCR"}, 0
+    }));
+}
+
+OcrEngine OcrEngine::multimodal(const MultimodalOcrConfig &config, const MultimodalOcrProviderConfig &provider) {
+    return OcrEngine(std::make_unique<Impl>(Impl{
+        std::make_unique<MultimodalOcrBackend>(config, provider),
+        {OcrExecutionProvider::remote, -1, "Multimodal OCR"}, 0
     }));
 }
 
