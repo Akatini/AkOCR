@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "stb/stb_image.h"
+#include "quad_postprocess.h"
 
 #ifdef AK_OCR_DET_TEST
 #include <windows.h>
@@ -156,16 +157,14 @@ struct DetBox {
     int top;
     int right;
     int bottom;
-    std::size_t area;  // 连通区域里的像素数
 };
 
-// 查找概率矩阵中所有概率大于阈值的连通区域，返回所有连通区域的边界框
-static std::vector<DetBox> find_det_boxes(const DetProbabilityMap &map, float threshold) {
+template <typename Visit>
+static void visit_det_components(const DetProbabilityMap &map, float threshold, Visit visit) {
     const auto width = static_cast<std::size_t>(map.width);
     // BFS 遍历概率矩阵，找到所有概率大于阈值的连通区域
     std::vector<unsigned char> visited(map.pixels.size(), 0);
     std::vector<std::size_t> queue;
-    std::vector<DetBox> boxes;
 
     for (std::size_t start = 0; start < map.pixels.size(); ++start) {
         if (visited[start] || map.pixels[start] < threshold) {
@@ -174,7 +173,7 @@ static std::vector<DetBox> find_det_boxes(const DetProbabilityMap &map, float th
 
         const int start_x = static_cast<int>(start % width);
         const int start_y = static_cast<int>(start / width);
-        DetBox box{start_x, start_y, start_x, start_y, 0};
+        DetBox box{start_x, start_y, start_x, start_y};
 
         queue.clear();
         queue.push_back(start);
@@ -201,11 +200,8 @@ static std::vector<DetBox> find_det_boxes(const DetProbabilityMap &map, float th
             }
         }
 
-        box.area = queue.size();
-        boxes.push_back(box);
+        visit(box, queue);
     }
-
-    return boxes;
 }
 
 // 根据框体内概率统计得分
@@ -236,8 +232,7 @@ static DetBox to_image_box(const DetBox &box, const DetProbabilityMap &map,
         static_cast<int>(std::floor(box.left * scale_x)),
         static_cast<int>(std::floor(box.top * scale_y)),
         std::min(image_width, static_cast<int>(std::ceil((box.right + 1) * scale_x))),
-        std::min(image_height, static_cast<int>(std::ceil((box.bottom + 1) * scale_y))),
-        box.area
+        std::min(image_height, static_cast<int>(std::ceil((box.bottom + 1) * scale_y)))
     };
 }
 
@@ -256,17 +251,15 @@ static DetBox expand_image_box(DetBox box, int image_width, int image_height) {
     return box;
 }
 
+constexpr float pixel_threshold = 0.30f;
+constexpr float box_score_threshold = 0.60f;
+
 static std::vector<TextBox> boxes_from_map(const DetProbabilityMap &map, bool expand_boxes) {
-    constexpr float pixel_threshold = 0.30f;
-    constexpr float box_score_threshold = 0.60f;
-
-    const auto candidates = find_det_boxes(map, pixel_threshold);
-
     std::vector<TextBox> boxes;
-    for (const auto &candidate : candidates) {
+    visit_det_components(map, pixel_threshold, [&](const DetBox &candidate, const auto &) {
         const float score = score_det_box(map, candidate);
         if (score < box_score_threshold) {
-            continue;
+            return;
         }
 
         auto box = to_image_box(
@@ -275,7 +268,7 @@ static std::vector<TextBox> boxes_from_map(const DetProbabilityMap &map, bool ex
             box = expand_image_box(box, map.image_width, map.image_height);
         }
         boxes.push_back({box.left, box.top, box.right, box.bottom, score});
-    }
+    });
 
     return boxes;
 }
@@ -286,6 +279,30 @@ std::vector<TextBox> TextDetector::detect(const char *image_path) {
 
 std::vector<TextBox> TextDetector::detect(const unsigned char *rgb, int width, int height) {
     return boxes_from_map(predict_rgb(rgb, width, height, 1.0), true);
+}
+
+std::vector<DetectedTextRegion> TextDetector::detect_quads(const unsigned char *rgb, int width, int height) {
+    const auto map = predict_rgb(rgb, width, height, 1.0);
+    std::vector<DetectedTextRegion> regions;
+    visit_det_components(map, pixel_threshold, [&](const DetBox &candidate, const auto &component) {
+        const float score = score_det_box(map, candidate);
+        const auto oriented = make_oriented_region(map, component, score >= box_score_threshold);
+        if (oriented && oriented->detection.score >= box_score_threshold) {
+            regions.push_back(*oriented);
+            return;
+        }
+        if (score < box_score_threshold) {
+            return;
+        }
+        const auto box = to_image_box(candidate, map, map.image_width, map.image_height);
+        const auto crop = expand_image_box(box, map.image_width, map.image_height);
+        regions.push_back({
+            {box.left, box.top, box.right, box.bottom, score,
+             rectangle_quad(box.left, box.top, box.right, box.bottom)},
+            rectangle_quad(crop.left, crop.top, crop.right, crop.bottom)
+        });
+    });
+    return regions;
 }
 
 std::vector<TextBox> TextDetector::detect_local(const unsigned char *rgb, int width, int height) {
@@ -459,6 +476,6 @@ int main(int argc, char **argv) try {
 #endif
 
 /**
- * g++ -std=c++17 '-D_stdcall=__attribute__((__stdcall__))' -DAK_OCR_DET_TEST src\det\det.cpp src\image\stb_image.cpp src\image\crop.cpp -o bin\det_test.exe -I src -I third_party\onnxruntime\include -I third_party -L third_party\onnxruntime\lib -lonnxruntime
+ * g++ -std=c++17 '-D_stdcall=__attribute__((__stdcall__))' -DAK_OCR_DET_TEST src\det\det.cpp src\det\quad_postprocess.cpp src\image\stb_image.cpp src\image\crop.cpp src\image\text_box.cpp -o bin\det_test.exe -I src -I third_party\onnxruntime\include -I third_party -L third_party\onnxruntime\lib -lonnxruntime
  * 
  */

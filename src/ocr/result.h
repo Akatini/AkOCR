@@ -33,6 +33,10 @@ struct OcrGeometry {
 struct OcrCropGeometry {
     OcrRect bounds;
     TextQuad polygon;
+    // 识别预处理前的裁图尺寸，以及裁图像素到原图的变换。
+    int width;
+    int height;
+    ImageTransform crop_to_source;
 
     static OcrCropGeometry from_rectangle(OcrRect bounds) noexcept;
 };

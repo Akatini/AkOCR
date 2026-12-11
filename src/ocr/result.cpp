@@ -19,7 +19,7 @@ std::optional<double> OcrGeometry::angle_degrees() const noexcept {
 OcrCropGeometry OcrCropGeometry::from_rectangle(OcrRect bounds) noexcept {
     const double left = bounds.left;
     const double top = bounds.top;
-    const double right = bounds.right;
-    const double bottom = bounds.bottom;
-    return {bounds, {{{left, top}, {right, top}, {right, bottom}, {left, bottom}}}};
+    return {bounds, rectangle_quad(left, top, bounds.right, bounds.bottom),
+            bounds.right - bounds.left, bounds.bottom - bounds.top,
+            {1, 0, left, 0, 1, top, 0, 0, 1}};
 }

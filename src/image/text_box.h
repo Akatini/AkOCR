@@ -12,4 +12,6 @@ struct TextBox {
     float score;
     // 检测器返回四点时，保留与外接矩形处于同一坐标系的原始几何。
     std::optional<TextQuad> polygon{};
+
+    static TextBox from_quad(const TextQuad &quad, float score) noexcept;
 };

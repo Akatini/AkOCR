@@ -13,6 +13,11 @@ struct DetProbabilityMap {
     int image_height; // 原图高度
 };
 
+struct DetectedTextRegion {
+    TextBox detection; // 原图里的检测四点和它的外接矩形
+    TextQuad crop;     // 识别裁图用的原图四点，已留边
+};
+
 class TextDetector {
 public:
     TextDetector(const Ort::Env &env, const ORTCHAR_T *model_path,
@@ -24,6 +29,7 @@ public:
     // 推理并返回文本框
     std::vector<TextBox> detect(const char *image_path);
     std::vector<TextBox> detect(const unsigned char *rgb, int width, int height);
+    std::vector<DetectedTextRegion> detect_quads(const unsigned char *rgb, int width, int height);
 
     // 放大紧密排列的 RGB 裁图进行检测，返回裁图坐标下外扩前的框。
     std::vector<TextBox> detect_local(const unsigned char *rgb, int width, int height);

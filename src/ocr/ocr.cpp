@@ -12,6 +12,7 @@
 
 #include "det/det.h"
 #include "image/crop.h"
+#include "image/image_preprocessor.h"
 #include "rec/rec.h"
 #include "stb/stb_image.h"
 
@@ -91,18 +92,32 @@ static std::vector<TextBox> group_local_boxes(const std::vector<TextBox> &boxes)
     return groups;
 }
 
-static TextBox to_image_box(TextBox box, const TextBox &parent) {
-    box.left += parent.left;
-    box.right += parent.left;
-    box.top += parent.top;
-    box.bottom += parent.top;
-    if (box.polygon) {
-        for (auto &point : *box.polygon) {
-            point.x += parent.left;
-            point.y += parent.top;
-        }
+static TextQuad map_to_source(TextQuad quad, const ImageTransform &transform, const OcrPage &page) {
+    for (auto &point : quad) {
+        point = transform_point(transform, point);
+        point.x = std::clamp(point.x, 0.0, static_cast<double>(page.image_width));
+        point.y = std::clamp(point.y, 0.0, static_cast<double>(page.image_height));
     }
-    return box;
+    return quad;
+}
+
+static TextBox to_image_box(const TextBox &box, const ImageTransform &transform, const OcrPage &page) {
+    const auto quad = box.polygon.value_or(rectangle_quad(box.left, box.top, box.right, box.bottom));
+    return TextBox::from_quad(map_to_source(quad, transform, page), box.score);
+}
+
+static OcrCropGeometry make_crop_geometry(const TextQuad &quad, const RgbImage &crop,
+                                         const ImageTransform &crop_to_source) {
+    const auto bounds = TextBox::from_quad(quad, 0);
+    return {{bounds.left, bounds.top, bounds.right, bounds.bottom}, quad, crop.width, crop.height, crop_to_source};
+}
+
+static ImageTransform child_to_source(ImageTransform parent_to_source, int left, int top) {
+    // 局部裁图先平移到拉正后的父图，再映射回原图。
+    for (std::size_t i = 0; i < parent_to_source.size(); i += 3) {
+        parent_to_source[i + 2] += parent_to_source[i] * left + parent_to_source[i + 1] * top;
+    }
+    return parent_to_source;
 }
 
 static bool range_has_strokes(const RgbImage &crop, int left, int right) {
@@ -171,7 +186,7 @@ OcrPipeline::OcrPipeline(TextDetector &detector, TextRecognizer &recognizer, std
 
 OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, OcrTimings *timings) {
     constexpr float min_rec_score = 0.80f;
-    constexpr int local_crop_margin = 4;
+    constexpr int min_local_crop_margin = 4;
     constexpr int long_line_aspect_ratio = 14;
     constexpr double short_box_max_score_drop = 0.04;
 
@@ -195,11 +210,11 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
         throw std::runtime_error("cannot decode image: " + image_path.u8string());
     }
     const auto boxes = measure_stage(timings ? &timings->page_detection : nullptr, [&] {
-        return detector_.detect(image.get(), page.image_width, page.image_height);
+        return detector_.detect_quads(image.get(), page.image_width, page.image_height);
     });
 
     const auto recognize_crop = [&](const RgbImage &crop, const TextBox &detection,
-                                    const OcrRect &crop_rect, bool from_local_detection,
+                                    const OcrCropGeometry &geometry, bool from_local_detection,
                                     OcrTimings *worker_timings) {
         auto result = measure_stage(worker_timings ? &worker_timings->recognition : nullptr, [&] {
             return recognizer_.recognize_with_score(
@@ -208,24 +223,28 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
         });
         const bool accepted = !result.text.empty() && result.score >= min_rec_score;
         return OcrRecognition{
-            detection, OcrCropGeometry::from_rectangle(crop_rect), std::move(result.text), result.score, accepted,
+            detection, geometry, std::move(result.text), result.score, accepted,
             from_local_detection
         };
     };
 
+    const ImagePreprocessor preprocessor;
+    const auto rectify = [&](const DetectedTextRegion &region) {
+        return preprocessor.rectify_text(image.get(), page.image_width, page.image_height, region.crop);
+    };
     std::vector<std::vector<TextBox>> groups_by_region;
     groups_by_region.reserve(boxes.size());
     page.regions.reserve(boxes.size());
     for (const auto &box : boxes) {
-        OcrRegion region{box, {}, {}};
-        const auto crop = crop_rgb(image.get(), page.image_width, page.image_height,
-                                   box.left, box.top, box.right, box.bottom);
+        OcrRegion region{box.detection, {}, {}};
+        const auto rectified = rectify(box);
+        const auto &crop = rectified.image;
         const auto local_boxes = measure_stage(timings ? &timings->local_detection : nullptr, [&] {
             return detector_.detect_local(crop.pixels.data(), crop.width, crop.height);
         });
 
         for (const auto &local_box : local_boxes) {
-            region.local_detections.push_back(to_image_box(local_box, box));
+            region.local_detections.push_back(to_image_box(local_box, rectified.crop_to_source, page));
         }
         groups_by_region.push_back(group_local_boxes(local_boxes));
         page.regions.push_back(std::move(region));
@@ -234,22 +253,26 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
     const auto recognize_region = [&](std::size_t index, OcrTimings *worker_timings) {
         auto &region = page.regions[index];
         const auto &box = region.detection;
-        const auto crop = crop_rgb(image.get(), page.image_width, page.image_height,
-                                   box.left, box.top, box.right, box.bottom);
+        const auto rectified = rectify(boxes[index]);
+        const auto &crop = rectified.image;
         std::vector<std::pair<int, int>> covered_spans;
         std::size_t local_character_count = 0;
         double local_score_sum = 0.0;
         for (const auto &local_box : groups_by_region[index]) {
-            const int left = std::max(0, local_box.left - local_crop_margin);
-            const int top = std::max(0, local_box.top - local_crop_margin);
-            const int right = std::min(crop.width, local_box.right + local_crop_margin);
-            const int bottom = std::min(crop.height, local_box.bottom + local_crop_margin);
+            const int short_side = std::min(local_box.right - local_box.left, local_box.bottom - local_box.top);
+            // 普通字号沿用原留边，大字多留一些，范围仍封顶在父裁图内。
+            const int margin = min_local_crop_margin + std::max(0, short_side - 26) / 2;
+            const int left = std::max(0, local_box.left - margin);
+            const int top = std::max(0, local_box.top - margin);
+            const int right = std::min(crop.width, local_box.right + margin);
+            const int bottom = std::min(crop.height, local_box.bottom + margin);
             const auto local_crop = crop_rgb(crop.pixels.data(), crop.width, crop.height,
                                               left, top, right, bottom);
-            const OcrRect crop_rect{box.left + left, box.top + top,
-                                    box.left + right, box.top + bottom};
+            const auto transform = child_to_source(rectified.crop_to_source, left, top);
+            const auto quad = map_to_source(rectangle_quad(0, 0, local_crop.width, local_crop.height), transform, page);
             auto recognition = recognize_crop(
-                local_crop, to_image_box(local_box, box), crop_rect, true, worker_timings);
+                local_crop, to_image_box(local_box, rectified.crop_to_source, page),
+                make_crop_geometry(quad, local_crop, transform), true, worker_timings);
             if (recognition.accepted) {
                 covered_spans.emplace_back(left, right);
                 const auto count = non_space_characters(recognition.text);
@@ -263,8 +286,8 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
         const bool uncovered_text = !covered_spans.empty() &&
             has_uncovered_strokes(crop, covered_spans);
         if (covered_spans.empty() || uncovered_text) {
-            const OcrRect crop_rect{box.left, box.top, box.right, box.bottom};
-            auto parent = recognize_crop(crop, box, crop_rect, false, worker_timings);
+            auto parent = recognize_crop(crop, box, make_crop_geometry(boxes[index].crop, crop, rectified.crop_to_source),
+                                         false, worker_timings);
             if (uncovered_text) {
                 const bool long_line = crop.width / crop.height >= long_line_aspect_ratio;
                 // 短框容易把图标认成额外字符，一级结果的分数应接近局部结果。

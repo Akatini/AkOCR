@@ -70,17 +70,17 @@ ImageTransform inverse(const ImageTransform &m) {
     return result;
 }
 
-void sample_rgb(const RgbImage &source, ImagePoint point, unsigned char *target) {
-    const double x = std::clamp(point.x - 0.5, 0.0, source.width - 1.0);
-    const double y = std::clamp(point.y - 0.5, 0.0, source.height - 1.0);
+void sample_rgb(const unsigned char *rgb, int width, int height, ImagePoint point, unsigned char *target) {
+    const double x = std::clamp(point.x - 0.5, 0.0, width - 1.0);
+    const double y = std::clamp(point.y - 0.5, 0.0, height - 1.0);
     const int left = static_cast<int>(x);
     const int top = static_cast<int>(y);
-    const int right = std::min(left + 1, source.width - 1);
-    const int bottom = std::min(top + 1, source.height - 1);
+    const int right = std::min(left + 1, width - 1);
+    const int bottom = std::min(top + 1, height - 1);
     const double wx = x - left;
     const double wy = y - top;
     const auto sample = [&](int sx, int sy, int channel) {
-        return source.pixels[(static_cast<std::size_t>(sy) * source.width + sx) * 3 + channel];
+        return rgb[(static_cast<std::size_t>(sy) * width + sx) * 3 + channel];
     };
     for (int c = 0; c < 3; ++c) {
         const double upper = (1 - wx) * sample(left, top, c) + wx * sample(right, top, c);
@@ -107,12 +107,27 @@ RectifiedText ImagePreprocessor::rectify_text(const RgbImage &source, const Text
         source.pixels.size() / 3 / source.width != static_cast<std::size_t>(source.height)) {
         throw std::invalid_argument("invalid RGB source image");
     }
-    validate_quad(quad, source.width, source.height);
+    return rectify_text(source.pixels.data(), source.width, source.height, quad);
+}
+
+RectifiedText ImagePreprocessor::rectify_text(const unsigned char *rgb, int source_width, int source_height,
+                                              const TextQuad &quad) const {
+    if (!rgb || source_width <= 0 || source_height <= 0) {
+        throw std::invalid_argument("invalid RGB source image");
+    }
+    validate_quad(quad, source_width, source_height);
     const auto &[tl, tr, br, bl] = quad;
     const int width = edge_size(tl, tr, bl, br);
     const int height = edge_size(tl, bl, tr, br);
     const auto crop_to_source = rectangle_to_quad(quad, width, height);
     const auto source_to_crop = inverse(crop_to_source);
+    if (quad == rectangle_quad(tl.x, tl.y, br.x, br.y) &&
+        tl.x == std::floor(tl.x) && tl.y == std::floor(tl.y) &&
+        br.x == std::floor(br.x) && br.y == std::floor(br.y)) {
+        auto crop = crop_rgb(rgb, source_width, source_height, static_cast<int>(tl.x), static_cast<int>(tl.y),
+                             static_cast<int>(br.x), static_cast<int>(br.y));
+        return {std::move(crop), source_to_crop, crop_to_source};
+    }
     RgbImage result{width, height, {}};
     if (result.pixels.max_size() / 3 / width < static_cast<std::size_t>(height)) {
         throw std::length_error("rectified text image is too large");
@@ -122,7 +137,7 @@ RectifiedText ImagePreprocessor::rectify_text(const RgbImage &source, const Text
         for (int x = 0; x < width; ++x) {
             const auto point = transform_point(crop_to_source, {x + 0.5, y + 0.5});
             const auto offset = (static_cast<std::size_t>(y) * width + x) * 3;
-            sample_rgb(source, point, result.pixels.data() + offset);
+            sample_rgb(rgb, source_width, source_height, point, result.pixels.data() + offset);
         }
     }
     return {std::move(result), source_to_crop, crop_to_source};
