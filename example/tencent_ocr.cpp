@@ -51,7 +51,7 @@ int main(int argc, char **argv) try {
             if (fragment.geometry->polygon) {
                 std::printf("    Polygon");
                 for (const auto &point : *fragment.geometry->polygon) {
-                    std::printf(" (%d, %d)", point.x, point.y);
+                    std::printf(" (%g, %g)", point.x, point.y);
                 }
                 std::printf("\n");
             }

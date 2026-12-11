@@ -218,8 +218,8 @@ OcrResult MultimodalOcrBackend::recognize_with_detector(const std::filesystem::p
         const auto &box = region.box;
         auto text = std::move(texts[region.id - 1].value());
         const bool accepted = !text.empty();
-        OcrRecognition recognition{box, {box.left, box.top, box.right, box.bottom}, std::move(text),
-                                   -1.0f, accepted, false, {}};
+        const auto crop = OcrCropGeometry::from_rectangle({box.left, box.top, box.right, box.bottom});
+        OcrRecognition recognition{box, crop, std::move(text), -1.0f, accepted, false};
         page.regions.push_back({box, {}, {std::move(recognition)}});
     }
     return result;

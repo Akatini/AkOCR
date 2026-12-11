@@ -83,6 +83,7 @@ static std::vector<TextBox> group_local_boxes(const std::vector<TextBox> &boxes)
             group.bottom = std::max(group.bottom, box.bottom);
             // 合并后的输出保留组内最低 det 分数。
             group.score = std::min(group.score, box.score);
+            group.polygon.reset(); // 合并框只保留矩形，原四点分别保存在 local_detections。
         }
         groups.push_back(group);
     }
@@ -95,6 +96,12 @@ static TextBox to_image_box(TextBox box, const TextBox &parent) {
     box.right += parent.left;
     box.top += parent.top;
     box.bottom += parent.top;
+    if (box.polygon) {
+        for (auto &point : *box.polygon) {
+            point.x += parent.left;
+            point.y += parent.top;
+        }
+    }
     return box;
 }
 
@@ -201,7 +208,7 @@ OcrPage OcrPipeline::recognize_image(const std::filesystem::path &image_path, Oc
         });
         const bool accepted = !result.text.empty() && result.score >= min_rec_score;
         return OcrRecognition{
-            detection, crop_rect, std::move(result.text), result.score, accepted,
+            detection, OcrCropGeometry::from_rectangle(crop_rect), std::move(result.text), result.score, accepted,
             from_local_detection
         };
     };

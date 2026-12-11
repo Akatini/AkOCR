@@ -104,8 +104,8 @@ std::vector<OcrTextLine> make_text_lines(const OcrPage &page, const std::vector<
             row.text.append(text);
             const auto &box = recognition.detection;
             OcrTextFragment fragment{std::string(text), OcrGeometry{
-                {box.left, box.top, box.right, box.bottom}, recognition.polygon, recognition.geometry_source
-            }, {}, {}};
+                {box.left, box.top, box.right, box.bottom}, box.polygon, recognition.geometry_source
+            }, {}, {}, recognition.crop};
             if (box.score >= 0.0f) {
                 fragment.detection_score = box.score;
             }
