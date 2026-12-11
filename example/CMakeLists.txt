@@ -30,3 +30,11 @@ target_link_libraries(multimodal_ocr_example PRIVATE ak_ocr_lib)
 add_custom_command(TARGET multimodal_ocr_example POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
   "${ORT_DIR}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:multimodal_ocr_example>")
+
+add_executable(ocr_deskew_example ocr_deskew.cpp)
+target_include_directories(ocr_deskew_example PRIVATE "${ORT_DIR}/include" "${CMAKE_SOURCE_DIR}/third_party")
+target_link_libraries(ocr_deskew_example PRIVATE ak_ocr_lib)
+
+add_custom_command(TARGET ocr_deskew_example POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+  "${ORT_DIR}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:ocr_deskew_example>")
