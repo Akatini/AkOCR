@@ -5,11 +5,11 @@ file(GLOB SRCS CONFIGURE_DEPENDS
 
 add_library(ak_ocr_lib STATIC ${SRCS})
 find_package(Threads REQUIRED)
+include(FetchContent)
+if(POLICY CMP0135)
+  cmake_policy(SET CMP0135 NEW)
+endif()
 if(NOT TARGET yaml-cpp::yaml-cpp)
-  include(FetchContent)
-  if(POLICY CMP0135)
-    cmake_policy(SET CMP0135 NEW)
-  endif()
   set(YAML_BUILD_SHARED_LIBS OFF)
   set(YAML_CPP_BUILD_TOOLS OFF)
   set(YAML_CPP_BUILD_TESTS OFF)
@@ -20,15 +20,25 @@ if(NOT TARGET yaml-cpp::yaml-cpp)
   )
   FetchContent_MakeAvailable(yaml-cpp)
 endif()
+if(NOT TARGET nlohmann_json::nlohmann_json)
+  set(JSON_BuildTests OFF)
+  set(JSON_Install OFF)
+  FetchContent_Declare(nlohmann_json
+    URL https://codeload.github.com/nlohmann/json/tar.gz/refs/tags/v3.12.0
+    URL_HASH SHA256=4b92eb0c06d10683f7447ce9406cb97cd4b453be18d7279320f7b2f025c10187
+  )
+  FetchContent_MakeAvailable(nlohmann_json)
+endif()
 
 target_include_directories(ak_ocr_lib
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
     PRIVATE "${ORT_DIR}/include" "${CMAKE_SOURCE_DIR}/third_party"
 )
 target_link_libraries(ak_ocr_lib PRIVATE
-    "${ORT_DIR}/lib/onnxruntime.lib" Threads::Threads yaml-cpp::yaml-cpp)
+    "${ORT_DIR}/lib/onnxruntime.lib" Threads::Threads yaml-cpp::yaml-cpp
+    nlohmann_json::nlohmann_json)
 if(WIN32)
-  target_link_libraries(ak_ocr_lib PRIVATE dxgi)
+  target_link_libraries(ak_ocr_lib PRIVATE dxgi winhttp bcrypt crypt32)
 endif()
 
 add_executable(ak_ocr main.cpp)

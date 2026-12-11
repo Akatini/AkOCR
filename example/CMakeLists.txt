@@ -16,3 +16,10 @@ target_link_libraries(ocr_benchmark PRIVATE ak_ocr_lib)
 add_custom_command(TARGET ocr_benchmark POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
   "${ORT_DIR}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:ocr_benchmark>")
+
+add_executable(tencent_ocr_example tencent_ocr.cpp)
+target_link_libraries(tencent_ocr_example PRIVATE ak_ocr_lib)
+
+add_custom_command(TARGET tencent_ocr_example POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+  "${ORT_DIR}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:tencent_ocr_example>")
