@@ -15,6 +15,36 @@ void validate(const OcrConfig &config) {
     }
 }
 
+YAML::Node load_tencent_config(const std::filesystem::path &path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        throw std::runtime_error("cannot open OCR configuration: " + path.u8string());
+    }
+    const auto root = YAML::Load(file);
+    const auto tencent = root.IsMap() ? root["tencent_ocr"] : YAML::Node{};
+    if (!tencent || !tencent.IsMap()) {
+        throw std::runtime_error("expected a tencent_ocr mapping in " + path.u8string());
+    }
+    return tencent;
+}
+
+std::runtime_error invalid_yaml(const std::filesystem::path &path, const YAML::Exception &error) {
+    auto message = "invalid OCR configuration: " + path.u8string();
+    if (!error.mark.is_null()) {
+        message += " (line " + std::to_string(error.mark.line + 1) + ")";
+    }
+    return std::runtime_error(message);
+}
+
+std::string require_field(const YAML::Node &section, const char *name, const std::filesystem::path &path) {
+    const auto field = section[name];
+    if (!field || !field.IsScalar() || field.Scalar().empty()) {
+        throw std::runtime_error("expected a value for tencent_ocr." + std::string(name) +
+                                 " in " + path.u8string());
+    }
+    return field.Scalar();
+}
+
 // 在配置文件所在目录准备独立的临时文件，写完后再原子替换。
 class ConfigStagingDirectory {
 public:
@@ -50,18 +80,9 @@ private:
 YamlConfigStore::YamlConfigStore(std::filesystem::path path) : path_(std::move(path)) {}
 
 OcrConfig YamlConfigStore::load() const {
-    std::ifstream file(path_, std::ios::binary);
-    if (!file) {
-        throw std::runtime_error("cannot open OCR configuration: " + path_.u8string());
-    }
-
     OcrConfig config;
     try {
-        const auto root = YAML::Load(file);
-        if (!root.IsMap() || !root["tencent_ocr"].IsMap()) {
-            throw std::runtime_error("expected a tencent_ocr mapping in " + path_.u8string());
-        }
-        const auto tencent = root["tencent_ocr"];
+        const auto tencent = load_tencent_config(path_);
         if (const auto id = tencent["secret_id"]) {
             config.tencent_ocr.secret_id = id.as<std::string>();
         }
@@ -75,11 +96,29 @@ OcrConfig YamlConfigStore::load() const {
             config.tencent_ocr.timeout_seconds = timeout.as<int>();
         }
     } catch (const YAML::Exception &error) {
-        throw std::runtime_error("invalid OCR configuration: " + path_.u8string() +
-                                 " (line " + std::to_string(error.mark.line + 1) + ")");
+        throw invalid_yaml(path_, error);
     }
     validate(config);
     return config;
+}
+
+OcrConfig load_ocr_config(const std::filesystem::path &config_dir) {
+    const auto dev_path = config_dir / "ocr.dev.yaml";
+    return YamlConfigStore(std::filesystem::exists(dev_path) ? dev_path : config_dir / "ocr.yaml").load();
+}
+
+OcrProvidersConfig load_ocr_providers_config(const std::filesystem::path &config_dir) {
+    const auto path = config_dir / "ocr.providers.yaml";
+    try {
+        const auto tencent = load_tencent_config(path);
+        return {{
+            require_field(tencent, "host", path),
+            require_field(tencent, "action", path),
+            require_field(tencent, "api_version", path)
+        }};
+    } catch (const YAML::Exception &error) {
+        throw invalid_yaml(path, error);
+    }
 }
 
 void YamlConfigStore::save(const OcrConfig &config) const {

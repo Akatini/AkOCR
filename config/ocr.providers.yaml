@@ -1,0 +1,4 @@
+tencent_ocr:
+  host: ocr.tencentcloudapi.com
+  action: GeneralAccurateOCR
+  api_version: "2018-11-19"

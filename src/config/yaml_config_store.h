@@ -14,3 +14,6 @@ public:
 private:
     std::filesystem::path path_;
 };
+
+OcrConfig load_ocr_config(const std::filesystem::path &config_dir);
+OcrProvidersConfig load_ocr_providers_config(const std::filesystem::path &config_dir);
