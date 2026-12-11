@@ -19,6 +19,8 @@ third_party/*.zip
 # 资源目录及其内容
 assets/*
 !assets/.gitkeep
+output/
+
 
 # 只提交默认 OCR 配置和服务商公开参数
 /config/*

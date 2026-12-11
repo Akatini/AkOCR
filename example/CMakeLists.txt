@@ -38,3 +38,11 @@ target_link_libraries(ocr_deskew_example PRIVATE ak_ocr_lib)
 add_custom_command(TARGET ocr_deskew_example POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
   "${ORT_DIR}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:ocr_deskew_example>")
+
+add_executable(image_text_edit_example image_text_edit.cpp)
+target_include_directories(image_text_edit_example PRIVATE "${CMAKE_SOURCE_DIR}/third_party")
+target_link_libraries(image_text_edit_example PRIVATE ak_ocr_lib)
+
+add_custom_command(TARGET image_text_edit_example POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+  "${ORT_DIR}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:image_text_edit_example>")

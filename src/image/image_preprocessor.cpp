@@ -54,7 +54,9 @@ ImageTransform rectangle_to_quad(const TextQuad &quad, int width, int height) {
     };
 }
 
-ImageTransform inverse(const ImageTransform &m) {
+} // namespace
+
+ImageTransform invert_image_transform(const ImageTransform &m) {
     ImageTransform result{
         m[4] * m[8] - m[5] * m[7], m[2] * m[7] - m[1] * m[8], m[1] * m[5] - m[2] * m[4],
         m[5] * m[6] - m[3] * m[8], m[0] * m[8] - m[2] * m[6], m[2] * m[3] - m[0] * m[5],
@@ -69,6 +71,8 @@ ImageTransform inverse(const ImageTransform &m) {
     }
     return result;
 }
+
+namespace {
 
 void sample_rgb(const unsigned char *rgb, int width, int height, ImagePoint point, unsigned char *target) {
     const double x = std::clamp(point.x - 0.5, 0.0, width - 1.0);
@@ -120,7 +124,7 @@ RectifiedText ImagePreprocessor::rectify_text(const unsigned char *rgb, int sour
     const int width = edge_size(tl, tr, bl, br);
     const int height = edge_size(tl, bl, tr, br);
     const auto crop_to_source = rectangle_to_quad(quad, width, height);
-    const auto source_to_crop = inverse(crop_to_source);
+    const auto source_to_crop = invert_image_transform(crop_to_source);
     if (quad == rectangle_quad(tl.x, tl.y, br.x, br.y) &&
         tl.x == std::floor(tl.x) && tl.y == std::floor(tl.y) &&
         br.x == std::floor(br.x) && br.y == std::floor(br.y)) {
