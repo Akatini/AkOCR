@@ -2,10 +2,7 @@
 
 #include <windows.h>
 #include <bcrypt.h>
-#include <wincrypt.h>
-#include <winhttp.h>
 
-#include <algorithm>
 #include <chrono>
 #include <ctime>
 #include <limits>
@@ -15,6 +12,9 @@
 #include <utility>
 
 #include <nlohmann/json.hpp>
+
+#include "net/base64.h"
+#include "net/https.h"
 
 namespace {
 
@@ -103,82 +103,7 @@ static std::string make_headers(const TencentOcrConfig &config, const TencentOcr
     return headers;
 }
 
-static std::string base64(const std::vector<unsigned char> &image) {
-    constexpr DWORD flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
-    const auto size = static_cast<DWORD>(image.size());
-    DWORD length = 0;
-    if (!CryptBinaryToStringA(image.data(), size, flags, nullptr, &length)) {
-        throw std::runtime_error("cannot size Tencent OCR image Base64");
-    }
-    std::string encoded(length, '\0');
-    if (!CryptBinaryToStringA(image.data(), size, flags, encoded.data(), &length)) {
-        throw std::runtime_error("cannot encode Tencent OCR image as Base64");
-    }
-    encoded.resize(length);
-    return encoded;
-}
-
-static void check_http(bool ok, const char *operation) {
-    if (!ok) {
-        const auto error = GetLastError();
-        throw std::runtime_error(std::string("Tencent OCR: ") + operation +
-                                 " failed (WinHTTP " + std::to_string(error) + ")");
-    }
-}
-
-struct HttpResponse {
-    DWORD status;
-    std::string body;
-};
-
-static HttpResponse post(const std::string &host, const std::string &headers, std::string &payload, int timeout) {
-    using Handle = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
-    Handle session(WinHttpOpen(L"ak_ocr", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0), WinHttpCloseHandle);
-    check_http(static_cast<bool>(session), "open session");
-    check_http(WinHttpSetTimeouts(session.get(), timeout, timeout, timeout, timeout), "set timeouts");
-
-    const std::wstring server(host.begin(), host.end());
-    Handle connection(WinHttpConnect(session.get(), server.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0),
-                      WinHttpCloseHandle);
-    check_http(static_cast<bool>(connection), "connect");
-
-    Handle request(WinHttpOpenRequest(connection.get(), L"POST", L"/", nullptr,
-                                      WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE),
-                   WinHttpCloseHandle);
-    check_http(static_cast<bool>(request), "open request");
-    DWORD disabled = WINHTTP_DISABLE_REDIRECTS;
-    check_http(WinHttpSetOption(request.get(), WINHTTP_OPTION_DISABLE_FEATURE, &disabled,
-                                sizeof(disabled)), "disable redirects");
-
-    const std::wstring wide_headers(headers.begin(), headers.end());
-    const auto size = static_cast<DWORD>(payload.size());
-    check_http(WinHttpSendRequest(request.get(), wide_headers.c_str(),
-                                  static_cast<DWORD>(wide_headers.size()),
-                                  payload.data(), size, size, 0), "send request");
-    check_http(WinHttpReceiveResponse(request.get(), nullptr), "receive response");
-
-    HttpResponse response{};
-    DWORD status_size = sizeof(response.status);
-    check_http(WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                  WINHTTP_HEADER_NAME_BY_INDEX, &response.status, &status_size,
-                                  WINHTTP_NO_HEADER_INDEX), "read HTTP status");
-    constexpr std::size_t max_response_bytes = 16 * 1024 * 1024;
-    char buffer[8192];
-    for (;;) {
-        DWORD bytes_read = 0;
-        check_http(WinHttpReadData(request.get(), buffer, sizeof(buffer), &bytes_read), "read response");
-        if (bytes_read == 0) {
-            return response;
-        }
-        if (response.body.size() + bytes_read > max_response_bytes) {
-            throw std::runtime_error("Tencent OCR response exceeds the size limit");
-        }
-        response.body.append(buffer, bytes_read);
-    }
-}
-
-static TencentOcrResponse parse_response(const HttpResponse &response) {
+static TencentOcrResponse parse_response(const net::HttpResponse &response) {
     try {
         const auto root = Json::parse(response.body);
         const auto &body = root.at("Response");
@@ -245,7 +170,8 @@ TencentOcrResponse TencentOcrClient::recognize(const std::vector<unsigned char> 
     if (image.empty() || image.size() > max_image_bytes) {
         throw std::invalid_argument("Tencent OCR image is empty or exceeds the upload limit");
     }
-    auto payload = Json{{"ImageBase64", base64(image)}}.dump();
+    auto payload = Json{{"ImageBase64", net::encode_base64(image)}}.dump();
     const auto headers = make_headers(config_, provider_, payload);
-    return parse_response(post(provider_.host, headers, payload, config_.timeout_seconds * 1000));
+    const net::HttpsEndpoint endpoint{std::wstring(provider_.host.begin(), provider_.host.end()), 443, L"/"};
+    return parse_response(net::post_https(endpoint, headers, payload, config_.timeout_seconds * 1000));
 }

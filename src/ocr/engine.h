@@ -39,6 +39,8 @@ struct OcrDeviceInfo {
 
 struct TencentOcrConfig;
 struct TencentOcrProviderConfig;
+struct MultimodalOcrConfig;
+struct MultimodalOcrProviderConfig;
 
 class OcrEngine {
 public:
@@ -46,6 +48,8 @@ public:
                            const OcrDeviceOptions &device = {});
     static OcrEngine tencent_cloud(const TencentOcrConfig &config,
                                    const TencentOcrProviderConfig &provider);
+    static OcrEngine multimodal(const MultimodalOcrConfig &config,
+                                const MultimodalOcrProviderConfig &provider);
     ~OcrEngine();
 
     const OcrDeviceInfo &active_device() const noexcept;

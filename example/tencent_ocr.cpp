@@ -4,12 +4,17 @@
 #include <exception>
 #include <filesystem>
 #include <stdexcept>
+#include <string>
 
 #include "config/yaml_config_store.h"
 #include "ocr/engine.h"
 
-int main() try {
+int main(int argc, char **argv) try {
     SetConsoleOutputCP(CP_UTF8);
+    if (argc > 2) {
+        throw std::invalid_argument("usage: tencent_ocr_example [instance]");
+    }
+    const std::string instance = argc == 2 ? argv[1] : "tencent";
     wchar_t executable[MAX_PATH];
     const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
     if (length == 0 || length >= MAX_PATH) {
@@ -19,7 +24,10 @@ int main() try {
     const auto config_dir = root / "config";
     const auto config = load_ocr_config(config_dir);
     const auto providers = load_ocr_providers_config(config_dir);
-    auto engine = OcrEngine::tencent_cloud(config.tencent_ocr, providers.tencent_ocr);
+    if (config.ocr_services.count(instance) == 0 || providers.ocr_services.count(instance) == 0) {
+        throw std::runtime_error("missing user or provider configuration for ocr_services." + instance);
+    }
+    auto engine = OcrEngine::tencent_cloud(config.ocr_services.at(instance), providers.ocr_services.at(instance));
     OcrTimings timings;
     const auto result = engine.recognize(root / "assets" / "images" / "test4.png", timings);
     const double elapsed = std::chrono::duration<double, std::milli>(timings.remote_request.elapsed).count();
