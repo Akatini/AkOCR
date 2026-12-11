@@ -87,23 +87,47 @@ std::vector<OcrLine> reading_order(const OcrPage &page) {
     return lines;
 }
 
-std::string join_text_lines(const OcrPage &page, const std::vector<OcrLine> &lines) {
-    std::string text;
+std::vector<OcrTextLine> make_text_lines(const OcrPage &page, const std::vector<OcrLine> &lines) {
+    std::vector<OcrTextLine> result;
+    result.reserve(lines.size());
     for (const auto &line : lines) {
-        bool has_text = false;
+        OcrTextLine row;
         for (const auto &ref : line) {
-            const auto fragment = trim_text(recognition_at(page, ref).text);
-            if (fragment.empty()) {
+            const auto &recognition = recognition_at(page, ref);
+            const auto text = trim_text(recognition.text);
+            if (text.empty()) {
                 continue;
             }
-            if (has_text) {
-                text += ' ';
-            } else if (!text.empty()) {
-                text += '\n';
+            if (!row.text.empty()) {
+                row.text += ' ';
             }
-            text.append(fragment);
-            has_text = true;
+            row.text.append(text);
+            const auto &box = recognition.detection;
+            OcrTextFragment fragment{std::string(text), OcrGeometry{
+                {box.left, box.top, box.right, box.bottom}, recognition.polygon, recognition.geometry_source
+            }, {}, {}};
+            if (box.score >= 0.0f) {
+                fragment.detection_score = box.score;
+            }
+            if (recognition.rec_score >= 0.0f) {
+                fragment.recognition_score = recognition.rec_score;
+            }
+            row.fragments.push_back(std::move(fragment));
         }
+        if (!row.fragments.empty()) {
+            result.push_back(std::move(row));
+        }
+    }
+    return result;
+}
+
+std::string join_text_lines(const std::vector<OcrTextLine> &lines) {
+    std::string text;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (i != 0) {
+            text += '\n';
+        }
+        text += lines[i].text;
     }
     return text;
 }

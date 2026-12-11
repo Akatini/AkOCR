@@ -21,6 +21,30 @@ struct OcrPoint {
     int y;
 };
 
+enum class OcrGeometrySource {
+    local_detector,
+    ocr_service,
+    multimodal_estimate
+};
+
+struct OcrGeometry {
+    OcrRect bounds;
+    std::optional<std::array<OcrPoint, 4>> polygon;
+    OcrGeometrySource source;
+};
+
+struct OcrTextFragment {
+    std::string text;
+    std::optional<OcrGeometry> geometry;
+    std::optional<float> detection_score;
+    std::optional<float> recognition_score;
+};
+
+struct OcrTextLine {
+    std::string text;
+    std::vector<OcrTextFragment> fragments;
+};
+
 struct OcrRecognition {
     TextBox detection; // score 为 -1 时，后端未提供独立检测分数。
     OcrRect crop;
@@ -30,6 +54,7 @@ struct OcrRecognition {
     bool from_local_detection;
     // 服务返回的原图四点坐标。矩形检测保存在 detection 中。
     std::optional<std::array<OcrPoint, 4>> polygon;
+    OcrGeometrySource geometry_source = OcrGeometrySource::local_detector;
 };
 
 struct OcrRegion {
@@ -57,5 +82,7 @@ struct OcrResult {
     // 每个引用分别指向 page.regions 和该区域的 recognitions。
     std::vector<OcrLine> lines;
     std::string text;
-    std::string request_id; // 远程服务返回的请求编号
+    std::string request_id; // 首个远程服务请求编号
+    std::vector<OcrTextLine> text_lines; // 各后端共用的阅读顺序和原图定位
+    std::vector<std::string> request_ids;
 };

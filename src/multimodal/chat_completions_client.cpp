@@ -94,6 +94,7 @@ ChatCompletionsResponse ChatCompletionsClient::complete(std::string_view instruc
     });
     Json request{
         {"model", provider_.model},
+        {"response_format", {{"type", "json_object"}}},
         {"messages", Json::array({{{"role", "user"}, {"content", content}}})}
     };
     if (provider_.thinking) {
