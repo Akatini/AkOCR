@@ -20,9 +20,11 @@ third_party/*.zip
 assets/*
 !assets/.gitkeep
 
-# 本地 OCR 配置只保留示例文件进版本库
+# 只提交默认 OCR 配置和服务商公开参数
 /config/*
-!/config/ocr.example.yaml
+!/config/ocr.yaml
+!/config/ocr.providers.yaml
 
 # IDE
 .qoder/
+.vscode/

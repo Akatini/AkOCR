@@ -22,7 +22,8 @@ struct OcrCpuOptions {
 enum class OcrExecutionProvider {
     cpu,
     directml,
-    automatic
+    automatic,
+    remote
 };
 
 struct OcrDeviceOptions {
@@ -32,19 +33,24 @@ struct OcrDeviceOptions {
 
 struct OcrDeviceInfo {
     OcrExecutionProvider provider;
-    int device_id; // CPU 为 -1
+    int device_id; // CPU 和远程服务为 -1
     std::string name; // UTF-8
 };
+
+struct TencentOcrConfig;
+struct TencentOcrProviderConfig;
 
 class OcrEngine {
 public:
     explicit OcrEngine(const OcrModelPaths &paths, const OcrCpuOptions &cpu = {},
                        const OcrDeviceOptions &device = {});
+    static OcrEngine tencent_cloud(const TencentOcrConfig &config,
+                                   const TencentOcrProviderConfig &provider);
     ~OcrEngine();
 
     const OcrDeviceInfo &active_device() const noexcept;
 
-    // 页面实际使用的工作线程数还会受一级框数量限制。
+    // 本地工作线程上限。远程服务返回 0。
     std::size_t rec_worker_count() const noexcept;
 
     // 每次调用返回独立的一页结果。一个引擎可串行识别多张图片。
@@ -52,8 +58,9 @@ public:
     OcrResult recognize(const std::filesystem::path &image_path, OcrTimings &timings);
 
 private:
+    struct Impl;
+    explicit OcrEngine(std::unique_ptr<Impl> impl) noexcept;
     OcrResult recognize_impl(const std::filesystem::path &image_path, OcrTimings *timings);
 
-    struct Impl;
     std::unique_ptr<Impl> impl_;
 };
