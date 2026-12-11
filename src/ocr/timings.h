@@ -18,4 +18,5 @@ struct OcrTimings {
     // 多线程时，此处累计所有裁图的耗时。
     OcrStageTiming recognition;
     RecTimings rec_detail;
+    OcrStageTiming remote_request;
 };
