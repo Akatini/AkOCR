@@ -42,7 +42,7 @@ OcrResult TencentOcrBackend::recognize(const std::filesystem::path &image_path, 
         }
         const TextBox box{left, top, right, bottom, -1.0f}; // 腾讯云只提供识别分数
         OcrRecognition recognition{box, {left, top, right, bottom}, std::move(line.text),
-                                   line.confidence / 100.0f, true, false, polygon};
+                                   line.confidence / 100.0f, true, false, polygon, OcrGeometrySource::ocr_service};
         OcrRegion region{box, {}, {}};
         region.recognitions.push_back(std::move(recognition));
         page.regions.push_back(std::move(region));

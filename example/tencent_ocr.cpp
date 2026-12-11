@@ -34,16 +34,23 @@ int main(int argc, char **argv) try {
 
     std::printf("%s, request %s, %.0f ms\n", engine.active_device().name.c_str(),
                 result.request_id.c_str(), elapsed);
-    std::printf("Image: %d x %d, %zu detected regions\n",
-                result.page.image_width, result.page.image_height, result.page.regions.size());
-    for (const auto &region : result.page.regions) {
-        for (const auto &line : region.recognitions) {
-            const auto &box = line.detection;
-            std::printf("  [%d, %d) x [%d, %d), rec=%.2f, %s\n",
-                        box.left, box.right, box.top, box.bottom, line.rec_score, line.text.c_str());
-            if (line.polygon) {
+    std::printf("Image: %d x %d, %zu text lines, %zu detected regions\n",
+                result.page.image_width, result.page.image_height, result.text_lines.size(), result.page.regions.size());
+    for (const auto &line : result.text_lines) {
+        for (const auto &fragment : line.fragments) {
+            std::printf("  %s", fragment.text.c_str());
+            if (fragment.recognition_score) {
+                std::printf(", rec=%.2f", *fragment.recognition_score);
+            }
+            if (!fragment.geometry) {
+                std::printf("\n");
+                continue;
+            }
+            const auto &box = fragment.geometry->bounds;
+            std::printf(", [%d, %d) x [%d, %d)\n", box.left, box.right, box.top, box.bottom);
+            if (fragment.geometry->polygon) {
                 std::printf("    Polygon");
-                for (const auto &point : *line.polygon) {
+                for (const auto &point : *fragment.geometry->polygon) {
                     std::printf(" (%d, %d)", point.x, point.y);
                 }
                 std::printf("\n");
