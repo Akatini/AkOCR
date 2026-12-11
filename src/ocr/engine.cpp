@@ -12,12 +12,12 @@ struct OcrEngine::Impl {
     std::size_t rec_workers;
 };
 
-OcrEngine::OcrEngine(const OcrModelPaths &paths, const OcrCpuOptions &cpu,
-                     const OcrDeviceOptions &device) {
+OcrEngine OcrEngine::local(const OcrModelPaths &paths, const OcrCpuOptions &cpu,
+                          const OcrDeviceOptions &device) {
     auto local = create_local_ocr_backend(paths, cpu, device);
-    impl_ = std::make_unique<Impl>(Impl{
+    return OcrEngine(std::make_unique<Impl>(Impl{
         std::move(local.backend), std::move(local.device), local.rec_workers
-    });
+    }));
 }
 
 OcrEngine OcrEngine::tencent_cloud(const TencentOcrConfig &config,

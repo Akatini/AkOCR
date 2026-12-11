@@ -97,7 +97,7 @@ static void compare_gpu_backend(const OcrModelPaths &paths, const std::filesyste
     std::array<BenchmarkResult, names.size()> gpu_results;
     const OcrCpuOptions cpu_options{1, 0};
     {
-        OcrEngine gpu(paths, cpu_options, {OcrExecutionProvider::directml, device_id});
+        auto gpu = OcrEngine::local(paths, cpu_options, {OcrExecutionProvider::directml, device_id});
         print_device(gpu, "gpu");
         for (std::size_t i = 0; i < names.size(); ++i) {
             gpu_results[i] = measure_image(gpu, images / names[i]);
@@ -107,7 +107,7 @@ static void compare_gpu_backend(const OcrModelPaths &paths, const std::filesyste
 
     std::printf("\nCPU (one rec worker, ORT default threads)\n");
     std::fflush(stdout);
-    OcrEngine cpu(paths, cpu_options);
+    auto cpu = OcrEngine::local(paths, cpu_options);
     for (std::size_t i = 0; i < names.size(); ++i) {
         const auto result = measure_image(cpu, images / names[i]);
         print_result(names[i], result);
@@ -205,7 +205,7 @@ int main(int argc, char **argv) try {
     }
     if (!compare_cpu) {
         const auto load_start = Clock::now();
-        OcrEngine engine(paths, {}, device);
+        auto engine = OcrEngine::local(paths, {}, device);
         std::printf("Model initialization: %.2f ms\n", milliseconds(Clock::now() - load_start));
         print_device(engine, requested_device);
         for (const auto *name : {"test1.png", "test2.png", "test3.png", "test4.png"}) {
@@ -221,7 +221,7 @@ int main(int argc, char **argv) try {
     std::printf("CPU comparison: 1 vs %s rec workers; ORT rec intra-op threads: %s\n",
                 comparison_label.c_str(), thread_label.c_str());
     for (const auto workers : {std::size_t{1}, compare_workers}) {
-        OcrEngine engine(paths, {workers, rec_threads});
+        auto engine = OcrEngine::local(paths, {workers, rec_threads});
         const auto worker_limit = engine.rec_worker_count();
         std::printf("\nCPU rec worker limit: %zu%s; ORT rec intra-op threads: %s\n",
                     worker_limit, workers == 0 ? " (auto)" : "", thread_label.c_str());

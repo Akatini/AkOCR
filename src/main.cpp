@@ -20,7 +20,7 @@ int main() try {
     const auto assets_dir = project_dir / "assets";
     const auto models_dir = assets_dir / "models";
 
-    OcrEngine engine({
+    auto engine = OcrEngine::local({
         models_dir / "PP-OCRv5_server_det_infer.onnx",
         models_dir / "PP-OCRv5_server_rec_infer.onnx",
         models_dir / "ppocrv5_dict.txt"

@@ -42,8 +42,8 @@ struct TencentOcrProviderConfig;
 
 class OcrEngine {
 public:
-    explicit OcrEngine(const OcrModelPaths &paths, const OcrCpuOptions &cpu = {},
-                       const OcrDeviceOptions &device = {});
+    static OcrEngine local(const OcrModelPaths &paths, const OcrCpuOptions &cpu = {},
+                           const OcrDeviceOptions &device = {});
     static OcrEngine tencent_cloud(const TencentOcrConfig &config,
                                    const TencentOcrProviderConfig &provider);
     ~OcrEngine();
