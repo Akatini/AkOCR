@@ -1,6 +1,11 @@
 # 本地开发可复制为 ocr.dev.yaml，再填写自己的密钥。
-tencent_ocr:
-  secret_id: ""
-  secret_key: ""
-  region: ""
-  timeout_seconds: 15
+ocr_services:
+  tencent:
+    secret_id: ""
+    secret_key: ""
+    region: ""
+    timeout_seconds: 15
+multimodal:
+  deepseek:
+    api_key: ""
+    timeout_seconds: 30

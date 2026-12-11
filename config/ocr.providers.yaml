@@ -1,4 +1,14 @@
-tencent_ocr:
-  host: ocr.tencentcloudapi.com
-  action: GeneralAccurateOCR
-  api_version: "2018-11-19"
+ocr_services:
+  tencent:
+    protocol: tencent_ocr
+    host: ocr.tencentcloudapi.com
+    action: GeneralAccurateOCR
+    api_version: "2018-11-19"
+multimodal:
+  deepseek:
+    protocol: chat_completions
+    base_url: https://api.deepseek.com
+    model: deepseek-flash
+    temperature: 0
+    max_tokens: 8192
+    thinking: false
