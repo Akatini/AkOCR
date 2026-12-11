@@ -36,6 +36,15 @@ OcrEngine OcrEngine::multimodal(const MultimodalOcrConfig &config, const Multimo
     }));
 }
 
+OcrEngine OcrEngine::multimodal_with_detector(const MultimodalOcrConfig &config,
+                                              const MultimodalOcrProviderConfig &provider,
+                                              const std::filesystem::path &detector_model) {
+    return OcrEngine(std::make_unique<Impl>(Impl{
+        std::make_unique<MultimodalOcrBackend>(config, provider, detector_model),
+        {OcrExecutionProvider::remote, -1, "Multimodal OCR with CPU detection"}, 0
+    }));
+}
+
 OcrEngine::OcrEngine(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
 
 OcrEngine::~OcrEngine() = default;
@@ -67,8 +76,14 @@ OcrResult OcrEngine::recognize_impl(const std::filesystem::path &image_path, Ocr
     if (result.lines.empty()) {
         result.lines = reading_order(result.page);
     }
+    if (result.text_lines.empty()) {
+        result.text_lines = make_text_lines(result.page, result.lines);
+    }
     if (result.text.empty()) {
-        result.text = join_text_lines(result.page, result.lines);
+        result.text = join_text_lines(result.text_lines);
+    }
+    if (result.request_ids.empty() && !result.request_id.empty()) {
+        result.request_ids.push_back(result.request_id);
     }
     return result;
 }

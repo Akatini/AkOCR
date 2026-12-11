@@ -50,6 +50,9 @@ public:
                                    const TencentOcrProviderConfig &provider);
     static OcrEngine multimodal(const MultimodalOcrConfig &config,
                                 const MultimodalOcrProviderConfig &provider);
+    static OcrEngine multimodal_with_detector(const MultimodalOcrConfig &config,
+                                              const MultimodalOcrProviderConfig &provider,
+                                              const std::filesystem::path &detector_model);
     ~OcrEngine();
 
     const OcrDeviceInfo &active_device() const noexcept;

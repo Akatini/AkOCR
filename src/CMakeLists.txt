@@ -38,7 +38,7 @@ target_link_libraries(ak_ocr_lib PRIVATE
     "${ORT_DIR}/lib/onnxruntime.lib" Threads::Threads yaml-cpp::yaml-cpp
     nlohmann_json::nlohmann_json)
 if(WIN32)
-  target_link_libraries(ak_ocr_lib PRIVATE dxgi winhttp bcrypt crypt32)
+  target_link_libraries(ak_ocr_lib PRIVATE dxgi winhttp bcrypt crypt32 gdiplus ole32)
 endif()
 
 add_executable(ak_ocr main.cpp)

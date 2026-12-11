@@ -6,16 +6,19 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include "config/yaml_config_store.h"
 #include "ocr/engine.h"
 
 int main(int argc, char **argv) try {
     SetConsoleOutputCP(CP_UTF8);
-    if (argc > 2) {
-        throw std::invalid_argument("usage: multimodal_ocr_example [instance]");
+    const bool use_detector = argc > 1 && std::string_view(argv[argc - 1]) == "--det";
+    const int instance_args = argc - 1 - (use_detector ? 1 : 0);
+    if (instance_args > 1 || (instance_args == 1 && std::string_view(argv[1]).substr(0, 2) == "--")) {
+        throw std::invalid_argument("usage: multimodal_ocr_example [instance] [--det]");
     }
-    const std::string instance = argc == 2 ? argv[1] : "deepseek";
+    const std::string instance = instance_args == 1 ? argv[1] : "deepseek";
     wchar_t executable[MAX_PATH];
     const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
     if (length == 0 || length >= MAX_PATH) {
@@ -29,14 +32,32 @@ int main(int argc, char **argv) try {
         throw std::runtime_error("missing user or provider configuration for multimodal." + instance);
     }
     const auto &provider = providers.multimodal.at(instance);
-    auto engine = OcrEngine::multimodal(config.multimodal.at(instance), provider);
+    auto engine = use_detector
+        ? OcrEngine::multimodal_with_detector(config.multimodal.at(instance), provider,
+              root / "assets" / "models" / "PP-OCRv5_server_det_infer.onnx")
+        : OcrEngine::multimodal(config.multimodal.at(instance), provider);
     OcrTimings timings;
-    const auto result = engine.recognize(root / "assets" / "images" / "test1.png", timings);
+    const auto image = use_detector ? "test3.png" : "test1.png";
+    const auto result = engine.recognize(root / "assets" / "images" / image, timings);
     const double elapsed = std::chrono::duration<double, std::milli>(timings.remote_request.elapsed).count();
-    std::printf("%s (%s), request %s, %.0f ms\n", engine.active_device().name.c_str(),
-                provider.model.c_str(), result.request_id.c_str(), elapsed);
-    std::printf("Image: %d x %d, %zu detected regions\n\n%s\n", result.page.image_width,
-                result.page.image_height, result.page.regions.size(), result.text.c_str());
+    std::printf("%s (%s), %zu remote requests, %.0f ms\n", engine.active_device().name.c_str(),
+                provider.model.c_str(), timings.remote_request.calls, elapsed);
+    std::printf("Image: %s (%d x %d), %zu text lines, %zu detected regions\n", image, result.page.image_width,
+                result.page.image_height, result.text_lines.size(), result.page.regions.size());
+    for (const auto &line : result.text_lines) {
+        for (const auto &fragment : line.fragments) {
+            if (fragment.geometry) {
+                const auto &box = fragment.geometry->bounds;
+                const char *source = fragment.geometry->source == OcrGeometrySource::local_detector
+                    ? "detector" : "model estimate";
+                std::printf("  [%d, %d) x [%d, %d) (%s) %s\n", box.left, box.right, box.top,
+                            box.bottom, source, fragment.text.c_str());
+            } else {
+                std::printf("  %s\n", fragment.text.c_str());
+            }
+        }
+    }
+    std::printf("\n%s\n", result.text.c_str());
     return 0;
 } catch (const std::exception &error) {
     std::fprintf(stderr, "OCR error: %s\n", error.what());
