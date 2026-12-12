@@ -53,23 +53,37 @@ int wmain(int argc, wchar_t **argv) try {
     SetConsoleOutputCP(CP_UTF8);
     const auto show_usage = [] {
         throw std::invalid_argument(
-            "usage: image_text_edit_example <image> [<id> <text> [--replace <id> <text>]... [font-family] [--bold]]");
+            "usage: image_text_edit_example <image> [<id> <text> [--replace <id> <text>]... [font-family] [--bold]]\n"
+            "       image_text_edit_example <image> --replace-all <original> <text> [font-family] [--bold]");
     };
     if (argc < 2 || argc == 3) {
         show_usage();
     }
     const std::filesystem::path input(argv[1]);
+    const bool replace_all = argc > 2 && std::wstring_view(argv[2]) == L"--replace-all";
     std::vector<ImageTextReplacement> replacements;
+    std::string original;
+    std::string replacement;
     ImageTextStyle style;
     if (argc >= 4) {
-        replacements.push_back(read_replacement(argv[2], argv[3]));
-        int next = 4;
-        while (next < argc && std::wstring_view(argv[next]) == L"--replace") {
-            if (argc - next < 3) {
+        int next;
+        if (replace_all) {
+            if (argc < 5) {
                 show_usage();
             }
-            replacements.push_back(read_replacement(argv[next + 1], argv[next + 2]));
-            next += 3;
+            original = utf8_argument(argv[3]);
+            replacement = utf8_argument(argv[4]);
+            next = 5;
+        } else {
+            replacements.push_back(read_replacement(argv[2], argv[3]));
+            next = 4;
+            while (next < argc && std::wstring_view(argv[next]) == L"--replace") {
+                if (argc - next < 3) {
+                    show_usage();
+                }
+                replacements.push_back(read_replacement(argv[next + 1], argv[next + 2]));
+                next += 3;
+            }
         }
         if (next < argc && std::wstring_view(argv[next]).substr(0, 2) != L"--") {
             style.font_family = argv[next++];
@@ -93,7 +107,7 @@ int wmain(int argc, wchar_t **argv) try {
                                    models / "PP-OCRv5_server_rec_infer.onnx", models / "ppocrv5_dict.txt"});
     OcrApplication app(engine);
     const auto page = app.recognize_image(input);
-    if (replacements.empty()) {
+    if (argc == 2) {
         std::size_t id = 0;
         for (const auto &line : page.text_lines) {
             for (const auto &fragment : line.fragments) {
@@ -120,14 +134,22 @@ int wmain(int argc, wchar_t **argv) try {
         throw std::runtime_error("cannot decode image: " + input.u8string());
     }
     const RgbImage source{width, height, {rgb.get(), rgb.get() + static_cast<std::size_t>(width) * height * 3}};
-    const auto edited = app.replace_image_text(source, page, replacements, style);
+    const auto edited = replace_all
+        ? app.replace_all_image_text(source, page, original, replacement, style)
+        : app.replace_image_text(source, page, replacements, style);
     const auto output = root / "output" / "image-text-edit-example";
     std::filesystem::create_directories(output);
-    const auto suffix = replacements.size() == 1
-        ? L"-fragment-" + std::to_wstring(replacements.front().fragment_id) : std::wstring(L"-edited");
+    std::wstring suffix = L"-edited";
+    if (replace_all) {
+        suffix = L"-replaced-all";
+    } else if (replacements.size() == 1) {
+        suffix = L"-fragment-" + std::to_wstring(replacements.front().fragment_id);
+    }
     const auto output_path = output / (input.stem().wstring() + suffix + L".png");
     save_png(edited, output_path);
-    std::printf("Replaced %zu text fragment(s)\n", replacements.size());
+    if (!replace_all) {
+        std::printf("Replaced %zu text fragment(s)\n", replacements.size());
+    }
     std::printf("Saved %s\n", output_path.u8string().c_str());
     return 0;
 } catch (const std::exception &error) {

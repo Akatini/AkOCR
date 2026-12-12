@@ -22,6 +22,11 @@ public:
                                 const std::vector<ImageTextReplacement> &replacements,
                                 const ImageTextStyle &style = {}) const;
 
+    // 在每个 OCR 片段内精确匹配原文，替换所有不重叠的出现位置。
+    RgbImage replace_all_image_text(const RgbImage &source, const OcrResult &recognition,
+                                    std::string_view original, std::string_view replacement,
+                                    const ImageTextStyle &style = {}) const;
+
 private:
     OcrEngine &engine_;
     ImageTextEditor image_editor_;
