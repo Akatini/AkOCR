@@ -26,6 +26,40 @@ ImageTextReplacement read_replacement(const wchar_t *id, const wchar_t *text) {
     return {static_cast<std::size_t>(number), utf8_argument(text)};
 }
 
+ImageTextOutlineStyle read_outline_style(int argc, wchar_t **argv) {
+    ImageTextOutlineStyle style;
+    for (int i = 3; i < argc; i += 2) {
+        const std::wstring_view option(argv[i]);
+        if (i + 1 >= argc) {
+            throw std::invalid_argument("outline options require a value");
+        }
+        const std::wstring_view value(argv[i + 1]);
+        if (option == L"--color") {
+            if (value.size() != 7 || value.front() != L'#' ||
+                value.find_first_not_of(L"0123456789abcdefABCDEF", 1) != std::wstring_view::npos) {
+                throw std::invalid_argument("outline color must be #RRGGBB");
+            }
+            const auto rgb = std::stoul(std::wstring(value.substr(1)), nullptr, 16);
+            style.color = std::array<unsigned char, 3>{
+                static_cast<unsigned char>(rgb >> 16),
+                static_cast<unsigned char>((rgb >> 8) & 0xff),
+                static_cast<unsigned char>(rgb & 0xff)
+            };
+        } else if (option == L"--thickness") {
+            if (value.empty() || value.find_first_not_of(L"0123456789") != std::wstring_view::npos) {
+                throw std::invalid_argument("outline thickness must be a positive integer");
+            }
+            style.thickness = std::stoi(std::wstring(value));
+            if (style.thickness == 0) {
+                throw std::invalid_argument("outline thickness must be a positive integer");
+            }
+        } else {
+            throw std::invalid_argument("outline options are --color and --thickness");
+        }
+    }
+    return style;
+}
+
 void save_png(const RgbImage &image, const std::filesystem::path &path) {
     const gdi_plus::Session session;
     Gdiplus::Bitmap bitmap(image.width, image.height, PixelFormat24bppRGB);
@@ -53,19 +87,27 @@ int wmain(int argc, wchar_t **argv) try {
     SetConsoleOutputCP(CP_UTF8);
     const auto show_usage = [] {
         throw std::invalid_argument(
-            "usage: image_text_edit_example <image> [<id> <text> [--replace <id> <text>]... [font-family] [--bold]]\n"
+            "usage: image_text_edit_example <image> [--outline [--color #RRGGBB] [--thickness pixels]]\n"
+            "       image_text_edit_example <image> <id> <text> [--replace <id> <text>]... [font-family] [--bold]\n"
             "       image_text_edit_example <image> --replace-all <original> <text> [font-family] [--bold]");
     };
-    if (argc < 2 || argc == 3) {
+    if (argc < 2) {
         show_usage();
     }
     const std::filesystem::path input(argv[1]);
+    const bool outline = argc == 2 || std::wstring_view(argv[2]) == L"--outline";
     const bool replace_all = argc > 2 && std::wstring_view(argv[2]) == L"--replace-all";
     std::vector<ImageTextReplacement> replacements;
     std::string original;
     std::string replacement;
     ImageTextStyle style;
-    if (argc >= 4) {
+    ImageTextOutlineStyle outline_style;
+    if (outline) {
+        outline_style = read_outline_style(argc, argv);
+    } else {
+        if (argc < 4) {
+            show_usage();
+        }
         int next;
         if (replace_all) {
             if (argc < 5) {
@@ -107,7 +149,7 @@ int wmain(int argc, wchar_t **argv) try {
                                    models / "PP-OCRv5_server_rec_infer.onnx", models / "ppocrv5_dict.txt"});
     OcrApplication app(engine);
     const auto page = app.recognize_image(input);
-    if (argc == 2) {
+    if (outline) {
         std::size_t id = 0;
         for (const auto &line : page.text_lines) {
             for (const auto &fragment : line.fragments) {
@@ -122,7 +164,6 @@ int wmain(int argc, wchar_t **argv) try {
         if (id == 0) {
             std::puts("No text fragments found.");
         }
-        return 0;
     }
     const auto encoded = load_encoded_image(input, 32 * 1024 * 1024);
     int width = 0;
@@ -134,11 +175,17 @@ int wmain(int argc, wchar_t **argv) try {
         throw std::runtime_error("cannot decode image: " + input.u8string());
     }
     const RgbImage source{width, height, {rgb.get(), rgb.get() + static_cast<std::size_t>(width) * height * 3}};
+    const auto output = root / "output" / "image-text-edit-example";
+    std::filesystem::create_directories(output);
+    if (outline) {
+        const auto path = output / (input.stem().wstring() + L"-outlined.png");
+        save_png(app.outline_image_text(source, page, outline_style), path);
+        std::printf("Saved %s\n", path.u8string().c_str());
+        return 0;
+    }
     const auto edited = replace_all
         ? app.replace_all_image_text(source, page, original, replacement, style)
         : app.replace_image_text(source, page, replacements, style);
-    const auto output = root / "output" / "image-text-edit-example";
-    std::filesystem::create_directories(output);
     std::wstring suffix = L"-edited";
     if (replace_all) {
         suffix = L"-replaced-all";

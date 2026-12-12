@@ -4,6 +4,7 @@
 #include <string_view>
 
 #include "image/image_text_editor.h"
+#include "image/text_outline.h"
 #include "ocr/engine.h"
 
 class OcrApplication {
@@ -12,6 +13,9 @@ public:
     explicit OcrApplication(OcrEngine &engine) noexcept;
 
     OcrResult recognize_image(const std::filesystem::path &image_path);
+
+    RgbImage outline_image_text(const RgbImage &source, const OcrResult &recognition,
+                                const ImageTextOutlineStyle &style = {}) const;
 
     // 片段来自 source 的识别结果，并带有原图裁图变换。
     RgbImage replace_image_text(const RgbImage &source, const OcrTextFragment &fragment,
