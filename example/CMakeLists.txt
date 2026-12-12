@@ -47,8 +47,14 @@ add_custom_command(TARGET image_text_edit_example POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
   "${ORT_DIR}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:image_text_edit_example>")
 
+add_executable(local_translation_example local_translation_test.cpp local_translation.cpp)
+target_link_libraries(local_translation_example PRIVATE nlohmann_json::nlohmann_json winhttp)
+if(MSVC)
+  target_compile_options(local_translation_example PRIVATE /utf-8)
+endif()
+
 if(MINGW)
-  foreach(example_target IN ITEMS image_text_edit_example tencent_ocr_example multimodal_ocr_example)
+  foreach(example_target IN ITEMS image_text_edit_example tencent_ocr_example multimodal_ocr_example local_translation_example)
     target_link_options(${example_target} PRIVATE -municode)
   endforeach()
 endif()

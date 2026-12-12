@@ -1,4 +1,5 @@
-补齐模型
+## 补齐模型
+### 1. 检测与识别模型
 https://huggingface.co/bluecopa/paddleocr-v5-onnx
 ```txt
 ├── assets\
@@ -7,6 +8,14 @@ https://huggingface.co/bluecopa/paddleocr-v5-onnx
 │       ├── PP-OCRv5_server_rec_infer.onnx
 │       └── ppocrv5_dict.txt
 ```
+### 2. 翻译模型
+https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf
+```txt
+├── assets\
+│   └── models\
+│       └── Hy-MT3-1.8B-Q4_K_M.gguf
+
+
 
 ## OCR 配置
 
