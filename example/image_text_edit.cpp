@@ -3,10 +3,9 @@
 #include <memory>
 #include <stdexcept>
 
+#include "app/ocr_application.h"
 #include "image/encoded_image.h"
 #include "image/gdi_plus.h"
-#include "image/image_text_editor.h"
-#include "ocr/engine.h"
 #include "stb/stb_image.h"
 
 namespace {
@@ -57,7 +56,8 @@ int main() try {
 
     auto engine = OcrEngine::local({models / "PP-OCRv5_server_det_infer.onnx",
                                    models / "PP-OCRv5_server_rec_infer.onnx", models / "ppocrv5_dict.txt"});
-    const auto page = engine.recognize(input);
+    OcrApplication app(engine);
+    const auto page = app.recognize_image(input);
     const OcrTextFragment *target = nullptr;
     for (const auto &line : page.text_lines) {
         for (const auto &fragment : line.fragments) {
@@ -70,14 +70,13 @@ int main() try {
         throw std::runtime_error("could not find the target word in test5.png");
     }
 
-    const ImageTextEditor editor;
     const ImageTextStyle style{L"Microsoft YaHei", true};
-    const auto output = root / "build" / "image-text-edit-example";
+    const auto output = root / "output" / "image-text-edit-example";
     std::filesystem::create_directories(output);
-    save_png(editor.replace(source, *target, target->text, style), output / "repainted.png");
-    save_png(editor.replace(source, *target, u8"版面分析", style), output / "replaced.png");
+    save_png(app.replace_image_text(source, *target, target->text, style), output / "repainted.png");
+    save_png(app.replace_image_text(source, *target, u8"版面分析", style), output / "replaced.png");
     std::printf("Target: %s, angle: %.2f deg\n", target->text.c_str(), target->geometry->angle_degrees().value());
-    std::puts("Saved build/image-text-edit-example/repainted.png and replaced.png");
+    std::puts("Saved output/image-text-edit-example/repainted.png and replaced.png");
     return 0;
 } catch (const std::exception &error) {
     std::fprintf(stderr, "Image text edit error: %s\n", error.what());
