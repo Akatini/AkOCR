@@ -53,8 +53,16 @@ if(MSVC)
   target_compile_options(local_translation_example PRIVATE /utf-8)
 endif()
 
+add_executable(ocr_translate_example ocr_translate.cpp)
+target_link_libraries(ocr_translate_example PRIVATE ak_ocr_lib ak_translation_lib)
+
+add_custom_command(TARGET ocr_translate_example POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+  "${ORT_DIR}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:ocr_translate_example>")
+
 if(MINGW)
-  foreach(example_target IN ITEMS image_text_edit_example tencent_ocr_example multimodal_ocr_example local_translation_example)
+  foreach(example_target IN ITEMS image_text_edit_example tencent_ocr_example multimodal_ocr_example
+                                  local_translation_example ocr_translate_example)
     target_link_options(${example_target} PRIVATE -municode)
   endforeach()
 endif()
