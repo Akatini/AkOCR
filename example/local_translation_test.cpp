@@ -1,11 +1,13 @@
+#include "translation/context.h"
 #include "translation/engine.h"
-#include "translation_context.h"
 #include "utf8_argument.h"
 
 #include <charconv>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -32,13 +34,6 @@ std::size_t parse_target_index(std::string_view argument) {
     return index;
 }
 
-TranslationRequest make_paragraph_request(const std::vector<std::string> &paragraph, std::size_t target_index,
-                                          const std::string &target_language) {
-    const TranslationContextSelector selector(default_context_bytes);
-    const auto context = selector.select(paragraph, target_index);
-    return {paragraph[target_index], target_language, context};
-}
-
 void expect_translation(const TranslationEngine &translator, const TranslationRequest &request,
                         std::string_view label, std::string_view expected,
                         std::string_view alternative = {}) {
@@ -51,8 +46,10 @@ void expect_translation(const TranslationEngine &translator, const TranslationRe
 
 void expect_context(const std::vector<std::string> &paragraph, std::size_t target, std::size_t budget,
                     std::string_view expected, const char *label) {
-    const TranslationContextSelector selector(budget);
-    if (selector.select(paragraph, target) != expected) {
+    const TranslationContext context(paragraph, budget);
+    const auto request = context.make_request(target, "English");
+    if (request.text != paragraph.at(target) || request.target_language != "English" ||
+        request.context != expected) {
         throw std::runtime_error(std::string("context selection failed: ") + label);
     }
 }
@@ -68,9 +65,19 @@ void run_context_tests() {
     expect_context(paragraph, 2, 0, "", "zero budget");
     expect_context({"long previous", "target", "next"}, 1, 4, "next", "previous exceeds budget");
     expect_context({"remote", " \t", "target", "next"}, 2, 100, "next", "blank immediate neighbor");
-    const TranslationContextSelector selector(100);
+
+    std::vector<std::string> source{"first", "second", "third"};
+    const TranslationContext context(source, 100);
+    source[1] = "edited";
+    const auto middle = context.make_request(1, "English");
+    const auto last = context.make_request(2, u8"简体中文");
+    if (middle.text != "second" || middle.context != "first\nthird" ||
+        last.text != "third" || last.target_language != u8"简体中文" || last.context != "second") {
+        throw std::runtime_error("context did not retain its original fragments across requests");
+    }
+
     try {
-        selector.select(paragraph, paragraph.size());
+        context.make_request(source.size(), "English");
     } catch (const std::out_of_range &) {
         std::cout << "PASS context selection tests\n";
         return;
@@ -98,9 +105,10 @@ void run_tests(const TranslationEngine &translator) {
                        {"Branch", u8"简体中文", "A bank website lists each local office's address and opening hours."},
                        "Banking context", u8"分行", u8"网点");
 
-    const std::vector<std::string> paragraph{"This is a Git repository.", "Branch",
-                                            "Click here to switch between branches and see their commits."};
-    expect_translation(translator, make_paragraph_request(paragraph, 1, u8"简体中文"),
+    const TranslationContext context({"This is a Git repository.", "Branch",
+                                      "Click here to switch between branches and see their commits."},
+                                     default_context_bytes);
+    expect_translation(translator, context.make_request(1, u8"简体中文"),
                        "Automatic paragraph context", u8"分支");
 }
 
@@ -126,7 +134,8 @@ int wmain(int argc, wchar_t **argv) {
             for (int i = 5; i < argc; ++i) {
                 paragraph.push_back(utf8_argument(argv[i]));
             }
-            const auto request = make_paragraph_request(paragraph, target_index, utf8_argument(argv[3]));
+            const TranslationContext context(std::move(paragraph), default_context_bytes);
+            const auto request = context.make_request(target_index, utf8_argument(argv[3]));
             std::cout << translator.translate(request) << '\n';
             return 0;
         }
