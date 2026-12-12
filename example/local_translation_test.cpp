@@ -1,4 +1,4 @@
-#include "local_translation.h"
+#include "translation/engine.h"
 #include "translation_context.h"
 #include "utf8_argument.h"
 
@@ -39,7 +39,7 @@ TranslationRequest make_paragraph_request(const std::vector<std::string> &paragr
     return {paragraph[target_index], target_language, context};
 }
 
-void expect_translation(const LocalTranslator &translator, const TranslationRequest &request,
+void expect_translation(const TranslationEngine &translator, const TranslationRequest &request,
                         std::string_view label, std::string_view expected,
                         std::string_view alternative = {}) {
     const auto translation = translator.translate(request);
@@ -78,7 +78,7 @@ void run_context_tests() {
     throw std::runtime_error("context selection accepted an invalid target index");
 }
 
-void run_tests(const LocalTranslator &translator) {
+void run_tests(const TranslationEngine &translator) {
     const auto chinese = translator.translate("A Git branch points to a commit.", u8"简体中文");
     if (chinese.find(u8"分支") == std::string::npos || chinese.find(u8"提交") == std::string::npos) {
         throw std::runtime_error("English to Chinese failed: " + chinese);
@@ -115,12 +115,12 @@ int wmain(int argc, wchar_t **argv) {
         }
         if (argc == 3 && std::wstring_view(argv[1]) == L"--test") {
             run_context_tests();
-            const LocalTranslator translator(parse_port(utf8_argument(argv[2])));
+            const auto translator = TranslationEngine::local(parse_port(utf8_argument(argv[2])));
             run_tests(translator);
             return 0;
         }
         if (argc >= 6 && std::wstring_view(argv[1]) == L"--paragraph") {
-            const LocalTranslator translator(parse_port(utf8_argument(argv[2])));
+            const auto translator = TranslationEngine::local(parse_port(utf8_argument(argv[2])));
             const auto target_index = parse_target_index(utf8_argument(argv[4]));
             std::vector<std::string> paragraph;
             for (int i = 5; i < argc; ++i) {
@@ -131,7 +131,7 @@ int wmain(int argc, wchar_t **argv) {
             return 0;
         }
         if (argc == 4 || argc == 5) {
-            const LocalTranslator translator(parse_port(utf8_argument(argv[1])));
+            const auto translator = TranslationEngine::local(parse_port(utf8_argument(argv[1])));
             const TranslationRequest request{utf8_argument(argv[3]), utf8_argument(argv[2]),
                                              argc == 5 ? utf8_argument(argv[4]) : std::string{}};
             std::cout << translator.translate(request) << '\n';

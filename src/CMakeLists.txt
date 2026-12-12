@@ -2,6 +2,7 @@
 file(GLOB SRCS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/*/*.cpp"
 )
+list(FILTER SRCS EXCLUDE REGEX "/translation/[^/]+$")
 
 add_library(ak_ocr_lib STATIC ${SRCS})
 find_package(Threads REQUIRED)
@@ -29,6 +30,8 @@ if(NOT TARGET nlohmann_json::nlohmann_json)
   )
   FetchContent_MakeAvailable(nlohmann_json)
 endif()
+
+add_subdirectory(translation)
 
 target_include_directories(ak_ocr_lib
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"

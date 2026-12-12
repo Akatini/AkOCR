@@ -1,0 +1,6 @@
+add_library(ak_translation_lib STATIC engine.cpp local_backend.cpp)
+target_include_directories(ak_translation_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
+target_link_libraries(ak_translation_lib PRIVATE nlohmann_json::nlohmann_json winhttp)
+if(MSVC)
+  target_compile_options(ak_translation_lib PRIVATE /utf-8)
+endif()

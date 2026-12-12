@@ -1,4 +1,6 @@
-#include "local_translation.h"
+#include "local_backend.h"
+
+#include "engine.h"
 
 #include <windows.h>
 #include <winhttp.h>
@@ -32,7 +34,7 @@ std::string post_completion(std::uint16_t port, std::string &payload) {
     }
 
     const auto session = http_handle(
-        WinHttpOpen(L"local-translation-example", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),
+        WinHttpOpen(L"ak-translation", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),
         "open HTTP session");
     check_http(WinHttpSetTimeouts(session.get(), 5000, 5000, 5000, 60000), "set HTTP timeouts");
     const auto connection = http_handle(
@@ -74,16 +76,7 @@ std::string post_completion(std::uint16_t port, std::string &payload) {
 
 } // namespace
 
-std::string LocalTranslator::translate(std::string_view text, std::string_view target_language) const {
-    return translate({std::string(text), std::string(target_language)});
-}
-
-std::string LocalTranslator::translate(const TranslationRequest &request) const {
-    if (request.text.find_first_not_of(" \t\r\n") == std::string::npos ||
-        request.target_language.find_first_not_of(" \t\r\n") == std::string::npos) {
-        throw std::invalid_argument("text and target language must not be blank");
-    }
-
+std::string LocalTranslationBackend::translate(const TranslationRequest &request) const {
     std::string prompt;
     if (request.context.find_first_not_of(" \t\r\n") == std::string::npos) {
         prompt = u8"将以下文本翻译为" + request.target_language + u8"，只输出译文。\n\n";
