@@ -75,15 +75,24 @@ std::string post_completion(std::uint16_t port, std::string &payload) {
 } // namespace
 
 std::string LocalTranslator::translate(std::string_view text, std::string_view target_language) const {
-    if (text.find_first_not_of(" \t\r\n") == std::string_view::npos ||
-        target_language.find_first_not_of(" \t\r\n") == std::string_view::npos) {
+    return translate({std::string(text), std::string(target_language)});
+}
+
+std::string LocalTranslator::translate(const TranslationRequest &request) const {
+    if (request.text.find_first_not_of(" \t\r\n") == std::string::npos ||
+        request.target_language.find_first_not_of(" \t\r\n") == std::string::npos) {
         throw std::invalid_argument("text and target language must not be blank");
     }
 
-    std::string prompt = u8"将以下文本翻译为";
-    prompt.append(target_language);
-    prompt.append(u8"，只输出译文。\n\n");
-    prompt.append(text);
+    std::string prompt;
+    if (request.context.find_first_not_of(" \t\r\n") == std::string::npos) {
+        prompt = u8"将以下文本翻译为" + request.target_language + u8"，只输出译文。\n\n";
+    } else {
+        prompt = u8"【背景信息】\n" + request.context +
+                 u8"\n\n请结合背景信息。将以下待翻译文本翻译为" + request.target_language +
+                 u8"。只输出待翻译文本的译文。\n\n【待翻译文本】\n";
+    }
+    prompt.append(request.text);
 
     auto payload = Json{
         {"messages", Json::array({{{"role", "user"}, {"content", prompt}}})},
