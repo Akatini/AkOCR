@@ -46,3 +46,9 @@ target_link_libraries(image_text_edit_example PRIVATE ak_ocr_lib)
 add_custom_command(TARGET image_text_edit_example POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
   "${ORT_DIR}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:image_text_edit_example>")
+
+if(MINGW)
+  foreach(example_target IN ITEMS image_text_edit_example tencent_ocr_example multimodal_ocr_example)
+    target_link_options(${example_target} PRIVATE -municode)
+  endforeach()
+endif()

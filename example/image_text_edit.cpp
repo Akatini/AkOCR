@@ -2,11 +2,14 @@
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
+#include <vector>
 
 #include "app/ocr_application.h"
 #include "image/encoded_image.h"
 #include "image/gdi_plus.h"
 #include "stb/stb_image.h"
+#include "utf8_argument.h"
 
 namespace {
 
@@ -33,8 +36,37 @@ void save_png(const RgbImage &image, const std::filesystem::path &path) {
 
 } // namespace
 
-int main() try {
+int wmain(int argc, wchar_t **argv) try {
     SetConsoleOutputCP(CP_UTF8);
+    const bool bold = argc > 4 && std::wstring_view(argv[argc - 1]) == L"--bold";
+    const int positional = argc - (bold ? 1 : 0);
+    if (positional != 2 && positional != 4 && positional != 5) {
+        throw std::invalid_argument(
+            "usage: image_text_edit_example <image> [<fragment-id> <replacement> [font-family] [--bold]]");
+    }
+    const std::filesystem::path input(argv[1]);
+    const bool edit = positional >= 4;
+    unsigned long long id = 0;
+    std::string replacement;
+    ImageTextStyle style;
+    if (edit) {
+        const std::wstring_view id_arg(argv[2]);
+        if (id_arg.empty() || id_arg.find_first_not_of(L"0123456789") != std::wstring_view::npos) {
+            throw std::invalid_argument("fragment-id must be a positive integer");
+        }
+        id = std::stoull(std::wstring(id_arg));
+        if (id == 0) {
+            throw std::invalid_argument("fragment-id must be a positive integer");
+        }
+        replacement = utf8_argument(argv[3]);
+        if (replacement.empty()) {
+            throw std::invalid_argument("replacement text must be nonempty");
+        }
+        if (positional == 5) {
+            style.font_family = argv[4];
+        }
+        style.bold = bold;
+    }
     wchar_t executable[MAX_PATH];
     const auto length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
     if (length == 0 || length >= MAX_PATH) {
@@ -42,7 +74,37 @@ int main() try {
     }
     const auto root = std::filesystem::path(executable).parent_path().parent_path();
     const auto models = root / "assets" / "models";
-    const auto input = root / "assets" / "images" / "test5.png";
+    auto engine = OcrEngine::local({models / "PP-OCRv5_server_det_infer.onnx",
+                                   models / "PP-OCRv5_server_rec_infer.onnx", models / "ppocrv5_dict.txt"});
+    OcrApplication app(engine);
+    const auto page = app.recognize_image(input);
+    std::vector<const OcrTextFragment *> fragments;
+    for (const auto &line : page.text_lines) {
+        for (const auto &fragment : line.fragments) {
+            fragments.push_back(&fragment);
+        }
+    }
+    if (!edit) {
+        for (std::size_t i = 0; i < fragments.size(); ++i) {
+            const auto &fragment = *fragments[i];
+            std::printf("%zu. %s", i + 1, fragment.text.c_str());
+            if (fragment.geometry) {
+                const auto &box = fragment.geometry->bounds;
+                std::printf(" [%d, %d) x [%d, %d)", box.left, box.right, box.top, box.bottom);
+            }
+            std::puts(fragment.geometry && fragment.crop ? "" : " (no edit geometry)");
+        }
+        if (fragments.empty()) {
+            std::puts("No text fragments found.");
+        }
+        return 0;
+    }
+    if (id > fragments.size()) {
+        throw std::out_of_range("fragment-id is outside the OCR results (" +
+                                std::to_string(fragments.size()) + " fragments)");
+    }
+    const auto &target = *fragments[static_cast<std::size_t>(id - 1)];
+
     const auto encoded = load_encoded_image(input, 32 * 1024 * 1024);
     int width = 0;
     int height = 0;
@@ -50,33 +112,16 @@ int main() try {
         stbi_load_from_memory(encoded.bytes.data(), static_cast<int>(encoded.bytes.size()), &width, &height, nullptr, 3),
         stbi_image_free);
     if (!rgb) {
-        throw std::runtime_error("cannot decode test5.png");
+        throw std::runtime_error("cannot decode image: " + input.u8string());
     }
     const RgbImage source{width, height, {rgb.get(), rgb.get() + static_cast<std::size_t>(width) * height * 3}};
-
-    auto engine = OcrEngine::local({models / "PP-OCRv5_server_det_infer.onnx",
-                                   models / "PP-OCRv5_server_rec_infer.onnx", models / "ppocrv5_dict.txt"});
-    OcrApplication app(engine);
-    const auto page = app.recognize_image(input);
-    const OcrTextFragment *target = nullptr;
-    for (const auto &line : page.text_lines) {
-        for (const auto &fragment : line.fragments) {
-            if (fragment.text == u8"文字识别") {
-                target = &fragment;
-            }
-        }
-    }
-    if (!target || !target->geometry) {
-        throw std::runtime_error("could not find the target word in test5.png");
-    }
-
-    const ImageTextStyle style{L"Microsoft YaHei", true};
+    const auto edited = app.replace_image_text(source, target, replacement, style);
     const auto output = root / "output" / "image-text-edit-example";
     std::filesystem::create_directories(output);
-    save_png(app.replace_image_text(source, *target, target->text, style), output / "repainted.png");
-    save_png(app.replace_image_text(source, *target, u8"版面分析", style), output / "replaced.png");
-    std::printf("Target: %s, angle: %.2f deg\n", target->text.c_str(), target->geometry->angle_degrees().value());
-    std::puts("Saved output/image-text-edit-example/repainted.png and replaced.png");
+    const auto output_path = output / (input.stem().wstring() + L"-fragment-" + std::to_wstring(id) + L".png");
+    save_png(edited, output_path);
+    std::printf("Replaced fragment %llu: %s -> %s\n", id, target.text.c_str(), replacement.c_str());
+    std::printf("Saved %s\n", output_path.u8string().c_str());
     return 0;
 } catch (const std::exception &error) {
     std::fprintf(stderr, "Image text edit error: %s\n", error.what());

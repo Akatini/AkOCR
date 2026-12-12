@@ -8,13 +8,15 @@
 
 #include "config/yaml_config_store.h"
 #include "ocr/engine.h"
+#include "utf8_argument.h"
 
-int main(int argc, char **argv) try {
+int wmain(int argc, wchar_t **argv) try {
     SetConsoleOutputCP(CP_UTF8);
-    if (argc > 2) {
-        throw std::invalid_argument("usage: tencent_ocr_example [instance]");
+    if (argc < 2 || argc > 3) {
+        throw std::invalid_argument("usage: tencent_ocr_example <image> [instance]");
     }
-    const std::string instance = argc == 2 ? argv[1] : "tencent";
+    const std::filesystem::path input(argv[1]);
+    const std::string instance = argc == 3 ? utf8_argument(argv[2]) : "tencent";
     wchar_t executable[MAX_PATH];
     const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
     if (length == 0 || length >= MAX_PATH) {
@@ -29,7 +31,7 @@ int main(int argc, char **argv) try {
     }
     auto engine = OcrEngine::tencent_cloud(config.ocr_services.at(instance), providers.ocr_services.at(instance));
     OcrTimings timings;
-    const auto result = engine.recognize(root / "assets" / "images" / "test4.png", timings);
+    const auto result = engine.recognize(input, timings);
     const double elapsed = std::chrono::duration<double, std::milli>(timings.remote_request.elapsed).count();
 
     std::printf("%s, request %s, %.0f ms\n", engine.active_device().name.c_str(),

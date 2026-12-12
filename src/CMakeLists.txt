@@ -43,6 +43,9 @@ endif()
 
 add_executable(ak_ocr main.cpp)
 target_link_libraries(ak_ocr PRIVATE ak_ocr_lib)
+if(MINGW)
+  target_link_options(ak_ocr PRIVATE -municode)
+endif()
 
 add_custom_command(TARGET ak_ocr POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different

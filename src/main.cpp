@@ -6,8 +6,12 @@
 
 #include "ocr/engine.h"
 
-int main() try {
+int wmain(int argc, wchar_t **argv) try {
     SetConsoleOutputCP(CP_UTF8);
+    if (argc != 2) {
+        std::fputs("usage: ak_ocr <image>\n", stderr);
+        return 1;
+    }
 
     wchar_t exe_path[MAX_PATH];
     const DWORD length = GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
@@ -25,7 +29,7 @@ int main() try {
         models_dir / "PP-OCRv5_server_rec_infer.onnx",
         models_dir / "ppocrv5_dict.txt"
     }, {}, {OcrExecutionProvider::automatic});
-    const auto result = engine.recognize(assets_dir / "images" / "test3.png");
+    const auto result = engine.recognize(std::filesystem::path(argv[1]));
     if (!result.text.empty()) {
         std::printf("%s\n", result.text.c_str());
     }
