@@ -1,15 +1,24 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "crop.h"
 
 struct OcrTextFragment;
+struct OcrResult;
 
 struct ImageTextStyle {
     std::wstring font_family = L"Microsoft YaHei";
     bool bold = false;
+};
+
+struct ImageTextReplacement {
+    // 按 text_lines 的行和片段顺序编号，从 1 开始。
+    std::size_t fragment_id;
+    std::string text;
 };
 
 class ImageTextEditor {
@@ -17,4 +26,9 @@ public:
     // 单行纯色文字与背景。片段须带实际识别裁图的原图变换。
     RgbImage replace(const RgbImage &source, const OcrTextFragment &fragment,
                      std::string_view replacement, const ImageTextStyle &style = {}) const;
+
+    // 所有片段均从 source 取样。编辑冲突或单项失败时抛出异常。
+    RgbImage replace_many(const RgbImage &source, const OcrResult &recognition,
+                          const std::vector<ImageTextReplacement> &replacements,
+                          const ImageTextStyle &style = {}) const;
 };

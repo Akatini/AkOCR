@@ -17,6 +17,11 @@ public:
     RgbImage replace_image_text(const RgbImage &source, const OcrTextFragment &fragment,
                                 std::string_view replacement, const ImageTextStyle &style = {}) const;
 
+    // 复用原图的整页识别结果，将多个指定片段一次合成到一张图。
+    RgbImage replace_image_text(const RgbImage &source, const OcrResult &recognition,
+                                const std::vector<ImageTextReplacement> &replacements,
+                                const ImageTextStyle &style = {}) const;
+
 private:
     OcrEngine &engine_;
     ImageTextEditor image_editor_;

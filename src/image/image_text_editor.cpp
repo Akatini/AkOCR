@@ -180,15 +180,16 @@ GlyphMask render_text(std::string_view original, std::string_view replacement, c
     return mask;
 }
 
-} // namespace
-
-RgbImage ImageTextEditor::replace(const RgbImage &source, const OcrTextFragment &fragment,
-                                  std::string_view replacement, const ImageTextStyle &style) const {
+void validate_source(const RgbImage &source) {
     if (source.width <= 0 || source.height <= 0 || source.pixels.size() % 3 != 0 ||
         source.pixels.size() / 3 % source.width != 0 ||
         source.pixels.size() / 3 / source.width != static_cast<std::size_t>(source.height)) {
         throw std::invalid_argument("invalid RGB source image");
     }
+}
+
+void apply_replacement(const RgbImage &source, RgbImage &output, const OcrTextFragment &fragment,
+                       std::string_view replacement, const ImageTextStyle &style) {
     if (!fragment.geometry || !fragment.crop || fragment.crop->width <= 0 || fragment.crop->height <= 0) {
         throw std::invalid_argument("image text editor requires a positioned OCR fragment with a crop transform");
     }
@@ -219,7 +220,6 @@ RgbImage ImageTextEditor::replace(const RgbImage &source, const OcrTextFragment 
     double top = left;
     double right = -left;
     double bottom = -left;
-    auto output = source;
     for (const auto &pixel : pixels) {
         const auto alpha = ink_opacity(color_at(source, pixel.offset), background.color, ink.color);
         if (alpha >= 0.5) {
@@ -228,23 +228,77 @@ RgbImage ImageTextEditor::replace(const RgbImage &source, const OcrTextFragment 
             right = std::max(right, pixel.local.x + 0.5);
             bottom = std::max(bottom, pixel.local.y + 0.5);
         }
-        if (alpha > 0.01) {
-            for (std::size_t c = 0; c < ink.color.size(); ++c) {
-                output.pixels[pixel.offset + c] = static_cast<unsigned char>(background.color[c]);
-            }
-        }
     }
     if (!(right > left && bottom > top)) {
         throw std::invalid_argument("cannot find original glyph bounds");
     }
     const auto mask = render_text(fragment.text, replacement, style, left, top, right - left, bottom - top);
     for (const auto &pixel : pixels) {
-        const double alpha = mask.sample(pixel.local);
-        if (alpha > 0) {
-            for (std::size_t c = 0; c < ink.color.size(); ++c) {
-                auto &channel = output.pixels[pixel.offset + c];
-                channel = static_cast<unsigned char>(std::lround(channel + alpha * (ink.color[c] - channel)));
-            }
+        const auto original = color_at(source, pixel.offset);
+        const double new_alpha = mask.sample(pixel.local);
+        const bool erase = ink_opacity(original, background.color, ink.color) > 0.01;
+        if (!erase && new_alpha == 0) {
+            continue;
+        }
+        auto edited = erase ? background.color : original;
+        for (std::size_t c = 0; c < ink.color.size(); ++c) {
+            edited[c] = static_cast<int>(std::lround(edited[c] + new_alpha * (ink.color[c] - edited[c])));
+        }
+        if (edited == original) {
+            continue;
+        }
+        const auto previous = color_at(output, pixel.offset);
+        if (previous != original && previous != edited) {
+            throw std::invalid_argument("replacement overlaps a previous edit");
+        }
+        for (std::size_t c = 0; c < ink.color.size(); ++c) {
+            output.pixels[pixel.offset + c] = static_cast<unsigned char>(edited[c]);
+        }
+    }
+}
+
+} // namespace
+
+RgbImage ImageTextEditor::replace(const RgbImage &source, const OcrTextFragment &fragment,
+                                  std::string_view replacement, const ImageTextStyle &style) const {
+    validate_source(source);
+    auto output = source;
+    apply_replacement(source, output, fragment, replacement, style);
+    return output;
+}
+
+RgbImage ImageTextEditor::replace_many(const RgbImage &source, const OcrResult &recognition,
+                                       const std::vector<ImageTextReplacement> &replacements,
+                                       const ImageTextStyle &style) const {
+    validate_source(source);
+    if (source.width != recognition.page.image_width || source.height != recognition.page.image_height) {
+        throw std::invalid_argument("image dimensions do not match the OCR result");
+    }
+    std::vector<const OcrTextFragment *> fragments;
+    for (const auto &line : recognition.text_lines) {
+        for (const auto &fragment : line.fragments) {
+            fragments.push_back(&fragment);
+        }
+    }
+    std::vector<bool> requested(fragments.size());
+    for (const auto &replacement : replacements) {
+        const auto id = replacement.fragment_id;
+        if (id == 0 || id > fragments.size()) {
+            throw std::out_of_range("fragment-id " + std::to_string(id) + " is outside the OCR results (" +
+                                    std::to_string(fragments.size()) + " fragments)");
+        }
+        if (requested[id - 1]) {
+            throw std::invalid_argument("duplicate fragment-id " + std::to_string(id));
+        }
+        requested[id - 1] = true;
+    }
+
+    auto output = source;
+    for (const auto &replacement : replacements) {
+        try {
+            apply_replacement(source, output, *fragments[replacement.fragment_id - 1], replacement.text, style);
+        } catch (const std::exception &error) {
+            throw std::runtime_error("fragment " + std::to_string(replacement.fragment_id) + ": " + error.what());
         }
     }
     return output;
