@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -17,10 +18,11 @@ public:
 
     OcrResult recognize_image(const std::filesystem::path &image_path);
 
-    // 识别后按阅读顺序翻译，使用相邻识别行作为上下文。返回以换行连接的 UTF-8 译文。
+    // 按识别框组织正文和背景，返回按阅读顺序以换行连接的 UTF-8 译文。
     std::string translate_image_text(const std::filesystem::path &image_path,
                                      std::string_view target_language,
-                                     const TranslationEngine &translator);
+                                     const TranslationEngine &translator,
+                                     std::size_t max_context_bytes = 2048);
 
 
     RgbImage outline_image_text(const RgbImage &source, const OcrResult &recognition,

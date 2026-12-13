@@ -46,14 +46,18 @@ void expect_context(const std::vector<std::string> &paragraph, std::size_t targe
 void run_context_tests() {
     const std::vector<std::string> paragraph{"remote", u8"前文", "target", u8"后文", "distant"};
     expect_context(paragraph, 2, 13, u8"前文\n后文", "both immediate neighbors in order");
-    expect_context(paragraph, 0, 100, u8"前文", "first fragment");
-    expect_context(paragraph, 4, 100, u8"后文", "last fragment");
+    expect_context(paragraph, 0, 100, u8"前文\ntarget\n后文\ndistant", "first fragment");
+    expect_context(paragraph, 4, 100, u8"remote\n前文\ntarget\n后文", "last fragment");
     expect_context({"target"}, 0, 100, "", "single fragment");
     expect_context(paragraph, 2, 12, u8"前文", "budget includes separator and prefers previous");
     expect_context(paragraph, 2, 5, "", "no partial UTF-8 fragment");
     expect_context(paragraph, 2, 0, "", "zero budget");
     expect_context({"long previous", "target", "next"}, 1, 4, "next", "previous exceeds budget");
-    expect_context({"remote", " \t", "target", "next"}, 2, 100, "next", "blank immediate neighbor");
+    expect_context({"remote", " \t", "target", "next"}, 2, 100, "remote\nnext", "skip a blank neighbor");
+    expect_context({"far", "up", "target", "down", "end"}, 2, 10, "up\ndown", "near after beats far before");
+    expect_context({"far", "up", "target", "down", "end"}, 2, 11, "far\nup\ndown", "farther before wins a tie");
+    expect_context({"far", "up", "target", "down", "end"}, 2, 15, "far\nup\ndown\nend", "expand both sides");
+    expect_context({"target", "one", "two"}, 0, 7, "one\ntwo", "expand on the only available side");
 
     std::vector<std::string> source{"first", "second", "third"};
     const TranslationContext context(source, 100);
@@ -61,7 +65,7 @@ void run_context_tests() {
     const auto middle = context.make_request(1, "English");
     const auto last = context.make_request(2, u8"简体中文");
     if (middle.text != "second" || middle.context != "first\nthird" ||
-        last.text != "third" || last.target_language != u8"简体中文" || last.context != "second") {
+        last.text != "third" || last.target_language != u8"简体中文" || last.context != "first\nsecond") {
         throw std::runtime_error("context did not retain its original fragments across requests");
     }
 

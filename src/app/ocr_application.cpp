@@ -1,10 +1,10 @@
 #include "ocr_application.h"
 
+#include "ocr_translation_layout.h"
 #include "translation/context.h"
 
 #include <stdexcept>
 #include <utility>
-#include <vector>
 
 OcrApplication::OcrApplication(OcrEngine &engine) noexcept : engine_(engine) {}
 
@@ -14,29 +14,24 @@ OcrResult OcrApplication::recognize_image(const std::filesystem::path &image_pat
 
 std::string OcrApplication::translate_image_text(const std::filesystem::path &image_path,
                                                  std::string_view target_language,
-                                                 const TranslationEngine &translator) {
+                                                 const TranslationEngine &translator,
+                                                 std::size_t max_context_bytes) {
     if (target_language.find_first_not_of(" \t\r\n") == std::string_view::npos) {
         throw std::invalid_argument("target language must not be blank");
     }
 
-    auto recognition = recognize_image(image_path);
-    std::vector<std::string> lines;
-    lines.reserve(recognition.text_lines.size());
-    for (auto &line : recognition.text_lines) {
-        if (line.text.find_first_not_of(" \t\r\n") != std::string::npos) {
-            lines.push_back(std::move(line.text));
-        }
-    }
-
-    constexpr std::size_t context_budget = 1024;
-    const auto line_count = lines.size();
-    const TranslationContext context(std::move(lines), context_budget);
+    const auto recognition = recognize_image(image_path);
+    auto regions = make_ocr_translation_regions(recognition.text_lines);
     std::string translated_text;
-    for (std::size_t index = 0; index < line_count; ++index) {
-        if (index != 0) {
-            translated_text += '\n';
+    for (auto &blocks : regions) {
+        const auto block_count = blocks.size();
+        const TranslationContext context(std::move(blocks), max_context_bytes);
+        for (std::size_t index = 0; index < block_count; ++index) {
+            if (!translated_text.empty()) {
+                translated_text += '\n';
+            }
+            translated_text += translator.translate(context.make_request(index, target_language));
         }
-        translated_text += translator.translate(context.make_request(index, target_language));
     }
     return translated_text;
 }
