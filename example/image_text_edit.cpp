@@ -9,6 +9,7 @@
 #include "app/ocr_application.h"
 #include "image/encoded_image.h"
 #include "image/gdi_plus.h"
+#include "image/text_baseline.h"
 #include "stb/stb_image.h"
 #include "utf8_argument.h"
 
@@ -60,7 +61,8 @@ ImageTextOutlineStyle read_outline_style(int argc, wchar_t **argv) {
     return style;
 }
 
-void save_png(const RgbImage &image, const std::filesystem::path &path) {
+void save_png(const RgbImage &image, const std::filesystem::path &path,
+              const std::vector<TextBaseline> &baselines = {}) {
     const gdi_plus::Session session;
     Gdiplus::Bitmap bitmap(image.width, image.height, PixelFormat24bppRGB);
     const Gdiplus::Rect rect(0, 0, image.width, image.height);
@@ -77,6 +79,21 @@ void save_png(const RgbImage &image, const std::filesystem::path &path) {
         }
     }
     gdi_plus::check(bitmap.UnlockBits(&bits), "cannot release PNG pixels");
+    if (!baselines.empty()) {
+        Gdiplus::Graphics graphics(&bitmap);
+        gdi_plus::check(graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias), "cannot smooth baselines");
+        Gdiplus::Pen halo(Gdiplus::Color(255, 255, 255), 3.5f);
+        Gdiplus::Pen detected(Gdiplus::Color(216, 0, 101), 2.0f);
+        Gdiplus::Pen fallback(Gdiplus::Color(187, 96, 0), 2.0f);
+        gdi_plus::check(fallback.SetDashStyle(Gdiplus::DashStyleDash), "cannot set baseline dash style");
+        for (const auto &baseline : baselines) {
+            const Gdiplus::PointF from(static_cast<float>(baseline.start.x), static_cast<float>(baseline.start.y));
+            const Gdiplus::PointF to(static_cast<float>(baseline.end.x), static_cast<float>(baseline.end.y));
+            gdi_plus::check(graphics.DrawLine(&halo, from, to), "cannot draw baseline halo");
+            gdi_plus::check(graphics.DrawLine(baseline.estimated_from_pixels ? &detected : &fallback, from, to),
+                            "cannot draw baseline");
+        }
+    }
     const CLSID png{0x557cf406, 0x1a04, 0x11d3, {0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e}};
     gdi_plus::check(bitmap.Save(path.c_str(), &png, nullptr), "cannot save edited PNG");
 }
@@ -88,6 +105,7 @@ int wmain(int argc, wchar_t **argv) try {
     const auto show_usage = [] {
         throw std::invalid_argument(
             "usage: image_text_edit_example <image> [--outline [--color #RRGGBB] [--thickness pixels]]\n"
+            "       image_text_edit_example <image> --baselines\n"
             "       image_text_edit_example <image> <id> <text> [--replace <id> <text>]... [font-family] [--bold]\n"
             "       image_text_edit_example <image> --replace-all <original> <text> [font-family] [--bold]");
     };
@@ -96,6 +114,7 @@ int wmain(int argc, wchar_t **argv) try {
     }
     const std::filesystem::path input(argv[1]);
     const bool outline = argc == 2 || std::wstring_view(argv[2]) == L"--outline";
+    const bool baselines = argc > 2 && std::wstring_view(argv[2]) == L"--baselines";
     const bool replace_all = argc > 2 && std::wstring_view(argv[2]) == L"--replace-all";
     std::vector<ImageTextReplacement> replacements;
     std::string original;
@@ -104,6 +123,10 @@ int wmain(int argc, wchar_t **argv) try {
     ImageTextOutlineStyle outline_style;
     if (outline) {
         outline_style = read_outline_style(argc, argv);
+    } else if (baselines) {
+        if (argc != 3) {
+            show_usage();
+        }
     } else {
         if (argc < 4) {
             show_usage();
@@ -177,6 +200,18 @@ int wmain(int argc, wchar_t **argv) try {
     const RgbImage source{width, height, {rgb.get(), rgb.get() + static_cast<std::size_t>(width) * height * 3}};
     const auto output = root / "output" / "image-text-edit-example";
     std::filesystem::create_directories(output);
+    if (baselines) {
+        const auto guides = estimate_text_baselines(source, page);
+        const auto path = output / (input.stem().wstring() + L"-baselines.png");
+        save_png(source, path, guides);
+        for (const auto &guide : guides) {
+            std::printf("Line %zu  (%.1f, %.1f) -> (%.1f, %.1f)  %s\n",
+                        guide.line_index + 1, guide.start.x, guide.start.y, guide.end.x, guide.end.y,
+                        guide.estimated_from_pixels ? "ink" : "box");
+        }
+        std::printf("Saved %zu baselines to %s\n", guides.size(), path.u8string().c_str());
+        return 0;
+    }
     if (outline) {
         const auto path = output / (input.stem().wstring() + L"-outlined.png");
         save_png(app.outline_image_text(source, page, outline_style), path);
