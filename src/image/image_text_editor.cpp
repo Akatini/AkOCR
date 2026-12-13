@@ -46,6 +46,10 @@ Color color_at(const RgbImage &source, std::size_t offset) {
     return {source.pixels[offset], source.pixels[offset + 1], source.pixels[offset + 2]};
 }
 
+int color_distance(const Color &a, const Color &b) {
+    return std::max({std::abs(a[0] - b[0]), std::abs(a[1] - b[1]), std::abs(a[2] - b[2])});
+}
+
 struct ColorMode {
     Color color{};
     std::size_t count = 0;
@@ -210,13 +214,68 @@ struct InkRegion {
     Color background;
     Color ink;
     std::optional<Color> secondary_ink;
+    std::vector<unsigned char> erase_mask;
     double left;
     double top;
     double right;
     double bottom;
 };
 
-InkRegion read_ink(const RgbImage &source, const OcrCropGeometry &crop, bool on_baseline) {
+std::vector<unsigned char> grow_ink_mask(const RgbImage &source, const OcrRect &bounds,
+                                         const std::vector<Pixel> &pixels, const Color &background,
+                                         const std::vector<OcrRect> &seeds) {
+    const int width = bounds.right - bounds.left;
+    const int height = bounds.bottom - bounds.top;
+    const auto index_of = [&](const Pixel &pixel) {
+        const auto index = pixel.offset / 3;
+        const auto x = static_cast<int>(index % source.width) - bounds.left;
+        const auto y = static_cast<int>(index / source.width) - bounds.top;
+        return static_cast<std::size_t>(y) * width + x;
+    };
+    // A connected stroke may have independent RGB coverage at its antialiased edge.
+    constexpr unsigned char candidate = 1;
+    constexpr unsigned char selected = 2;
+    std::vector<unsigned char> mask(static_cast<std::size_t>(width) * height);
+    std::vector<std::size_t> pending;
+    for (const auto &pixel : pixels) {
+        const auto distance = color_distance(color_at(source, pixel.offset), background);
+        if (distance <= 1) {
+            continue;
+        }
+        const auto index = index_of(pixel);
+        mask[index] = candidate;
+        if (distance >= 24 && std::any_of(seeds.begin(), seeds.end(), [&](const auto &box) {
+            return pixel.local.x >= box.left && pixel.local.x < box.right &&
+                   pixel.local.y >= box.top && pixel.local.y < box.bottom;
+        })) {
+            mask[index] = selected;
+            pending.push_back(index);
+        }
+    }
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+        const auto index = pending[i];
+        const int x = static_cast<int>(index % width);
+        const int y = static_cast<int>(index / width);
+        for (int next_y = std::max(0, y - 1); next_y <= std::min(height - 1, y + 1); ++next_y) {
+            for (int next_x = std::max(0, x - 1); next_x <= std::min(width - 1, x + 1); ++next_x) {
+                const auto neighbor = static_cast<std::size_t>(next_y) * width + next_x;
+                if (mask[neighbor] == candidate) {
+                    mask[neighbor] = selected;
+                    pending.push_back(neighbor);
+                }
+            }
+        }
+    }
+    std::vector<unsigned char> result;
+    result.reserve(pixels.size());
+    for (const auto &pixel : pixels) {
+        result.push_back(mask[index_of(pixel)] == selected);
+    }
+    return result;
+}
+
+InkRegion read_ink(const RgbImage &source, const OcrCropGeometry &crop, bool on_baseline,
+                   const std::vector<OcrRect> &seeds = {}) {
     auto pixels = region_pixels(source, crop, on_baseline ? 0 : std::max(6.0, crop.height / 3.0));
     ColorMode background;
     for (const auto &pixel : pixels) {
@@ -230,21 +289,26 @@ InkRegion read_ink(const RgbImage &source, const OcrCropGeometry &crop, bool on_
     for (const auto &pixel : pixels) {
         const auto sample = color_at(source, pixel.offset);
         if (pixel.local.x >= 0 && pixel.local.y >= 0 && pixel.local.x < crop.width && pixel.local.y < crop.height &&
-            std::max({std::abs(sample[0] - background.color[0]), std::abs(sample[1] - background.color[1]),
-                      std::abs(sample[2] - background.color[2])}) >= 32) {
+            color_distance(sample, background.color) >= 32) {
             ink.add(sample);
         }
     }
     if (ink.count == 0) {
         throw std::invalid_argument("cannot estimate the original text color");
     }
+    std::vector<unsigned char> erase_mask;
+    if (!seeds.empty() && background.count >= 0.6 * pixels.size()) {
+        erase_mask = grow_ink_mask(source, crop.bounds, pixels, background.color, seeds);
+        if (std::none_of(erase_mask.begin(), erase_mask.end(), [](auto value) { return value != 0; })) {
+            erase_mask.clear();
+        }
+    }
     ColorMode secondary;
-    if (on_baseline) {
+    if (on_baseline && erase_mask.empty()) {
         for (const auto &pixel : pixels) {
             const auto sample = color_at(source, pixel.offset);
             if (ink_opacity(sample, background.color, ink.color, true) == 0 &&
-                std::max({std::abs(sample[0] - background.color[0]), std::abs(sample[1] - background.color[1]),
-                          std::abs(sample[2] - background.color[2])}) >= 32) {
+                color_distance(sample, background.color) >= 32) {
                 secondary.add(sample);
             }
         }
@@ -254,9 +318,12 @@ InkRegion read_ink(const RgbImage &source, const OcrCropGeometry &crop, bool on_
     double top = left;
     double right = -left;
     double bottom = -left;
-    for (const auto &pixel : pixels) {
-        const auto alpha = ink_opacity(color_at(source, pixel.offset), background.color, ink.color, on_baseline);
-        if (alpha >= 0.5) {
+    for (std::size_t index = 0; index < pixels.size(); ++index) {
+        const auto &pixel = pixels[index];
+        const auto sample = color_at(source, pixel.offset);
+        const bool visible = erase_mask.empty() ? ink_opacity(sample, background.color, ink.color, on_baseline) >= 0.5
+            : erase_mask[index] && color_distance(sample, background.color) >= 0.5 * color_distance(ink.color, background.color);
+        if (visible) {
             left = std::min(left, pixel.local.x - 0.5);
             top = std::min(top, pixel.local.y - 0.5);
             right = std::max(right, pixel.local.x + 0.5);
@@ -268,7 +335,7 @@ InkRegion read_ink(const RgbImage &source, const OcrCropGeometry &crop, bool on_
     }
     return {std::move(pixels), background.color, ink.color,
             secondary.count >= 4 ? std::optional<Color>(secondary.color) : std::nullopt,
-            left, top, right, bottom};
+            std::move(erase_mask), left, top, right, bottom};
 }
 
 struct Change {
@@ -278,11 +345,13 @@ struct Change {
 
 void collect_changes(const RgbImage &source, const RgbImage &output, const InkRegion &region,
                      const GlyphMask *mask, bool on_baseline, std::vector<Change> &changes) {
-    for (const auto &pixel : region.pixels) {
+    for (std::size_t index = 0; index < region.pixels.size(); ++index) {
+        const auto &pixel = region.pixels[index];
         const auto original = color_at(source, pixel.offset);
         const double new_alpha = mask ? mask->sample(pixel.local) : 0;
-        const bool erase = ink_opacity(original, region.background, region.ink, on_baseline) > 0.01 ||
-                           (region.secondary_ink && ink_opacity(original, region.background, *region.secondary_ink, true) > 0.01);
+        const bool erase = !region.erase_mask.empty() ? region.erase_mask[index] != 0
+            : ink_opacity(original, region.background, region.ink, on_baseline) > 0.01 ||
+              (region.secondary_ink && ink_opacity(original, region.background, *region.secondary_ink, true) > 0.01);
         if (!erase && new_alpha == 0) {
             continue;
         }
@@ -326,6 +395,7 @@ struct BaselineArea {
     OcrCropGeometry crop;
     BaselinePosition position;
     std::string original;
+    std::vector<OcrRect> ink_seeds;
 };
 
 BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recognition, const TextBaseline &baseline) {
@@ -354,12 +424,14 @@ BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recogni
     double bottom = 0;
     double height = 1;
     std::string original;
+    std::vector<OcrRect> ink_seeds;
     for (const auto &ref : baseline.fragments) {
         const auto &fragment = recognition.text_lines.at(ref.line_index).fragments.at(ref.fragment_index);
         if (!fragment.geometry) {
             throw std::invalid_argument("baseline fragment has no geometry");
         }
         const auto box = project(*fragment.geometry);
+        ink_seeds.push_back({box.left, box.top, box.right, box.bottom});
         left = std::min(left, static_cast<double>(box.left));
         right = std::max(right, static_cast<double>(box.right));
         top = std::min(top, static_cast<double>(box.top));
@@ -400,8 +472,15 @@ BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recogni
     }
     const auto box = TextBox::from_quad(polygon, 0);
     const OcrRect bounds{box.left, box.top, box.right, box.bottom};
+    for (auto &seed : ink_seeds) {
+        const int padding = std::max(2, (seed.bottom - seed.top) / 3);
+        seed.left -= static_cast<int>(left) + padding;
+        seed.right -= static_cast<int>(left) - padding;
+        seed.top -= static_cast<int>(top) + padding;
+        seed.bottom -= static_cast<int>(top) - padding;
+    }
     return {{bounds, polygon, static_cast<int>(right - left), static_cast<int>(bottom - top), crop_to_source},
-            {-top, -left}, std::move(original)};
+            {-top, -left}, std::move(original), std::move(ink_seeds)};
 }
 
 struct LaidOutLine {
@@ -525,7 +604,7 @@ void ImageTextEditor::replace_on_baselines(const RgbImage &source, RgbImage &out
     std::vector<double> scales;
     for (const auto &baseline : baselines) {
         auto area = make_baseline_area(source, recognition, baseline);
-        auto region = read_ink(source, area.crop, true);
+        auto region = read_ink(source, area.crop, true, area.ink_seeds);
         Gdiplus::GraphicsPath original_path;
         const auto glyph = make_glyphs(original_path, area.original, font, font_style);
         scales.push_back((region.bottom - region.top) / glyph.Height);
