@@ -2,6 +2,7 @@
 
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 
 #include "stb/stb_image.h"
@@ -25,4 +26,17 @@ EncodedImage load_encoded_image(const std::filesystem::path &path, std::size_t m
         throw std::runtime_error("cannot determine OCR image dimensions: " + path.u8string());
     }
     return image;
+}
+
+RgbImage load_rgb_image(const std::filesystem::path &path) {
+    const auto image = load_encoded_image(path, (std::numeric_limits<int>::max)());
+    int width = 0;
+    int height = 0;
+    const std::unique_ptr<unsigned char, decltype(&stbi_image_free)> rgb(
+        stbi_load_from_memory(image.bytes.data(), static_cast<int>(image.bytes.size()), &width, &height, nullptr, 3),
+        stbi_image_free);
+    if (!rgb) {
+        throw std::runtime_error("cannot decode RGB image: " + path.u8string());
+    }
+    return {width, height, {rgb.get(), rgb.get() + static_cast<std::size_t>(width) * height * 3}};
 }
