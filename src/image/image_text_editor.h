@@ -9,6 +9,7 @@
 
 struct OcrTextFragment;
 struct OcrResult;
+struct TextBaseline;
 
 struct ImageTextStyle {
     std::wstring font_family = L"Microsoft YaHei";
@@ -31,4 +32,9 @@ public:
     RgbImage replace_many(const RgbImage &source, const OcrResult &recognition,
                           const std::vector<ImageTextReplacement> &replacements,
                           const ImageTextStyle &style = {}) const;
+
+    // 先排好整段译文，再沿原基线回贴。失败时保留 output 当前内容。
+    void replace_on_baselines(const RgbImage &source, RgbImage &output, const OcrResult &recognition,
+                              const std::vector<TextBaseline> &baselines, std::string_view replacement,
+                              const ImageTextStyle &style = {}) const;
 };

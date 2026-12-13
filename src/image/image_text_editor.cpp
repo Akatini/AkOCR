@@ -9,6 +9,7 @@
 #include "gdi_plus.h"
 #include "image_preprocessor.h"
 #include "ocr/result.h"
+#include "text_baseline.h"
 
 namespace {
 
@@ -19,9 +20,8 @@ struct Pixel {
     ImagePoint local;
 };
 
-std::vector<Pixel> region_pixels(const RgbImage &source, const OcrCropGeometry &crop) {
+std::vector<Pixel> region_pixels(const RgbImage &source, const OcrCropGeometry &crop, double margin) {
     const auto source_to_crop = invert_image_transform(crop.crop_to_source);
-    const double margin = std::max(6.0, crop.height / 3.0);
     auto corners = rectangle_quad(-margin, -margin, crop.width + margin, crop.height + margin);
     for (auto &point : corners) {
         point = transform_point(crop.crop_to_source, point);
@@ -61,7 +61,7 @@ struct ColorMode {
     }
 };
 
-double ink_opacity(Color pixel, Color background, Color ink) {
+double ink_opacity(Color pixel, Color background, Color ink, bool resampled_edges = false) {
     int dot = 0;
     int norm = 0;
     for (std::size_t c = 0; c < ink.size(); ++c) {
@@ -69,9 +69,12 @@ double ink_opacity(Color pixel, Color background, Color ink) {
         dot += (pixel[c] - background[c]) * delta;
         norm += delta * delta;
     }
-    const double alpha = std::clamp(static_cast<double>(dot) / norm, 0.0, 1.0);
+    const double projected = static_cast<double>(dot) / norm;
+    const double alpha = std::clamp(projected, 0.0, 1.0);
+    const double expected = resampled_edges ? projected : alpha;
     for (std::size_t c = 0; c < ink.size(); ++c) {
-        if (std::abs(pixel[c] - (background[c] + alpha * (ink[c] - background[c]))) > 8.0) {
+        if (std::abs(pixel[c] - (background[c] + expected * (ink[c] - background[c]))) >
+            (resampled_edges ? 12.0 : 8.0)) {
             return 0.0;
         }
     }
@@ -95,18 +98,22 @@ std::wstring to_utf16(std::string_view text) {
     return converted;
 }
 
-Gdiplus::RectF make_glyphs(Gdiplus::GraphicsPath &path, std::string_view text,
+Gdiplus::RectF make_glyphs(Gdiplus::GraphicsPath &path, std::wstring_view text,
                            const Gdiplus::FontFamily &font, INT style) {
-    const auto wide = to_utf16(text);
     Gdiplus::RectF bounds;
     const Gdiplus::StringFormat format(Gdiplus::StringFormatFlagsNoFitBlackBox | Gdiplus::StringFormatFlagsNoClip);
-    gdi_plus::check(path.AddString(wide.data(), static_cast<int>(wide.size()), &font, style, 100.0f,
+    gdi_plus::check(path.AddString(text.data(), static_cast<int>(text.size()), &font, style, 100.0f,
                    Gdiplus::PointF(0, 0), &format), "cannot outline image text");
     gdi_plus::check(path.GetBounds(&bounds), "cannot measure image text");
     if (bounds.Width <= 0 || bounds.Height <= 0) {
         throw std::invalid_argument("image text has no visible glyphs");
     }
     return bounds;
+}
+
+Gdiplus::RectF make_glyphs(Gdiplus::GraphicsPath &path, std::string_view text,
+                           const Gdiplus::FontFamily &font, INT style) {
+    return make_glyphs(path, to_utf16(text), font, style);
 }
 
 struct GlyphMask {
@@ -135,22 +142,10 @@ struct GlyphMask {
     }
 };
 
-GlyphMask render_text(std::string_view original, std::string_view replacement, const ImageTextStyle &style,
-                      double left, double top, double width, double height) {
-    const gdi_plus::Session session;
-    const Gdiplus::FontFamily font(style.font_family.c_str());
-    gdi_plus::check(font.GetLastStatus(), "cannot open image text font");
-    const INT font_style = style.bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular;
-    Gdiplus::GraphicsPath old_path;
-    const auto old_glyph = make_glyphs(old_path, original, font, font_style);
-    Gdiplus::GraphicsPath path;
-    const auto glyph = make_glyphs(path, replacement, font, font_style);
-    const double scale = height / old_glyph.Height;
-    if (glyph.Width * scale > width + std::max(2.0, width * 0.05)) {
-        throw std::invalid_argument("replacement text is too wide at the original glyph height");
-    }
+GlyphMask render_glyphs(Gdiplus::GraphicsPath &path, const Gdiplus::RectF &glyph,
+                        double left, double top, double scale) {
     constexpr int padding = 2;
-    GlyphMask mask{left - padding, top + (glyph.Y - old_glyph.Y) * scale - padding,
+    GlyphMask mask{left - padding, top - padding,
                    static_cast<int>(std::ceil(glyph.Width * scale)) + 2 * padding,
                    static_cast<int>(std::ceil(glyph.Height * scale)) + 2 * padding, {}};
     const auto s = static_cast<Gdiplus::REAL>(scale);
@@ -180,6 +175,28 @@ GlyphMask render_text(std::string_view original, std::string_view replacement, c
     return mask;
 }
 
+struct BaselinePosition {
+    double y;
+    double left;
+};
+
+GlyphMask render_text(std::string_view original, std::string_view replacement, const ImageTextStyle &style,
+                      double left, double top, double width, double height) {
+    const gdi_plus::Session session;
+    const Gdiplus::FontFamily font(style.font_family.c_str());
+    gdi_plus::check(font.GetLastStatus(), "cannot open image text font");
+    const INT font_style = style.bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular;
+    Gdiplus::GraphicsPath old_path;
+    const auto old_glyph = make_glyphs(old_path, original, font, font_style);
+    Gdiplus::GraphicsPath path;
+    const auto glyph = make_glyphs(path, replacement, font, font_style);
+    const double scale = height / old_glyph.Height;
+    if (glyph.Width * scale > width + std::max(2.0, width * 0.05)) {
+        throw std::invalid_argument("replacement text is too wide at the original glyph height");
+    }
+    return render_glyphs(path, glyph, left, top + (glyph.Y - old_glyph.Y) * scale, scale);
+}
+
 void validate_source(const RgbImage &source) {
     if (source.width <= 0 || source.height <= 0 || source.pixels.size() % 3 != 0 ||
         source.pixels.size() / 3 % source.width != 0 ||
@@ -188,13 +205,19 @@ void validate_source(const RgbImage &source) {
     }
 }
 
-void apply_replacement(const RgbImage &source, RgbImage &output, const OcrTextFragment &fragment,
-                       std::string_view replacement, const ImageTextStyle &style) {
-    if (!fragment.geometry || !fragment.crop || fragment.crop->width <= 0 || fragment.crop->height <= 0) {
-        throw std::invalid_argument("image text editor requires a positioned OCR fragment with a crop transform");
-    }
-    const auto &crop = *fragment.crop;
-    const auto pixels = region_pixels(source, crop);
+struct InkRegion {
+    std::vector<Pixel> pixels;
+    Color background;
+    Color ink;
+    std::optional<Color> secondary_ink;
+    double left;
+    double top;
+    double right;
+    double bottom;
+};
+
+InkRegion read_ink(const RgbImage &source, const OcrCropGeometry &crop, bool on_baseline) {
+    auto pixels = region_pixels(source, crop, on_baseline ? 0 : std::max(6.0, crop.height / 3.0));
     ColorMode background;
     for (const auto &pixel : pixels) {
         background.add(color_at(source, pixel.offset));
@@ -215,13 +238,24 @@ void apply_replacement(const RgbImage &source, RgbImage &output, const OcrTextFr
     if (ink.count == 0) {
         throw std::invalid_argument("cannot estimate the original text color");
     }
+    ColorMode secondary;
+    if (on_baseline) {
+        for (const auto &pixel : pixels) {
+            const auto sample = color_at(source, pixel.offset);
+            if (ink_opacity(sample, background.color, ink.color, true) == 0 &&
+                std::max({std::abs(sample[0] - background.color[0]), std::abs(sample[1] - background.color[1]),
+                          std::abs(sample[2] - background.color[2])}) >= 32) {
+                secondary.add(sample);
+            }
+        }
+    }
 
     double left = std::numeric_limits<double>::infinity();
     double top = left;
     double right = -left;
     double bottom = -left;
     for (const auto &pixel : pixels) {
-        const auto alpha = ink_opacity(color_at(source, pixel.offset), background.color, ink.color);
+        const auto alpha = ink_opacity(color_at(source, pixel.offset), background.color, ink.color, on_baseline);
         if (alpha >= 0.5) {
             left = std::min(left, pixel.local.x - 0.5);
             top = std::min(top, pixel.local.y - 0.5);
@@ -232,17 +266,29 @@ void apply_replacement(const RgbImage &source, RgbImage &output, const OcrTextFr
     if (!(right > left && bottom > top)) {
         throw std::invalid_argument("cannot find original glyph bounds");
     }
-    const auto mask = render_text(fragment.text, replacement, style, left, top, right - left, bottom - top);
-    for (const auto &pixel : pixels) {
+    return {std::move(pixels), background.color, ink.color,
+            secondary.count >= 4 ? std::optional<Color>(secondary.color) : std::nullopt,
+            left, top, right, bottom};
+}
+
+struct Change {
+    std::size_t offset;
+    Color color;
+};
+
+void collect_changes(const RgbImage &source, const RgbImage &output, const InkRegion &region,
+                     const GlyphMask *mask, bool on_baseline, std::vector<Change> &changes) {
+    for (const auto &pixel : region.pixels) {
         const auto original = color_at(source, pixel.offset);
-        const double new_alpha = mask.sample(pixel.local);
-        const bool erase = ink_opacity(original, background.color, ink.color) > 0.01;
+        const double new_alpha = mask ? mask->sample(pixel.local) : 0;
+        const bool erase = ink_opacity(original, region.background, region.ink, on_baseline) > 0.01 ||
+                           (region.secondary_ink && ink_opacity(original, region.background, *region.secondary_ink, true) > 0.01);
         if (!erase && new_alpha == 0) {
             continue;
         }
-        auto edited = erase ? background.color : original;
-        for (std::size_t c = 0; c < ink.color.size(); ++c) {
-            edited[c] = static_cast<int>(std::lround(edited[c] + new_alpha * (ink.color[c] - edited[c])));
+        auto edited = erase ? region.background : original;
+        for (std::size_t c = 0; c < region.ink.size(); ++c) {
+            edited[c] = static_cast<int>(std::lround(edited[c] + new_alpha * (region.ink[c] - edited[c])));
         }
         if (edited == original) {
             continue;
@@ -251,13 +297,287 @@ void apply_replacement(const RgbImage &source, RgbImage &output, const OcrTextFr
         if (previous != original && previous != edited) {
             throw std::invalid_argument("replacement overlaps a previous edit");
         }
-        for (std::size_t c = 0; c < ink.color.size(); ++c) {
-            output.pixels[pixel.offset + c] = static_cast<unsigned char>(edited[c]);
+        changes.push_back({pixel.offset, edited});
+    }
+}
+
+void apply_changes(RgbImage &output, const std::vector<Change> &changes) {
+    for (const auto &change : changes) {
+        for (std::size_t c = 0; c < change.color.size(); ++c) {
+            output.pixels[change.offset + c] = static_cast<unsigned char>(change.color[c]);
         }
     }
 }
 
+void apply_replacement(const RgbImage &source, RgbImage &output, const OcrTextFragment &fragment,
+                       std::string_view replacement, const ImageTextStyle &style) {
+    if (!fragment.geometry || !fragment.crop || fragment.crop->width <= 0 || fragment.crop->height <= 0) {
+        throw std::invalid_argument("image text editor requires a positioned OCR fragment with a crop transform");
+    }
+    const auto region = read_ink(source, *fragment.crop, false);
+    const auto mask = render_text(fragment.text, replacement, style, region.left, region.top,
+                                  region.right - region.left, region.bottom - region.top);
+    std::vector<Change> changes;
+    collect_changes(source, output, region, &mask, false, changes);
+    apply_changes(output, changes);
+}
+
+struct BaselineArea {
+    OcrCropGeometry crop;
+    BaselinePosition position;
+    std::string original;
+};
+
+BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recognition, const TextBaseline &baseline) {
+    const double dx = baseline.end.x - baseline.start.x;
+    const double dy = baseline.end.y - baseline.start.y;
+    const double length = std::hypot(dx, dy);
+    if (!std::isfinite(length) || length < 1 || baseline.fragments.empty()) {
+        throw std::invalid_argument("invalid text baseline");
+    }
+    const double vx = dx / length;
+    const double vy = dy / length;
+    const ImageTransform axis_to_source{vx, -vy, baseline.start.x, vy, vx, baseline.start.y, 0, 0, 1};
+    const auto source_to_axis = invert_image_transform(axis_to_source);
+    const auto project = [&](const OcrGeometry &geometry) {
+        const auto &bounds = geometry.bounds;
+        auto quad = geometry.polygon.value_or(rectangle_quad(bounds.left, bounds.top, bounds.right, bounds.bottom));
+        for (auto &point : quad) {
+            point = transform_point(source_to_axis, point);
+        }
+        return TextBox::from_quad(quad, 0);
+    };
+
+    double left = 0;
+    double right = length;
+    double top = 0;
+    double bottom = 0;
+    double height = 1;
+    std::string original;
+    for (const auto &ref : baseline.fragments) {
+        const auto &fragment = recognition.text_lines.at(ref.line_index).fragments.at(ref.fragment_index);
+        if (!fragment.geometry) {
+            throw std::invalid_argument("baseline fragment has no geometry");
+        }
+        const auto box = project(*fragment.geometry);
+        left = std::min(left, static_cast<double>(box.left));
+        right = std::max(right, static_cast<double>(box.right));
+        top = std::min(top, static_cast<double>(box.top));
+        bottom = std::max(bottom, static_cast<double>(box.bottom));
+        height = std::max(height, static_cast<double>(box.bottom) - box.top);
+        if (!original.empty()) {
+            original += ' ';
+        }
+        original += fragment.text;
+    }
+    left = std::floor(left - 0.65 * height);
+    right = std::ceil(right + 0.65 * height);
+    top = std::floor(top - 0.7 * height);
+    bottom = std::ceil(bottom + 0.7 * height);
+    for (std::size_t row = 0; row < recognition.text_lines.size(); ++row) {
+        const auto &fragments = recognition.text_lines[row].fragments;
+        for (std::size_t index = 0; index < fragments.size(); ++index) {
+            if (!fragments[index].geometry ||
+                std::any_of(baseline.fragments.begin(), baseline.fragments.end(), [&](const auto &ref) {
+                    return ref.line_index == row && ref.fragment_index == index;
+                })) {
+                continue;
+            }
+            const auto box = project(*fragments[index].geometry);
+            if (box.left < right && box.right > left && box.top < bottom && box.bottom > top) {
+                throw std::invalid_argument("baseline area intersects nearby text");
+            }
+        }
+    }
+    const auto origin = transform_point(axis_to_source, {left, top});
+    const ImageTransform crop_to_source{vx, -vy, origin.x, vy, vx, origin.y, 0, 0, 1};
+    auto polygon = rectangle_quad(left, top, right, bottom);
+    for (auto &point : polygon) {
+        point = transform_point(axis_to_source, point);
+        if (point.x < 0 || point.x > source.width || point.y < 0 || point.y > source.height) {
+            throw std::invalid_argument("baseline area extends beyond the image");
+        }
+    }
+    const auto box = TextBox::from_quad(polygon, 0);
+    const OcrRect bounds{box.left, box.top, box.right, box.bottom};
+    return {{bounds, polygon, static_cast<int>(right - left), static_cast<int>(bottom - top), crop_to_source},
+            {-top, -left}, std::move(original)};
+}
+
+struct LaidOutLine {
+    std::wstring_view text;
+    double x;
+    double y;
+};
+
+std::size_t adjust_punctuation_break(std::wstring_view text, std::size_t fitted) {
+    constexpr std::wstring_view closing = L",.!?;:%\u3001\u3002\uff0c\uff01\uff1f\uff1a\uff1b\uff09\u3011\u300b\u300d\u300f\u201d\u2019";
+    constexpr std::wstring_view opening = L"([{\uff08\u3010\u300a\u300c\u300e\u201c\u2018";
+    const auto next = text.find_first_not_of(L" ", fitted);
+    if (next == std::wstring_view::npos) {
+        return fitted;
+    }
+    const auto last = text.substr(0, fitted).find_last_not_of(L" ");
+    if (last == std::wstring_view::npos) {
+        return 0;
+    }
+    if (opening.find(text[last]) != std::wstring_view::npos || closing.find(text[next]) != std::wstring_view::npos) {
+        std::size_t break_before = last;
+        // Keep a surrogate pair together if the final visible character is outside the BMP.
+        if (last > 0 && text[last] >= 0xdc00 && text[last] <= 0xdfff &&
+            text[last - 1] >= 0xd800 && text[last - 1] <= 0xdbff) {
+            --break_before;
+        }
+        return break_before;
+    }
+    return fitted;
+}
+
+std::optional<std::vector<LaidOutLine>> lay_out_paragraph(
+    std::wstring_view remaining, const std::vector<BaselineArea> &areas, const std::vector<InkRegion> &regions,
+    double scale, Gdiplus::Graphics &graphics, const Gdiplus::Font &measure_font,
+    const Gdiplus::FontFamily &font, INT font_style, double font_baseline) {
+    std::vector<LaidOutLine> lines;
+    const Gdiplus::StringFormat format(Gdiplus::StringFormatFlagsLineLimit |
+                                       Gdiplus::StringFormatFlagsNoFitBlackBox);
+    const float line_height = measure_font.GetHeight(&graphics) + 1.0f;
+    for (std::size_t row = 0; row < areas.size() && !remaining.empty(); ++row) {
+        const auto &area = areas[row];
+        const double left = std::min(area.position.left, regions[row].left);
+        const double width = area.crop.width - left;
+        auto text = remaining;
+        if (row + 1 < areas.size()) {
+            INT fitted = 0;
+            INT lines_filled = 0;
+            Gdiplus::RectF measured;
+            const Gdiplus::RectF box(0, 0, static_cast<float>(width / scale), line_height);
+            gdi_plus::check(graphics.MeasureString(remaining.data(), static_cast<INT>(remaining.size()),
+                                                   &measure_font, box, &format, &measured, &fitted, &lines_filled),
+                            "cannot measure wrapped translation");
+            if (fitted <= 0 || static_cast<std::size_t>(fitted) > remaining.size() || lines_filled != 1) {
+                return {};
+            }
+            const auto adjusted = adjust_punctuation_break(remaining, fitted);
+            if (adjusted == 0) {
+                return {};
+            }
+            text = remaining.substr(0, adjusted);
+        }
+        remaining.remove_prefix(text.size());
+        const auto end = text.find_last_not_of(L" ");
+        if (end == std::wstring_view::npos) {
+            return {};
+        }
+        text = text.substr(0, end + 1);
+        const auto start = remaining.find_first_not_of(L" ");
+        remaining.remove_prefix(start == std::wstring_view::npos ? remaining.size() : start);
+
+        Gdiplus::GraphicsPath path;
+        const auto glyph = make_glyphs(path, text, font, font_style);
+        const double top = area.position.y + (glyph.Y - font_baseline) * scale;
+        if (glyph.Width * scale > width || top < 0 || top + glyph.Height * scale > area.crop.height) {
+            return {};
+        }
+        lines.push_back({text, left, top});
+    }
+    if (!remaining.empty()) {
+        return {};
+    }
+    return lines;
+}
+
 } // namespace
+
+void ImageTextEditor::replace_on_baselines(const RgbImage &source, RgbImage &output, const OcrResult &recognition,
+                                           const std::vector<TextBaseline> &baselines, std::string_view replacement,
+                                           const ImageTextStyle &style) const {
+    validate_source(source);
+    if (output.width != source.width || output.height != source.height || output.pixels.size() != source.pixels.size() ||
+        recognition.page.image_width != source.width || recognition.page.image_height != source.height) {
+        throw std::invalid_argument("image dimensions do not match the baseline result");
+    }
+    if (baselines.empty()) {
+        throw std::invalid_argument("no usable baselines for translated block");
+    }
+    std::string single_paragraph(replacement);
+    std::replace_if(single_paragraph.begin(), single_paragraph.end(),
+                    [](char c) { return c == '\r' || c == '\n' || c == '\t'; }, ' ');
+    const auto wide = to_utf16(single_paragraph);
+    const auto first = wide.find_first_not_of(L" ");
+    if (first == std::wstring::npos) {
+        throw std::invalid_argument("translation has no visible text");
+    }
+    const auto text = std::wstring_view(wide).substr(first, wide.find_last_not_of(L" ") - first + 1);
+
+    const gdi_plus::Session session;
+    const Gdiplus::FontFamily font(style.font_family.c_str());
+    gdi_plus::check(font.GetLastStatus(), "cannot open image text font");
+    const INT font_style = style.bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular;
+    Gdiplus::GraphicsPath reference;
+    const double font_baseline = make_glyphs(reference, "H", font, font_style).GetBottom();
+    const Gdiplus::Font measure_font(&font, 100.0f, font_style, Gdiplus::UnitPixel);
+    gdi_plus::check(measure_font.GetLastStatus(), "cannot prepare text measurement font");
+    Gdiplus::Bitmap scratch(1, 1, PixelFormat32bppARGB);
+    Gdiplus::Graphics graphics(&scratch);
+
+    std::vector<BaselineArea> areas;
+    std::vector<InkRegion> regions;
+    std::vector<double> scales;
+    for (const auto &baseline : baselines) {
+        auto area = make_baseline_area(source, recognition, baseline);
+        auto region = read_ink(source, area.crop, true);
+        Gdiplus::GraphicsPath original_path;
+        const auto glyph = make_glyphs(original_path, area.original, font, font_style);
+        scales.push_back((region.bottom - region.top) / glyph.Height);
+        areas.push_back(std::move(area));
+        regions.push_back(std::move(region));
+    }
+    const auto median = scales.begin() + scales.size() / 2;
+    std::nth_element(scales.begin(), median, scales.end());
+    const double original_scale = *median;
+    const auto layout_at = [&](double scale) {
+        return lay_out_paragraph(text, areas, regions, scale, graphics, measure_font, font, font_style, font_baseline);
+    };
+    double scale = original_scale;
+    auto layout = layout_at(scale);
+    if (!layout) {
+        scale = 0.7 * original_scale;
+        layout = layout_at(scale);
+        if (!layout) {
+            throw std::invalid_argument("translation does not fit the original baselines at a readable size");
+        }
+        double upper = original_scale;
+        for (int attempt = 0; attempt < 9; ++attempt) {
+            const double middle = (scale + upper) / 2;
+            if (auto candidate = layout_at(middle)) {
+                scale = middle;
+                layout = std::move(candidate);
+            } else {
+                upper = middle;
+            }
+        }
+    }
+
+    std::vector<Change> changes;
+    for (std::size_t row = 0; row < regions.size(); ++row) {
+        if (row >= layout->size()) {
+            collect_changes(source, output, regions[row], nullptr, true, changes);
+            continue;
+        }
+        const auto &line = (*layout)[row];
+        Gdiplus::GraphicsPath path;
+        const auto glyph = make_glyphs(path, line.text, font, font_style);
+        const auto mask = render_glyphs(path, glyph, line.x, line.y, scale);
+        collect_changes(source, output, regions[row], &mask, true, changes);
+    }
+    std::sort(changes.begin(), changes.end(), [](const auto &a, const auto &b) { return a.offset < b.offset; });
+    if (std::adjacent_find(changes.begin(), changes.end(), [](const auto &a, const auto &b) {
+        return a.offset == b.offset && a.color != b.color;
+    }) != changes.end()) {
+        throw std::invalid_argument("translated lines overlap inside the block");
+    }
+    apply_changes(output, changes);
+}
 
 RgbImage ImageTextEditor::replace(const RgbImage &source, const OcrTextFragment &fragment,
                                   std::string_view replacement, const ImageTextStyle &style) const {
