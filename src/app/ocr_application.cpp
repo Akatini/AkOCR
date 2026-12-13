@@ -1,7 +1,7 @@
 #include "ocr_application.h"
 
+#include "image/encoded_image.h"
 #include "ocr_translation_layout.h"
-#include "translation/context.h"
 
 #include <stdexcept>
 #include <utility>
@@ -21,17 +21,14 @@ std::string OcrApplication::translate_image_text(const std::filesystem::path &im
     }
 
     const auto recognition = recognize_image(image_path);
-    auto regions = make_ocr_translation_regions(recognition.text_lines);
+    const auto baselines = estimate_text_baselines(load_rgb_image(image_path), recognition);
     std::string translated_text;
-    for (auto &blocks : regions) {
-        const auto block_count = blocks.size();
-        const TranslationContext context(std::move(blocks), max_context_bytes);
-        for (std::size_t index = 0; index < block_count; ++index) {
-            if (!translated_text.empty()) {
-                translated_text += '\n';
-            }
-            translated_text += translator.translate(context.make_request(index, target_language));
+    for (const auto &block : translate_ocr_blocks(recognition, baselines, target_language, translator,
+                                                  max_context_bytes)) {
+        if (!translated_text.empty()) {
+            translated_text += '\n';
         }
+        translated_text += block.translated;
     }
     return translated_text;
 }

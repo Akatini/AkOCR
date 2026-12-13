@@ -4,12 +4,25 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "image/image_text_editor.h"
 #include "image/text_outline.h"
 #include "ocr/engine.h"
 
 class TranslationEngine;
+
+struct ImageTranslationIssue {
+    std::size_t line_index;
+    std::string reason;
+};
+
+struct ImageTranslationResult {
+    RgbImage image;
+    std::string text;
+    std::size_t edited_lines = 0;
+    std::vector<ImageTranslationIssue> skipped;
+};
 
 class OcrApplication {
 public:
@@ -24,6 +37,12 @@ public:
                                      const TranslationEngine &translator,
                                      std::size_t max_context_bytes = 2048);
 
+    // 翻译整块正文，再将译文排到原基线上。失败的块保留原图文字及对应译文。
+    ImageTranslationResult translate_image(const std::filesystem::path &image_path,
+                                           std::string_view target_language,
+                                           const TranslationEngine &translator,
+                                           const ImageTextStyle &style = {},
+                                           std::size_t max_context_bytes = 2048);
 
     RgbImage outline_image_text(const RgbImage &source, const OcrResult &recognition,
                                 const ImageTextOutlineStyle &style = {}) const;

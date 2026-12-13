@@ -108,10 +108,11 @@ ImagePoint subtract(ImagePoint a, ImagePoint b) {
 struct FragmentBaseline {
     TextBaseline baseline;
     double height;
+    TextBaselineFragment source;
 };
 
 std::optional<FragmentBaseline> estimate_fragment(const RgbImage &source, const OcrTextFragment &fragment,
-                                                   std::size_t line_index) {
+                                                   TextBaselineFragment ref) {
     if (!fragment.geometry) {
         return {};
     }
@@ -132,7 +133,7 @@ std::optional<FragmentBaseline> estimate_fragment(const RgbImage &source, const 
     if (!std::isfinite(height) || !std::isfinite(width) || height < 1 || width < 1) {
         return {};
     }
-    const FragmentBaseline fallback{{core[3], core[2], line_index, false}, height};
+    const FragmentBaseline fallback{{core[3], core[2], ref.line_index, false}, height, ref};
     auto outer = core;
     for (std::size_t side = 0; side < 2; ++side) {
         const std::size_t bottom = 3 - side;
@@ -154,7 +155,7 @@ std::optional<FragmentBaseline> estimate_fragment(const RgbImage &source, const 
         if (const auto ink = estimate_ink(rectified.image, local_core)) {
             return FragmentBaseline{{transform_point(rectified.crop_to_source, {ink->left, ink->y}),
                                       transform_point(rectified.crop_to_source, {ink->right, ink->y}),
-                                      line_index, true}, height};
+                                      ref.line_index, true}, height, ref};
         }
     } catch (const std::invalid_argument &) {
         // 四边形裁到图像边界后可能退化，仍可使用原始框的下边作为参考。
@@ -185,7 +186,9 @@ bool same_line(const FragmentBaseline &previous, const FragmentBaseline &next) {
 
 TextBaseline combine_line(const std::vector<FragmentBaseline> &fragments) {
     if (fragments.size() == 1) {
-        return fragments.front().baseline;
+        auto result = fragments.front().baseline;
+        result.fragments.push_back(fragments.front().source);
+        return result;
     }
     const auto length = [](const FragmentBaseline &fragment) {
         const auto delta = subtract(fragment.baseline.end, fragment.baseline.start);
@@ -214,7 +217,18 @@ TextBaseline combine_line(const std::vector<FragmentBaseline> &fragments) {
     const auto on_line = [&](double position) {
         return ImagePoint{position * axis.x + offset * normal.x, position * axis.y + offset * normal.y};
     };
-    return {on_line(start), on_line(end), fragments.front().baseline.line_index, !ink_offsets.empty()};
+    TextBaseline result{on_line(start), on_line(end), fragments.front().baseline.line_index, !ink_offsets.empty()};
+    std::vector<const FragmentBaseline *> ordered;
+    for (const auto &fragment : fragments) {
+        ordered.push_back(&fragment);
+    }
+    std::stable_sort(ordered.begin(), ordered.end(), [&](const auto *a, const auto *b) {
+        return dot(a->baseline.start, axis) < dot(b->baseline.start, axis);
+    });
+    for (const auto *fragment : ordered) {
+        result.fragments.push_back(fragment->source);
+    }
+    return result;
 }
 
 } // namespace
@@ -228,8 +242,9 @@ std::vector<TextBaseline> estimate_text_baselines(const RgbImage &source, const 
     }
     std::vector<std::vector<FragmentBaseline>> groups;
     for (std::size_t index = 0; index < recognition.text_lines.size(); ++index) {
-        for (const auto &fragment : recognition.text_lines[index].fragments) {
-            if (const auto baseline = estimate_fragment(source, fragment, index)) {
+        const auto &fragments = recognition.text_lines[index].fragments;
+        for (std::size_t fragment_index = 0; fragment_index < fragments.size(); ++fragment_index) {
+            if (const auto baseline = estimate_fragment(source, fragments[fragment_index], {index, fragment_index})) {
                 const auto group = std::find_if(groups.begin(), groups.end(), [&](const auto &candidate) {
                     return std::any_of(candidate.begin(), candidate.end(), [&](const auto &neighbor) {
                         return same_line(neighbor, *baseline);

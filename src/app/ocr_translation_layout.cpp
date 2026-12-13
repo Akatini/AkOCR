@@ -4,19 +4,29 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string_view>
 #include <utility>
 
 #include "ocr/result.h"
+#include "translation/context.h"
 
 namespace {
 
 struct Row {
     std::string text;
     std::optional<OcrRect> bounds;
+    std::size_t line_index;
+    std::vector<TextBaselineFragment> fragments;
+    bool rejoined = false;
 };
 
 using Region = std::vector<Row>;
+struct Block {
+    std::string text;
+    std::size_t line_index;
+    std::vector<TextBaselineFragment> fragments;
+};
 constexpr std::string_view whitespace = " \t\r\n";
 
 double height(const OcrRect &box) {
@@ -41,17 +51,45 @@ std::optional<OcrRect> fragment_bounds(const OcrTextFragment &fragment) {
     return {};
 }
 
-std::vector<Row> split_row(const OcrTextLine &line) {
+void extend_bounds(OcrRect &bounds, const OcrRect &box) {
+    bounds.left = std::min(bounds.left, box.left);
+    bounds.top = std::min(bounds.top, box.top);
+    bounds.right = std::max(bounds.right, box.right);
+    bounds.bottom = std::max(bounds.bottom, box.bottom);
+}
+
+std::vector<Row> split_row(const OcrTextLine &line, std::size_t line_index, const std::vector<bool> &excluded) {
     if (line.text.find_first_not_of(whitespace) == std::string::npos) {
         return {};
     }
-    if (line.fragments.empty() || std::any_of(line.fragments.begin(), line.fragments.end(),
-                                              [](const auto &fragment) { return !fragment_bounds(fragment); })) {
-        return {{line.text, {}}};
+    std::vector<TextBaselineFragment> included;
+    for (std::size_t index = 0; index < line.fragments.size(); ++index) {
+        if (!excluded[index]) {
+            included.push_back({line_index, index});
+        }
+    }
+    if (!line.fragments.empty() && included.empty()) {
+        return {};
+    }
+    const bool entire_line = included.size() == line.fragments.size();
+    if (line.fragments.empty() || std::any_of(included.begin(), included.end(), [&](const auto &ref) {
+        return !fragment_bounds(line.fragments[ref.fragment_index]);
+    })) {
+        Row row{entire_line ? line.text : std::string{}, {}, line_index, included};
+        if (!entire_line) {
+            for (const auto &ref : included) {
+                if (!row.text.empty()) {
+                    row.text += ' ';
+                }
+                row.text += line.fragments[ref.fragment_index].text;
+            }
+        }
+        return {std::move(row)};
     }
 
     std::vector<Row> rows;
-    for (const auto &fragment : line.fragments) {
+    for (const auto &ref : included) {
+        const auto &fragment = line.fragments[ref.fragment_index];
         const auto box = *fragment_bounds(fragment);
         if (!rows.empty()) {
             auto &last = rows.back();
@@ -61,18 +99,55 @@ std::vector<Row> split_row(const OcrTextLine &line) {
             if (gap <= 3.5 * std::max(height(bounds), height(box))) {
                 last.text += ' ';
                 last.text += fragment.text;
-                bounds.left = std::min(bounds.left, box.left);
-                bounds.top = std::min(bounds.top, box.top);
-                bounds.right = std::max(bounds.right, box.right);
-                bounds.bottom = std::max(bounds.bottom, box.bottom);
+                extend_bounds(bounds, box);
+                last.fragments.push_back(ref);
                 continue;
             }
         }
-        rows.push_back({fragment.text, box});
+        rows.push_back({fragment.text, box, line_index, {ref}});
     }
     // Preserve the OCR backend's spacing when the line is a single group.
-    if (rows.size() == 1) {
+    if (entire_line && rows.size() == 1) {
         rows.front().text = line.text;
+    }
+    return rows;
+}
+
+std::vector<std::vector<Row>> make_rows(const std::vector<OcrTextLine> &lines,
+                                        const std::vector<TextBaseline> &baselines) {
+    std::vector<std::vector<Row>> rows(lines.size());
+    std::vector<std::vector<bool>> excluded;
+    for (const auto &line : lines) {
+        excluded.emplace_back(line.fragments.size());
+    }
+    for (const auto &baseline : baselines) {
+        const auto line_index = baseline.line_index;
+        if (std::none_of(baseline.fragments.begin(), baseline.fragments.end(), [&](const auto &ref) {
+            return ref.line_index != line_index;
+        })) {
+            continue;
+        }
+        Row row{{}, {}, line_index, baseline.fragments, true};
+        for (const auto &ref : baseline.fragments) {
+            const auto &fragment = lines[ref.line_index].fragments[ref.fragment_index];
+            const auto box = fragment_bounds(fragment);
+            if (box && row.bounds) {
+                extend_bounds(*row.bounds, *box);
+            } else if (box) {
+                row.bounds = box;
+            }
+            if (!row.text.empty()) {
+                row.text += ' ';
+            }
+            row.text += fragment.text;
+            excluded[ref.line_index][ref.fragment_index] = true;
+        }
+        rows[line_index].push_back(std::move(row));
+    }
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        for (auto &row : split_row(lines[index], index, excluded[index])) {
+            rows[index].push_back(std::move(row));
+        }
     }
     return rows;
 }
@@ -103,7 +178,7 @@ bool ends_sentence(std::string_view text) {
 }
 
 bool continues_block(const Row &previous, const Row &next) {
-    if (!previous.bounds || !next.bounds || starts_list_item(next.text) ||
+    if (!previous.bounds || !next.bounds || previous.rejoined || next.rejoined || starts_list_item(next.text) ||
         (starts_list_item(previous.text) && ends_sentence(previous.text))) {
         return false;
     }
@@ -142,12 +217,11 @@ std::size_t nearest_region(const std::vector<Region> &regions, const OcrRect &ro
     return nearest;
 }
 
-} // namespace
-
-std::vector<std::vector<std::string>> make_ocr_translation_regions(const std::vector<OcrTextLine> &lines) {
+std::vector<std::vector<Block>> make_regions(const std::vector<OcrTextLine> &lines,
+                                             const std::vector<TextBaseline> &baselines) {
     std::vector<Region> regions;
-    for (const auto &line : lines) {
-        for (auto &row : split_row(line)) {
+    for (auto &line : make_rows(lines, baselines)) {
+        for (auto &row : line) {
             auto index = regions.size();
             if (row.bounds) {
                 index = nearest_region(regions, *row.bounds);
@@ -161,18 +235,48 @@ std::vector<std::vector<std::string>> make_ocr_translation_regions(const std::ve
         }
     }
 
-    std::vector<std::vector<std::string>> result;
+    std::vector<std::vector<Block>> result;
     result.reserve(regions.size());
     for (const auto &region : regions) {
         auto &blocks = result.emplace_back();
         for (std::size_t index = 0; index < region.size(); ++index) {
             const auto &row = region[index];
             if (index > 0 && continues_block(region[index - 1], row)) {
-                blocks.back() += ' ';
-                blocks.back() += row.text;
+                auto &block = blocks.back();
+                block.text += ' ';
+                block.text += row.text;
+                block.fragments.insert(block.fragments.end(), row.fragments.begin(), row.fragments.end());
             } else {
-                blocks.push_back(row.text);
+                blocks.push_back({row.text, row.line_index, row.fragments});
             }
+        }
+    }
+    return result;
+}
+
+} // namespace
+
+std::vector<TranslatedOcrBlock> translate_ocr_blocks(const OcrResult &recognition,
+                                                     const std::vector<TextBaseline> &baselines,
+                                                     std::string_view target_language,
+                                                     const TranslationEngine &translator, std::size_t max_context_bytes) {
+    if (target_language.find_first_not_of(whitespace) == std::string_view::npos) {
+        throw std::invalid_argument("target language must not be blank");
+    }
+    std::vector<TranslatedOcrBlock> result;
+    auto regions = make_regions(recognition.text_lines, baselines);
+    for (auto &region : regions) {
+        std::vector<std::string> texts;
+        texts.reserve(region.size());
+        for (auto &block : region) {
+            texts.push_back(std::move(block.text));
+        }
+        const TranslationContext context(std::move(texts), max_context_bytes);
+        for (std::size_t index = 0; index < region.size(); ++index) {
+            auto request = context.make_request(index, target_language);
+            auto translation = translator.translate(request);
+            result.push_back({region[index].line_index, std::move(region[index].fragments),
+                              std::move(request.text), std::move(translation)});
         }
     }
     return result;
