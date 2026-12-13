@@ -1,13 +1,9 @@
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
-#include <string>
-#include <utility>
-#include <vector>
 
 #include "app/ocr_application.h"
 #include "port_argument.h"
-#include "translation/context.h"
 #include "translation/engine.h"
 #include "utf8_argument.h"
 
@@ -20,9 +16,6 @@ int wmain(int argc, wchar_t **argv) try {
 
     const std::filesystem::path image_path(argv[1]);
     const auto target_language = utf8_argument(argv[2]);
-    if (target_language.find_first_not_of(" \t\r\n") == std::string::npos) {
-        throw std::invalid_argument("target language must not be blank");
-    }
     const auto translator = TranslationEngine::local(parse_port(utf8_argument(argv[3])));
 
     wchar_t executable[MAX_PATH];
@@ -37,27 +30,11 @@ int wmain(int argc, wchar_t **argv) try {
         models / "ppocrv5_dict.txt"
     }, {}, {OcrExecutionProvider::automatic});
     OcrApplication app(engine);
-    const auto recognition = app.recognize_image(image_path);
-
-    std::vector<std::string> lines;
-    lines.reserve(recognition.text_lines.size());
-    for (const auto &line : recognition.text_lines) {
-        if (line.text.find_first_not_of(" \t\r\n") != std::string::npos) {
-            lines.push_back(line.text);
-        }
-    }
-    if (lines.empty()) {
+    const auto translated = app.translate_image_text(image_path, target_language, translator);
+    if (translated.empty()) {
         std::cerr << "No text recognized.\n";
-        return 0;
-    }
-
-    // The example treats all recognized lines in the image as one paragraph.
-    const auto line_count = lines.size();
-    const TranslationContext context(std::move(lines), 1024);
-    for (std::size_t index = 0; index < line_count; ++index) {
-        const auto request = context.make_request(index, target_language);
-        const auto translated = translator.translate(request);
-        std::cout << request.text << '\n' << translated << "\n\n";
+    } else {
+        std::cout << translated << '\n';
     }
     return 0;
 } catch (const std::exception &error) {
