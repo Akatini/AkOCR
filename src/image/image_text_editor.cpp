@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <unordered_map>
+#include <utility>
 
 #include "gdi_plus.h"
 #include "image_preprocessor.h"
@@ -500,6 +501,19 @@ std::size_t adjust_punctuation_break(std::wstring_view text, std::size_t fitted)
     if (last == std::wstring_view::npos) {
         return 0;
     }
+    const auto latin_word_char = [](wchar_t c) {
+        return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z') ||
+               (c >= L'0' && c <= L'9') || c == L'_' || c == L'\'';
+    };
+    if (next == fitted && latin_word_char(text[last]) && latin_word_char(text[next])) {
+        auto word_start = fitted;
+        while (word_start > 0 && latin_word_char(text[word_start - 1])) {
+            --word_start;
+        }
+        if (word_start > 0) {
+            return word_start;
+        }
+    }
     if (opening.find(text[last]) != std::wstring_view::npos || closing.find(text[next]) != std::wstring_view::npos) {
         std::size_t break_before = last;
         // Keep a surrogate pair together if the final visible character is outside the BMP.
@@ -512,49 +526,58 @@ std::size_t adjust_punctuation_break(std::wstring_view text, std::size_t fitted)
     return fitted;
 }
 
+std::wstring_view take_line(std::wstring_view &remaining, double width, double scale, Gdiplus::Graphics &graphics,
+                            const Gdiplus::Font &font) {
+    const Gdiplus::StringFormat format(Gdiplus::StringFormatFlagsLineLimit |
+                                       Gdiplus::StringFormatFlagsNoFitBlackBox);
+    const Gdiplus::RectF box(0, 0, static_cast<float>(width / scale), font.GetHeight(&graphics) + 1.0f);
+    Gdiplus::RectF measured;
+    INT fitted = 0;
+    INT lines_filled = 0;
+    gdi_plus::check(graphics.MeasureString(remaining.data(), static_cast<INT>(remaining.size()), &font, box,
+                                           &format, &measured, &fitted, &lines_filled),
+                    "cannot measure wrapped translation");
+    if (fitted <= 0 || static_cast<std::size_t>(fitted) > remaining.size() || lines_filled != 1) {
+        return {};
+    }
+    const auto used = adjust_punctuation_break(remaining, fitted);
+    const auto line = remaining.substr(0, used);
+    const auto end = line.find_last_not_of(L" ");
+    if (end == std::wstring_view::npos) {
+        return {};
+    }
+    remaining.remove_prefix(used);
+    const auto start = remaining.find_first_not_of(L" ");
+    remaining.remove_prefix(start == std::wstring_view::npos ? remaining.size() : start);
+    return line.substr(0, end + 1);
+}
+
 std::optional<std::vector<LaidOutLine>> lay_out_paragraph(
     std::wstring_view remaining, const std::vector<BaselineArea> &areas, const std::vector<InkRegion> &regions,
     double scale, Gdiplus::Graphics &graphics, const Gdiplus::Font &measure_font,
     const Gdiplus::FontFamily &font, INT font_style, double font_baseline) {
     std::vector<LaidOutLine> lines;
-    const Gdiplus::StringFormat format(Gdiplus::StringFormatFlagsLineLimit |
-                                       Gdiplus::StringFormatFlagsNoFitBlackBox);
-    const float line_height = measure_font.GetHeight(&graphics) + 1.0f;
     for (std::size_t row = 0; row < areas.size() && !remaining.empty(); ++row) {
         const auto &area = areas[row];
         const double left = std::min(area.position.left, regions[row].left);
         const double width = area.crop.width - left;
         auto text = remaining;
         if (row + 1 < areas.size()) {
-            INT fitted = 0;
-            INT lines_filled = 0;
-            Gdiplus::RectF measured;
-            const Gdiplus::RectF box(0, 0, static_cast<float>(width / scale), line_height);
-            gdi_plus::check(graphics.MeasureString(remaining.data(), static_cast<INT>(remaining.size()),
-                                                   &measure_font, box, &format, &measured, &fitted, &lines_filled),
-                            "cannot measure wrapped translation");
-            if (fitted <= 0 || static_cast<std::size_t>(fitted) > remaining.size() || lines_filled != 1) {
+            text = take_line(remaining, width, scale, graphics, measure_font);
+            if (text.empty()) {
                 return {};
             }
-            const auto adjusted = adjust_punctuation_break(remaining, fitted);
-            if (adjusted == 0) {
-                return {};
-            }
-            text = remaining.substr(0, adjusted);
+        } else {
+            remaining = {};
         }
-        remaining.remove_prefix(text.size());
-        const auto end = text.find_last_not_of(L" ");
-        if (end == std::wstring_view::npos) {
-            return {};
-        }
-        text = text.substr(0, end + 1);
-        const auto start = remaining.find_first_not_of(L" ");
-        remaining.remove_prefix(start == std::wstring_view::npos ? remaining.size() : start);
 
         Gdiplus::GraphicsPath path;
         const auto glyph = make_glyphs(path, text, font, font_style);
         const double top = area.position.y + (glyph.Y - font_baseline) * scale;
-        if (glyph.Width * scale > width || top < 0 || top + glyph.Height * scale > area.crop.height) {
+        const double first_y = row == 0 ? std::max(0.0, regions[row].top - 2) : 0;
+        const double last_y = row + 1 == areas.size()
+            ? std::min<double>(area.crop.height, regions[row].bottom + 2) : area.crop.height;
+        if (glyph.Width * scale > width || top < first_y || top + glyph.Height * scale > last_y) {
             return {};
         }
         lines.push_back({text, left, top});
@@ -563,6 +586,153 @@ std::optional<std::vector<LaidOutLine>> lay_out_paragraph(
         return {};
     }
     return lines;
+}
+
+// The shared paragraph frame keeps compacted lines inside the original ink band.
+std::optional<std::vector<Change>> compact_paragraph(
+    const RgbImage &source, const RgbImage &output, std::wstring_view text,
+    const std::vector<BaselineArea> &areas, const std::vector<InkRegion> &regions,
+    double original_scale, double font_baseline, Gdiplus::Graphics &graphics,
+    const Gdiplus::Font &measure_font, const Gdiplus::FontFamily &font, INT font_style) {
+    const auto &first = areas.front();
+    const auto to_paragraph = invert_image_transform(first.crop.crop_to_source);
+    double left = regions.front().left;
+    double right = regions.front().right;
+    double top = regions.front().top;
+    double bottom = regions.front().bottom;
+    std::vector<Change> erased;
+    for (std::size_t index = 0; index < areas.size(); ++index) {
+        const auto &area = areas[index];
+        const auto &region = regions[index];
+        const auto &a = first.crop.crop_to_source;
+        const auto &b = area.crop.crop_to_source;
+        if (a[0] * b[0] + a[3] * b[3] < 0.997 || region.background != regions.front().background ||
+            region.erase_mask.empty()) {
+            return {};
+        }
+        for (auto point : rectangle_quad(region.left, region.top, region.right, region.bottom)) {
+            point = transform_point(to_paragraph, transform_point(area.crop.crop_to_source, point));
+            left = std::min(left, point.x);
+            right = std::max(right, point.x);
+            top = std::min(top, point.y);
+            bottom = std::max(bottom, point.y);
+        }
+        collect_changes(source, output, region, nullptr, true, erased);
+    }
+    top -= 1;
+    bottom += 1;
+    std::sort(erased.begin(), erased.end(), [](const auto &a, const auto &b) { return a.offset < b.offset; });
+    erased.erase(std::unique(erased.begin(), erased.end(), [](const auto &a, const auto &b) {
+        return a.offset == b.offset;
+    }), erased.end());
+
+    const auto &ink = regions.front().ink;
+    const auto &background = regions.front().background;
+    const auto try_layout = [&](double scale, double extra_width, bool shift_left)
+        -> std::optional<std::vector<Change>> {
+        struct Line {
+            std::wstring_view text;
+            double top;
+            double width;
+            double height;
+        };
+        std::vector<Line> lines;
+        auto remaining = text;
+        const double width = right - left + extra_width;
+        double height = 0;
+        double widest = 0;
+        double first_baseline = 0;
+        const double minimum_gap = std::max(1.0, 5.0 * scale);
+        while (!remaining.empty()) {
+            auto line = remaining;
+            if (areas.size() == 1) {
+                // Keep a one-line heading or label on one line.
+                remaining = {};
+            } else {
+                line = take_line(remaining, width, scale, graphics, measure_font);
+            }
+            if (line.empty()) {
+                return {};
+            }
+            Gdiplus::GraphicsPath path;
+            const auto glyph = make_glyphs(path, line, font, font_style);
+            if (lines.empty()) {
+                first_baseline = (font_baseline - glyph.Y) * scale;
+            } else {
+                height += minimum_gap;
+            }
+            lines.push_back({line, height, glyph.Width * scale, glyph.Height * scale});
+            widest = std::max(widest, lines.back().width);
+            height += lines.back().height;
+            if (widest > width || height > bottom - top) {
+                return {};
+            }
+        }
+        // Use the closest offset that keeps the whole translation inside its vertical band.
+        const double y = std::clamp(first.position.y - first_baseline, top, bottom - height);
+        const double x = shift_left ? std::min(left, right - widest) : left;
+        auto changes = erased;
+        for (const auto &line : lines) {
+            Gdiplus::GraphicsPath path;
+            const auto glyph = make_glyphs(path, line.text, font, font_style);
+            const auto mask = render_glyphs(path, glyph, x, y + line.top, scale);
+            auto polygon = rectangle_quad(x - 2, y + line.top - 2, x + line.width + 2,
+                                          y + line.top + line.height + 2);
+            for (auto &point : polygon) {
+                point = transform_point(first.crop.crop_to_source, point);
+                if (point.x < 0 || point.y < 0 || point.x > source.width || point.y > source.height) {
+                    return {};
+                }
+            }
+            const auto box = TextBox::from_quad(polygon, 0);
+            for (int py = box.top; py < box.bottom; ++py) {
+                for (int px = box.left; px < box.right; ++px) {
+                    const auto local = transform_point(to_paragraph, {px + 0.5, py + 0.5});
+                    const auto alpha = mask.sample(local);
+                    if (alpha == 0) {
+                        continue;
+                    }
+                    const auto offset = (static_cast<std::size_t>(py) * source.width + px) * 3;
+                    const auto original = color_at(source, offset);
+                    const auto cleared = std::lower_bound(erased.begin(), erased.end(), offset,
+                        [](const auto &change, auto value) { return change.offset < value; });
+                    const bool erased_pixel = cleared != erased.end() && cleared->offset == offset;
+                    if (original != color_at(output, offset) ||
+                        (!erased_pixel && color_distance(original, background) > 8)) {
+                        return {};
+                    }
+                    auto color = erased_pixel ? background : original;
+                    for (std::size_t i = 0; i < color.size(); ++i) {
+                        color[i] = static_cast<int>(std::lround(color[i] + alpha * (ink[i] - color[i])));
+                    }
+                    changes.push_back({offset, color});
+                }
+            }
+        }
+        return changes;
+    };
+
+    // Try the original width first, then small horizontal adjustments inside clear pixels.
+    constexpr int steps = 16;
+    const double ink_height = regions.front().bottom - regions.front().top;
+    const double minimum_ratio = std::clamp(12.0 / ink_height, 0.6, 0.7);
+    for (int step = 0; step <= steps; ++step) {
+        const double scale = original_scale * (1 - (1 - minimum_ratio) * step / steps);
+        if (auto layout = try_layout(scale, 0, false)) {
+            return layout;
+        }
+    }
+    const double extra_width = std::min(12.0, ink_height * 0.45);
+    for (int step = 0; step <= steps; ++step) {
+        const double scale = original_scale * (1 - (1 - minimum_ratio) * step / steps);
+        if (auto layout = try_layout(scale, extra_width, true)) {
+            return layout;
+        }
+        if (auto layout = try_layout(scale, extra_width, false)) {
+            return layout;
+        }
+    }
+    return {};
 }
 
 } // namespace
@@ -623,7 +793,13 @@ void ImageTextEditor::replace_on_baselines(const RgbImage &source, RgbImage &out
         scale = 0.7 * original_scale;
         layout = layout_at(scale);
         if (!layout) {
-            throw std::invalid_argument("translation does not fit the original baselines at a readable size");
+            const auto compact = compact_paragraph(source, output, text, areas, regions, original_scale,
+                                                    font_baseline, graphics, measure_font, font, font_style);
+            if (!compact) {
+                throw std::invalid_argument("translation does not fit the paragraph at a readable size");
+            }
+            apply_changes(output, *compact);
+            return;
         }
         double upper = original_scale;
         for (int attempt = 0; attempt < 9; ++attempt) {

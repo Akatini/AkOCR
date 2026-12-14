@@ -172,9 +172,19 @@ bool starts_list_item(std::string_view text) {
            !(marker + 1 < text.size() && text[marker + 1] >= '0' && text[marker + 1] <= '9');
 }
 
+bool ends_cjk_sentence(std::string_view text) {
+    const auto end = text.find_last_not_of(whitespace);
+    if (end == std::string_view::npos || end < 2) {
+        return false;
+    }
+    const auto punctuation = text.substr(end - 2, 3);
+    return punctuation == u8"。" || punctuation == u8"！" || punctuation == u8"？";
+}
+
 bool ends_sentence(std::string_view text) {
     const auto end = text.find_last_not_of(whitespace);
-    return end != std::string_view::npos && std::string_view(".!?").find(text[end]) != std::string_view::npos;
+    return end != std::string_view::npos &&
+           (std::string_view(".!?").find(text[end]) != std::string_view::npos || ends_cjk_sentence(text));
 }
 
 bool continues_block(const Row &previous, const Row &next) {
@@ -187,10 +197,14 @@ bool continues_block(const Row &previous, const Row &next) {
     const double line_height = std::max(height(a), height(b));
     // Close, similarly sized, aligned rows can be wraps. A short heading stays a separate block.
     const double shorter_height = std::min(height(a), height(b));
+    const bool ends_cjk = ends_cjk_sentence(previous.text);
+    const bool ends_before_short_row = ends_cjk && width(b) < 0.55 * width(a);
+    // The detector's boxes can cover a smaller fraction of ideographs than their line pitch.
+    const double max_row_step = ends_cjk ? 3.9 : 3.35;
     return line_height <= 1.4 * shorter_height &&
-           vertical_step(a, b) <= 3.35 * shorter_height &&
+           vertical_step(a, b) <= max_row_step * shorter_height &&
            std::abs(static_cast<double>(b.left) - a.left) <= 0.9 * line_height &&
-           width(a) >= 0.55 * width(b);
+           width(a) >= 0.55 * width(b) && !ends_before_short_row;
 }
 
 std::size_t nearest_region(const std::vector<Region> &regions, const OcrRect &row) {

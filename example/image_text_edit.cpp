@@ -15,6 +15,17 @@
 
 namespace {
 
+std::size_t positive_count(std::wstring_view arg) {
+    if (arg.empty() || arg.find_first_not_of(L"0123456789") != std::wstring_view::npos) {
+        throw std::invalid_argument("expected a positive integer");
+    }
+    const auto count = std::stoull(std::wstring(arg));
+    if (count == 0 || count > (std::numeric_limits<std::size_t>::max)()) {
+        throw std::invalid_argument("expected a positive integer in range");
+    }
+    return static_cast<std::size_t>(count);
+}
+
 ImageTextReplacement read_replacement(const wchar_t *id, const wchar_t *text) {
     const std::wstring_view id_arg(id);
     if (id_arg.empty() || id_arg.find_first_not_of(L"0123456789") != std::wstring_view::npos) {
@@ -69,6 +80,7 @@ int wmain(int argc, wchar_t **argv) try {
         throw std::invalid_argument(
             "usage: image_text_edit_example <image> [--outline [--color #RRGGBB] [--thickness pixels]]\n"
             "       image_text_edit_example <image> --baselines\n"
+            "       image_text_edit_example <image> --baseline-preview FIRST LAST EXTRA_LINES\n"
             "       image_text_edit_example <image> <id> <text> [--replace <id> <text>]... [font-family] [--bold]\n"
             "       image_text_edit_example <image> --replace-all <original> <text> [font-family] [--bold]");
     };
@@ -78,6 +90,7 @@ int wmain(int argc, wchar_t **argv) try {
     const std::filesystem::path input(argv[1]);
     const bool outline = argc == 2 || std::wstring_view(argv[2]) == L"--outline";
     const bool baselines = argc > 2 && std::wstring_view(argv[2]) == L"--baselines";
+    const bool baseline_preview = argc > 2 && std::wstring_view(argv[2]) == L"--baseline-preview";
     const bool replace_all = argc > 2 && std::wstring_view(argv[2]) == L"--replace-all";
     std::vector<ImageTextReplacement> replacements;
     std::string original;
@@ -88,6 +101,10 @@ int wmain(int argc, wchar_t **argv) try {
         outline_style = read_outline_style(argc, argv);
     } else if (baselines) {
         if (argc != 3) {
+            show_usage();
+        }
+    } else if (baseline_preview) {
+        if (argc != 6) {
             show_usage();
         }
     } else {
@@ -163,6 +180,22 @@ int wmain(int argc, wchar_t **argv) try {
     const RgbImage source{width, height, {rgb.get(), rgb.get() + static_cast<std::size_t>(width) * height * 3}};
     const auto output = root / "output" / "image-text-edit-example";
     std::filesystem::create_directories(output);
+    if (baseline_preview) {
+        const auto first = positive_count(argv[3]);
+        const auto last = positive_count(argv[4]);
+        const auto count = positive_count(argv[5]);
+        const auto guides = estimate_text_baselines(source, page);
+        if (first >= last || last > guides.size()) {
+            throw std::invalid_argument("select at least two existing baselines in reading order");
+        }
+        const std::vector<TextBaseline> paragraph(guides.begin() + (first - 1), guides.begin() + last);
+        const auto extension = extend_text_baselines(source, page, paragraph, count);
+        const auto path = output / (input.stem().wstring() + L"-baseline-preview.png");
+        save_png(source, path, paragraph, &extension);
+        std::printf("Added %zu of %zu requested baselines\nSaved %s\n",
+                    extension.added.size(), count, path.u8string().c_str());
+        return 0;
+    }
     if (baselines) {
         const auto guides = estimate_text_baselines(source, page);
         const auto path = output / (input.stem().wstring() + L"-baselines.png");
