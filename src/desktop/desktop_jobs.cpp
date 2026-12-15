@@ -6,10 +6,10 @@
 #include <utility>
 
 #include "app/ocr_application.h"
+#include "config/yaml_config_store.h"
 #include "translation/engine.h"
 
-DesktopJobs::DesktopJobs(std::filesystem::path model_directory)
-    : worker_(new QObject), model_directory_(std::move(model_directory)) {
+DesktopJobs::DesktopJobs() : worker_(new QObject) {
     worker_->moveToThread(&thread_);
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
     thread_.start();
@@ -20,12 +20,60 @@ DesktopJobs::~DesktopJobs() {
     thread_.wait();
 }
 
-bool DesktopJobs::submit(QImage image, DesktopTask task, QString language, int translation_port) {
+OcrEngine &DesktopJobs::engine_for(const DesktopSettings &options) {
+    const std::filesystem::path model_directory(options.models.toStdWString());
+    const auto detector = model_directory / "PP-OCRv5_server_det_infer.onnx";
+    const auto key = QString::number(static_cast<int>(options.backend)) + '\n' +
+        QString::number(static_cast<int>(options.device)) + '\n' + options.models + '\n' +
+        options.config + '\n' + options.provider;
+    if (engine_ && engine_key_ == key && options.backend == DesktopOcrBackend::local) {
+        return *engine_;
+    }
+    std::unique_ptr<OcrEngine> engine;
+    if (options.backend == DesktopOcrBackend::local) {
+        engine.reset(new OcrEngine(OcrEngine::local({
+            detector, model_directory / "PP-OCRv5_server_rec_infer.onnx", model_directory / "ppocrv5_dict.txt"
+        }, {}, {options.device})));
+    } else {
+        const std::filesystem::path directory(options.config.toStdWString());
+        const auto config = load_ocr_config(directory);
+        const auto providers = load_ocr_providers_config(directory);
+        auto name = options.provider.toStdString();
+        if (options.backend == DesktopOcrBackend::tencent) {
+            if (name.empty()) {
+                name = "tencent";
+            }
+            if (config.ocr_services.count(name) == 0 || providers.ocr_services.count(name) == 0) {
+                throw std::invalid_argument("找不到腾讯云 OCR 实例配置: " + name);
+            }
+            engine.reset(new OcrEngine(OcrEngine::tencent_cloud(config.ocr_services.at(name), providers.ocr_services.at(name))));
+        } else {
+            if (name.empty()) {
+                name = "deepseek";
+            }
+            if (config.multimodal.count(name) == 0 || providers.multimodal.count(name) == 0) {
+                throw std::invalid_argument("找不到多模态 OCR 实例配置: " + name);
+            }
+            const auto &instance = config.multimodal.at(name);
+            const auto &provider = providers.multimodal.at(name);
+            if (options.backend == DesktopOcrBackend::multimodal_with_detector) {
+                engine.reset(new OcrEngine(OcrEngine::multimodal_with_detector(instance, provider, detector)));
+            } else {
+                engine.reset(new OcrEngine(OcrEngine::multimodal(instance, provider)));
+            }
+        }
+    }
+    engine_ = std::move(engine);
+    engine_key_ = key;
+    return *engine_;
+}
+
+bool DesktopJobs::submit(QImage image, DesktopTask task, DesktopSettings options) {
     if (busy_) {
         return false;
     }
     busy_ = true;
-    QMetaObject::invokeMethod(worker_, [this, image = std::move(image), task, language = std::move(language), translation_port] {
+    QMetaObject::invokeMethod(worker_, [this, image = std::move(image), task, options = std::move(options)] {
         QString text;
         QString error;
         QImage translated_image;
@@ -39,26 +87,19 @@ bool DesktopJobs::submit(QImage image, DesktopTask task, QString language, int t
             if (!image.save(filename, "PNG")) {
                 throw std::runtime_error("无法写入截图");
             }
-            if (!engine_) {
-                engine_.reset(new OcrEngine(OcrEngine::local({
-                    model_directory_ / "PP-OCRv5_server_det_infer.onnx",
-                    model_directory_ / "PP-OCRv5_server_rec_infer.onnx",
-                    model_directory_ / "ppocrv5_dict.txt"
-                }, {}, {OcrExecutionProvider::automatic})));
-            }
-            OcrApplication app(*engine_);
+            OcrApplication app(engine_for(options));
             const std::filesystem::path path(filename.toStdWString());
             if (task == DesktopTask::recognize) {
                 text = QString::fromStdString(app.recognize_image(path).text);
             } else {
-                if (translation_port < 1 || translation_port > 65535) {
+                if (options.port < 1 || options.port > 65535) {
                     throw std::invalid_argument("翻译服务端口超出范围");
                 }
-                const auto translator = TranslationEngine::local(static_cast<std::uint16_t>(translation_port));
+                const auto translator = TranslationEngine::local(static_cast<std::uint16_t>(options.port));
                 if (task == DesktopTask::translate_text) {
-                    text = QString::fromStdString(app.translate_image_text(path, language.toStdString(), translator));
+                    text = QString::fromStdString(app.translate_image_text(path, options.language.toStdString(), translator));
                 } else {
-                    const auto result = app.translate_image(path, language.toStdString(), translator);
+                    const auto result = app.translate_image(path, options.language.toStdString(), translator);
                     const auto &rgb = result.image;
                     translated_image = QImage(rgb.pixels.data(), rgb.width, rgb.height,
                                               static_cast<qsizetype>(rgb.width) * 3, QImage::Format_RGB888).copy();

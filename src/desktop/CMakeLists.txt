@@ -1,5 +1,5 @@
 add_executable(ak_ocr_desktop WIN32 main.cpp capture_overlay.cpp capture_panel.cpp
-    desktop_app.cpp desktop_jobs.cpp image_windows.cpp result_window.cpp)
+    desktop_app.cpp desktop_jobs.cpp desktop_settings.cpp image_windows.cpp result_window.cpp)
 set_target_properties(ak_ocr_desktop PROPERTIES AUTOMOC ON)
 target_link_libraries(ak_ocr_desktop PRIVATE Qt6::Widgets user32 ak_ocr_lib)
 add_custom_command(TARGET ak_ocr_desktop POST_BUILD

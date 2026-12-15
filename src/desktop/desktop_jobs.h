@@ -4,10 +4,9 @@
 #include <QObject>
 #include <QThread>
 
-#include <filesystem>
 #include <memory>
 
-class OcrEngine;
+#include "desktop_settings.h"
 
 enum class DesktopTask { recognize, translate_text, translate_image };
 
@@ -15,18 +14,20 @@ class DesktopJobs final : public QObject {
     Q_OBJECT
 
 public:
-    explicit DesktopJobs(std::filesystem::path model_directory);
+    DesktopJobs();
     ~DesktopJobs() override;
 
-    bool submit(QImage image, DesktopTask task, QString language, int translation_port);
+    bool submit(QImage image, DesktopTask task, DesktopSettings options);
 
 signals:
     void completed(const QString &text, const QString &error, const QImage &image, qsizetype skipped);
 
 private:
+    OcrEngine &engine_for(const DesktopSettings &options);
+
     QThread thread_;
     QObject *worker_;
-    std::filesystem::path model_directory_;
     std::unique_ptr<OcrEngine> engine_;
+    QString engine_key_;
     bool busy_ = false;
 };

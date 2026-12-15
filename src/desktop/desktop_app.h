@@ -26,14 +26,17 @@ private:
     void show_actions(const QImage &image, const QRect &area);
     void choose_image();
     void settings();
+    bool set_hotkey(const QKeySequence &sequence);
 
     QSystemTrayIcon tray_;
     QMenu tray_menu_;
+    QAction *capture_action_ = nullptr;
     QPointer<CaptureOverlay> overlay_;
     QPointer<CapturePanel> actions_;
     QPointer<CapturePanel> pending_;
     DesktopJobs jobs_;
     QImage pending_image_;
     DesktopTask pending_task_ = DesktopTask::recognize;
-    bool hotkey_registered_ = false;
+    int active_hotkey_ = 0;
+    QKeySequence hotkey_;
 };

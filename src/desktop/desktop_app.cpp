@@ -10,29 +10,20 @@
 #include <QCursor>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QDir>
 #include <QFileDialog>
 #include <QImageReader>
 #include <QFormLayout>
+#include <QHBoxLayout>
+#include <QKeySequenceEdit>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QPainter>
 #include <QScreen>
-#include <QSettings>
 #include <QSpinBox>
 #include <QTimer>
 
 namespace {
-
-constexpr int capture_hotkey = 1;
-
-std::filesystem::path model_directory() {
-    QDir root(QCoreApplication::applicationDirPath());
-    if (!root.exists("assets/models")) {
-        root.cdUp();
-    }
-    return std::filesystem::path(root.filePath("assets/models").toStdWString());
-}
 
 QIcon tray_icon() {
     QPixmap pixmap(32, 32);
@@ -50,15 +41,15 @@ QIcon tray_icon() {
 
 } // namespace
 
-DesktopApp::DesktopApp() : jobs_(model_directory()) {
+DesktopApp::DesktopApp() {
     tray_.setIcon(tray_icon());
-    tray_menu_.addAction(tr("截屏  Ctrl+Alt+A"), this, &DesktopApp::capture);
+    capture_action_ = tray_menu_.addAction(tr("截屏"), this, &DesktopApp::capture);
     tray_menu_.addAction(tr("打开图片…"), this, &DesktopApp::choose_image);
     tray_menu_.addAction(tr("设置…"), this, &DesktopApp::settings);
     tray_menu_.addSeparator();
     tray_menu_.addAction(tr("退出"), qApp, &QApplication::quit);
     tray_.setContextMenu(&tray_menu_);
-    tray_.setToolTip(tr("ak_ocr 截屏  Ctrl+Alt+A"));
+    tray_.setToolTip(tr("ak_ocr 截屏"));
     connect(&tray_, &QSystemTrayIcon::activated, this, [this](auto reason) {
         if (reason == QSystemTrayIcon::DoubleClick) {
             capture();
@@ -81,16 +72,15 @@ DesktopApp::DesktopApp() : jobs_(model_directory()) {
         pending_image_ = {};
     });
     qApp->installNativeEventFilter(this);
-    hotkey_registered_ = RegisterHotKey(nullptr, capture_hotkey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'A');
     tray_.show();
-    if (!hotkey_registered_) {
+    if (!set_hotkey(DesktopSettings::load().hotkey)) {
         tray_.showMessage(tr("快捷键已被占用"), tr("仍可通过托盘菜单开始截屏。"), QSystemTrayIcon::Warning);
     }
 }
 
 DesktopApp::~DesktopApp() {
-    if (hotkey_registered_) {
-        UnregisterHotKey(nullptr, capture_hotkey);
+    if (active_hotkey_) {
+        UnregisterHotKey(nullptr, active_hotkey_);
     }
     qApp->removeNativeEventFilter(this);
     delete overlay_.data();
@@ -102,11 +92,48 @@ bool DesktopApp::nativeEventFilter(const QByteArray &type, void *message, qintpt
         return false;
     }
     const auto &event = *static_cast<MSG *>(message);
-    if (event.message == WM_HOTKEY && event.wParam == capture_hotkey) {
+    if (event.message == WM_HOTKEY && active_hotkey_ && event.wParam == static_cast<WPARAM>(active_hotkey_)) {
         QTimer::singleShot(0, this, &DesktopApp::capture);
         return true;
     }
     return false;
+}
+
+bool DesktopApp::set_hotkey(const QKeySequence &sequence) {
+    if (active_hotkey_ && sequence == hotkey_) {
+        return true;
+    }
+    if (sequence.count() != 1) {
+        return false;
+    }
+    const auto combination = sequence[0];
+    const auto key = combination.key();
+    const auto modifiers = combination.keyboardModifiers();
+    UINT native_modifiers = MOD_NOREPEAT;
+    if (modifiers.testFlag(Qt::ControlModifier)) native_modifiers |= MOD_CONTROL;
+    if (modifiers.testFlag(Qt::AltModifier)) native_modifiers |= MOD_ALT;
+    if (modifiers.testFlag(Qt::ShiftModifier)) native_modifiers |= MOD_SHIFT;
+    if (modifiers.testFlag(Qt::MetaModifier)) native_modifiers |= MOD_WIN;
+    UINT native_key = 0;
+    if (key >= Qt::Key_F1 && key <= Qt::Key_F12) {
+        native_key = VK_F1 + key - Qt::Key_F1;
+    } else if (native_modifiers != MOD_NOREPEAT &&
+               ((key >= Qt::Key_A && key <= Qt::Key_Z) || (key >= Qt::Key_0 && key <= Qt::Key_9))) {
+        native_key = static_cast<UINT>(key);
+    }
+    const int next = active_hotkey_ == 1 ? 2 : 1;
+    if (!native_key || !RegisterHotKey(nullptr, next, native_modifiers, native_key)) {
+        return false;
+    }
+    if (active_hotkey_) {
+        UnregisterHotKey(nullptr, active_hotkey_);
+    }
+    active_hotkey_ = next;
+    hotkey_ = sequence;
+    const auto label = tr("截屏  %1").arg(sequence.toString(QKeySequence::NativeText));
+    capture_action_->setText(label);
+    tray_.setToolTip("ak_ocr  " + label);
+    return true;
 }
 
 void DesktopApp::capture() {
@@ -156,10 +183,7 @@ void DesktopApp::show_actions(const QImage &image, const QRect &area) {
     actions_ = new CapturePanel(image, area);
     auto *panel = actions_.data();
     connect(panel, &CapturePanel::task_requested, this, [this, panel](DesktopTask task) {
-        const QSettings preferences;
-        const auto language = preferences.value("translation/language", tr("简体中文")).toString();
-        const auto port = preferences.value("translation/port", 8080).toInt();
-        if (jobs_.submit(panel->image(), task, language, port)) {
+        if (jobs_.submit(panel->image(), task, DesktopSettings::load())) {
             pending_ = panel;
             pending_task_ = task;
             pending_image_ = task == DesktopTask::translate_image ? panel->image() : QImage{};
@@ -192,34 +216,84 @@ void DesktopApp::open_image(const QString &path) {
 }
 
 void DesktopApp::settings() {
-    QSettings preferences;
+    auto preferences = DesktopSettings::load();
     QDialog dialog;
     dialog.setWindowTitle(tr("ak_ocr 设置"));
     auto *form = new QFormLayout(&dialog);
+    auto *backend = new QComboBox(&dialog);
+    backend->addItems({tr("本地 OCR"), tr("腾讯云 OCR"), tr("多模态 OCR"), tr("多模态 OCR + 本地检测")});
+    backend->setCurrentIndex(static_cast<int>(preferences.backend));
+    backend->setToolTip(tr("云端选项会将当前图片发送给所选 OCR 服务。"));
+    form->addRow(tr("识别后端"), backend);
+    auto *device = new QComboBox(&dialog);
+    device->addItems({tr("CPU"), tr("GPU（DirectML）"), tr("自动")});
+    device->setCurrentIndex(static_cast<int>(preferences.device));
+    form->addRow(tr("本地 OCR 设备"), device);
+    const auto directory_field = [&](const QString &label, const QString &value) {
+        auto *row = new QHBoxLayout;
+        auto *path = new QLineEdit(value, &dialog);
+        auto *choose = new QPushButton(tr("浏览…"), &dialog);
+        connect(choose, &QPushButton::clicked, &dialog, [&, path, label] {
+            const auto selected = QFileDialog::getExistingDirectory(&dialog, label, path->text());
+            if (!selected.isEmpty()) {
+                path->setText(selected);
+            }
+        });
+        row->addWidget(path, 1);
+        row->addWidget(choose);
+        form->addRow(label, row);
+        return path;
+    };
+    auto *models = directory_field(tr("OCR 模型目录"), preferences.models);
+    auto *config = directory_field(tr("OCR 配置目录"), preferences.config);
+    auto *provider = new QLineEdit(preferences.provider, &dialog);
+    provider->setPlaceholderText(tr("留空使用 tencent 或 deepseek"));
+    form->addRow(tr("云服务实例"), provider);
+    const auto update_backend = [device, config, provider](int index) {
+        device->setEnabled(index == 0);
+        config->setEnabled(index != 0);
+        provider->setEnabled(index != 0);
+    };
+    connect(backend, &QComboBox::currentIndexChanged, &dialog, update_backend);
+    update_backend(backend->currentIndex());
     auto *language = new QComboBox(&dialog);
     language->setEditable(true);
     language->addItems({tr("简体中文"), tr("繁體中文"), tr("英语"), tr("日语"), tr("韩语"), tr("法语"), tr("德语")});
-    language->setCurrentText(preferences.value("translation/language", tr("简体中文")).toString());
+    language->setCurrentText(preferences.language);
     form->addRow(tr("目标语言"), language);
     auto *port = new QSpinBox(&dialog);
     port->setRange(1, 65535);
-    port->setValue(preferences.value("translation/port", 8080).toInt());
+    port->setValue(preferences.port);
     port->setToolTip(tr("本机 llama-server 的监听端口"));
     form->addRow(tr("本地翻译端口"), port);
+    auto *shortcut = new QKeySequenceEdit(preferences.hotkey, &dialog);
+    shortcut->setMaximumSequenceLength(1);
+    form->addRow(tr("截屏快捷键"), shortcut);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("保存"));
     buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        if (!language->currentText().trimmed().isEmpty()) {
-            dialog.accept();
-        } else {
+        if (language->currentText().trimmed().isEmpty()) {
             language->setFocus();
+            return;
         }
+        if (!set_hotkey(shortcut->keySequence())) {
+            QMessageBox::warning(&dialog, tr("截屏快捷键"), tr("快捷键被占用或不受支持。请选择功能键，或带修饰键的字母和数字。"));
+            return;
+        }
+        dialog.accept();
     });
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form->addRow(buttons);
     if (dialog.exec() == QDialog::Accepted) {
-        preferences.setValue("translation/language", language->currentText().trimmed());
-        preferences.setValue("translation/port", port->value());
+        preferences.backend = static_cast<DesktopOcrBackend>(backend->currentIndex());
+        preferences.device = static_cast<OcrExecutionProvider>(device->currentIndex());
+        preferences.models = models->text().trimmed();
+        preferences.config = config->text().trimmed();
+        preferences.provider = provider->text().trimmed();
+        preferences.language = language->currentText().trimmed();
+        preferences.port = port->value();
+        preferences.hotkey = shortcut->keySequence();
+        preferences.save();
     }
 }
