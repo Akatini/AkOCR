@@ -4,6 +4,7 @@
 #include <QWidget>
 
 class QPushButton;
+enum class DesktopTask;
 
 class CapturePanel final : public QWidget {
     Q_OBJECT
@@ -14,7 +15,7 @@ public:
     void set_busy(bool busy);
 
 signals:
-    void recognize_requested();
+    void task_requested(DesktopTask task);
 
 private:
     void save();
@@ -25,4 +26,6 @@ private:
     QImage image_;
     QRect area_;
     QPushButton *recognize_ = nullptr;
+    QPushButton *translate_ = nullptr;
+    QPushButton *translated_image_ = nullptr;
 };

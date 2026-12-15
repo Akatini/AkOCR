@@ -9,6 +9,8 @@
 
 class OcrEngine;
 
+enum class DesktopTask { recognize, translate_text, translate_image };
+
 class DesktopJobs final : public QObject {
     Q_OBJECT
 
@@ -16,10 +18,10 @@ public:
     explicit DesktopJobs(std::filesystem::path model_directory);
     ~DesktopJobs() override;
 
-    bool recognize(QImage image);
+    bool submit(QImage image, DesktopTask task, QString language, int translation_port);
 
 signals:
-    void completed(const QString &text, const QString &error);
+    void completed(const QString &text, const QString &error, const QImage &image, qsizetype skipped);
 
 private:
     QThread thread_;

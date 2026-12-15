@@ -1,5 +1,6 @@
 #include "capture_panel.h"
 
+#include "desktop_jobs.h"
 #include "image_windows.h"
 
 #include <QApplication>
@@ -30,7 +31,11 @@ CapturePanel::CapturePanel(QImage image, const QRect &area)
     connect(button(tr("标注"), tr("画笔、矩形和箭头")), &QPushButton::clicked, this, &CapturePanel::edit);
     connect(button(tr("贴图"), tr("将截图保持在窗口最上层")), &QPushButton::clicked, this, &CapturePanel::pin);
     recognize_ = button(tr("识别"), tr("识别图片中的文字"));
-    connect(recognize_, &QPushButton::clicked, this, &CapturePanel::recognize_requested);
+    translate_ = button(tr("翻译"), tr("翻译识别出的文字"));
+    translated_image_ = button(tr("译图"), tr("在截图上回贴译文"));
+    connect(recognize_, &QPushButton::clicked, this, [this] { emit task_requested(DesktopTask::recognize); });
+    connect(translate_, &QPushButton::clicked, this, [this] { emit task_requested(DesktopTask::translate_text); });
+    connect(translated_image_, &QPushButton::clicked, this, [this] { emit task_requested(DesktopTask::translate_image); });
     connect(button(tr("保存"), tr("将截图保存为 PNG")), &QPushButton::clicked, this, &CapturePanel::save);
     connect(button(tr("关闭"), tr("关闭工具栏  Esc")), &QPushButton::clicked, this, &QWidget::close);
     new QShortcut(QKeySequence::Copy, this, [this] { copy(); });
@@ -70,6 +75,8 @@ void CapturePanel::pin() {
 }
 
 void CapturePanel::set_busy(bool busy) {
-    recognize_->setText(busy ? tr("识别中…") : tr("识别"));
+    recognize_->setText(busy ? tr("处理中…") : tr("识别"));
     recognize_->setEnabled(!busy);
+    translate_->setEnabled(!busy);
+    translated_image_->setEnabled(!busy);
 }

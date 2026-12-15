@@ -25,6 +25,7 @@ private:
     bool nativeEventFilter(const QByteArray &type, void *message, qintptr *result) override;
     void show_actions(const QImage &image, const QRect &area);
     void choose_image();
+    void settings();
 
     QSystemTrayIcon tray_;
     QMenu tray_menu_;
@@ -32,5 +33,7 @@ private:
     QPointer<CapturePanel> actions_;
     QPointer<CapturePanel> pending_;
     DesktopJobs jobs_;
+    QImage pending_image_;
+    DesktopTask pending_task_ = DesktopTask::recognize;
     bool hotkey_registered_ = false;
 };

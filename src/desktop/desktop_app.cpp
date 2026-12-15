@@ -6,13 +6,20 @@
 
 #include <QtCore/qt_windows.h>
 #include <QApplication>
+#include <QComboBox>
 #include <QCursor>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QImageReader>
+#include <QFormLayout>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QPainter>
 #include <QScreen>
+#include <QSettings>
+#include <QSpinBox>
 #include <QTimer>
 
 namespace {
@@ -47,6 +54,7 @@ DesktopApp::DesktopApp() : jobs_(model_directory()) {
     tray_.setIcon(tray_icon());
     tray_menu_.addAction(tr("截屏  Ctrl+Alt+A"), this, &DesktopApp::capture);
     tray_menu_.addAction(tr("打开图片…"), this, &DesktopApp::choose_image);
+    tray_menu_.addAction(tr("设置…"), this, &DesktopApp::settings);
     tray_menu_.addSeparator();
     tray_menu_.addAction(tr("退出"), qApp, &QApplication::quit);
     tray_.setContextMenu(&tray_menu_);
@@ -56,15 +64,21 @@ DesktopApp::DesktopApp() : jobs_(model_directory()) {
             capture();
         }
     });
-    connect(&jobs_, &DesktopJobs::completed, this, [this](const QString &text, const QString &error) {
+    connect(&jobs_, &DesktopJobs::completed, this,
+            [this](const QString &text, const QString &error, const QImage &image, qsizetype skipped) {
         if (pending_) {
             pending_->set_busy(false);
         }
         if (!error.isEmpty()) {
-            show_text_result(tr("识别失败"), error, !overlay_);
+            const auto message = error.contains("WinHTTP") && pending_task_ != DesktopTask::recognize
+                ? tr("请检查设置中的端口和本机 llama-server。\n\n") + error : error;
+            show_result(tr("处理失败"), message, !overlay_);
         } else {
-            show_text_result(tr("识别结果"), text.isEmpty() ? tr("没有识别到文字。") : text, !overlay_);
+            const auto title = pending_task_ == DesktopTask::recognize ? tr("识别结果") : tr("翻译结果");
+            show_result(title, text.isEmpty() ? tr("没有识别到文字。") : text, !overlay_,
+                        pending_image_, image, skipped);
         }
+        pending_image_ = {};
     });
     qApp->installNativeEventFilter(this);
     hotkey_registered_ = RegisterHotKey(nullptr, capture_hotkey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'A');
@@ -141,12 +155,17 @@ void DesktopApp::show_actions(const QImage &image, const QRect &area) {
     delete actions_.data();
     actions_ = new CapturePanel(image, area);
     auto *panel = actions_.data();
-    connect(panel, &CapturePanel::recognize_requested, this, [this, panel] {
-        if (jobs_.recognize(panel->image())) {
+    connect(panel, &CapturePanel::task_requested, this, [this, panel](DesktopTask task) {
+        const QSettings preferences;
+        const auto language = preferences.value("translation/language", tr("简体中文")).toString();
+        const auto port = preferences.value("translation/port", 8080).toInt();
+        if (jobs_.submit(panel->image(), task, language, port)) {
             pending_ = panel;
+            pending_task_ = task;
+            pending_image_ = task == DesktopTask::translate_image ? panel->image() : QImage{};
             panel->set_busy(true);
         } else {
-            tray_.showMessage(tr("正在识别"), tr("当前任务结束后可以提交新的图片。"));
+            tray_.showMessage(tr("正在处理"), tr("当前任务结束后可以提交新的图片。"));
         }
     });
     actions_->show();
@@ -170,4 +189,37 @@ void DesktopApp::open_image(const QString &path) {
         return;
     }
     show_actions(image, QRect(QCursor::pos(), QSize(1, 1)));
+}
+
+void DesktopApp::settings() {
+    QSettings preferences;
+    QDialog dialog;
+    dialog.setWindowTitle(tr("ak_ocr 设置"));
+    auto *form = new QFormLayout(&dialog);
+    auto *language = new QComboBox(&dialog);
+    language->setEditable(true);
+    language->addItems({tr("简体中文"), tr("繁體中文"), tr("英语"), tr("日语"), tr("韩语"), tr("法语"), tr("德语")});
+    language->setCurrentText(preferences.value("translation/language", tr("简体中文")).toString());
+    form->addRow(tr("目标语言"), language);
+    auto *port = new QSpinBox(&dialog);
+    port->setRange(1, 65535);
+    port->setValue(preferences.value("translation/port", 8080).toInt());
+    port->setToolTip(tr("本机 llama-server 的监听端口"));
+    form->addRow(tr("本地翻译端口"), port);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("保存"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        if (!language->currentText().trimmed().isEmpty()) {
+            dialog.accept();
+        } else {
+            language->setFocus();
+        }
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    form->addRow(buttons);
+    if (dialog.exec() == QDialog::Accepted) {
+        preferences.setValue("translation/language", language->currentText().trimmed());
+        preferences.setValue("translation/port", port->value());
+    }
 }

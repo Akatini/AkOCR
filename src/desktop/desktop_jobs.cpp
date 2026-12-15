@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "app/ocr_application.h"
+#include "translation/engine.h"
 
 DesktopJobs::DesktopJobs(std::filesystem::path model_directory)
     : worker_(new QObject), model_directory_(std::move(model_directory)) {
@@ -19,14 +20,16 @@ DesktopJobs::~DesktopJobs() {
     thread_.wait();
 }
 
-bool DesktopJobs::recognize(QImage image) {
+bool DesktopJobs::submit(QImage image, DesktopTask task, QString language, int translation_port) {
     if (busy_) {
         return false;
     }
     busy_ = true;
-    QMetaObject::invokeMethod(worker_, [this, image = std::move(image)] {
+    QMetaObject::invokeMethod(worker_, [this, image = std::move(image), task, language = std::move(language), translation_port] {
         QString text;
         QString error;
+        QImage translated_image;
+        qsizetype skipped = 0;
         try {
             QTemporaryDir directory;
             if (!directory.isValid()) {
@@ -44,14 +47,31 @@ bool DesktopJobs::recognize(QImage image) {
                 }, {}, {OcrExecutionProvider::automatic})));
             }
             OcrApplication app(*engine_);
-            const auto result = app.recognize_image(std::filesystem::path(filename.toStdWString()));
-            text = QString::fromStdString(result.text);
+            const std::filesystem::path path(filename.toStdWString());
+            if (task == DesktopTask::recognize) {
+                text = QString::fromStdString(app.recognize_image(path).text);
+            } else {
+                if (translation_port < 1 || translation_port > 65535) {
+                    throw std::invalid_argument("翻译服务端口超出范围");
+                }
+                const auto translator = TranslationEngine::local(static_cast<std::uint16_t>(translation_port));
+                if (task == DesktopTask::translate_text) {
+                    text = QString::fromStdString(app.translate_image_text(path, language.toStdString(), translator));
+                } else {
+                    const auto result = app.translate_image(path, language.toStdString(), translator);
+                    const auto &rgb = result.image;
+                    translated_image = QImage(rgb.pixels.data(), rgb.width, rgb.height,
+                                              static_cast<qsizetype>(rgb.width) * 3, QImage::Format_RGB888).copy();
+                    text = QString::fromStdString(result.text);
+                    skipped = static_cast<qsizetype>(result.skipped.size());
+                }
+            }
         } catch (const std::exception &exception) {
             error = QString::fromUtf8(exception.what());
         }
-        QMetaObject::invokeMethod(this, [this, text, error] {
+        QMetaObject::invokeMethod(this, [this, text, error, translated_image, skipped] {
             busy_ = false;
-            emit completed(text, error);
+            emit completed(text, error, translated_image, skipped);
         });
     });
     return true;
