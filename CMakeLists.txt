@@ -11,7 +11,6 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/bin)
 
 
 add_subdirectory(src)
-add_subdirectory(example)
 
 option(AK_OCR_BUILD_DESKTOP "Build the Qt desktop application when Qt is available" ON)
 if(AK_OCR_BUILD_DESKTOP AND WIN32)
@@ -22,3 +21,5 @@ if(AK_OCR_BUILD_DESKTOP AND WIN32)
     message(STATUS "Qt 6 Widgets not found. Set CMAKE_PREFIX_PATH to a Qt SDK built for this compiler.")
   endif()
 endif()
+
+add_subdirectory(example)

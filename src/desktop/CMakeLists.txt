@@ -1,12 +1,15 @@
-add_executable(ak_ocr_desktop WIN32 main.cpp capture_overlay.cpp capture_panel.cpp
+add_library(ak_ocr_desktop_ui STATIC capture_overlay.cpp capture_panel.cpp
     desktop_app.cpp desktop_jobs.cpp desktop_settings.cpp image_windows.cpp result_window.cpp translation_service.cpp)
-set_target_properties(ak_ocr_desktop PROPERTIES AUTOMOC ON)
-target_link_libraries(ak_ocr_desktop PRIVATE Qt6::Widgets Qt6::Network user32 ak_ocr_lib)
+set_target_properties(ak_ocr_desktop_ui PROPERTIES AUTOMOC ON)
+target_include_directories(ak_ocr_desktop_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(ak_ocr_desktop_ui PUBLIC Qt6::Widgets ak_ocr_lib PRIVATE Qt6::Network user32)
+add_executable(ak_ocr_desktop WIN32 main.cpp)
+target_link_libraries(ak_ocr_desktop PRIVATE ak_ocr_desktop_ui)
 add_custom_command(TARGET ak_ocr_desktop POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${ORT_DIR}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:ak_ocr_desktop>")
 if(MSVC)
-  target_compile_options(ak_ocr_desktop PRIVATE /utf-8)
+  target_compile_options(ak_ocr_desktop_ui PUBLIC /utf-8)
 endif()
 
 find_program(AK_OCR_WINDEPLOYQT NAMES windeployqt windeployqt6
