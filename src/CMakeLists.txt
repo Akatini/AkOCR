@@ -2,7 +2,7 @@
 file(GLOB SRCS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/*/*.cpp"
 )
-list(FILTER SRCS EXCLUDE REGEX "/translation/[^/]+$")
+list(FILTER SRCS EXCLUDE REGEX "/(translation|desktop)/[^/]+$")
 
 add_library(ak_ocr_lib STATIC ${SRCS})
 find_package(Threads REQUIRED)
