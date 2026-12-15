@@ -473,6 +473,10 @@ BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recogni
     }
     const auto box = TextBox::from_quad(polygon, 0);
     const OcrRect bounds{box.left, box.top, box.right, box.bottom};
+    const auto first_seed = std::min_element(ink_seeds.begin(), ink_seeds.end(),
+        [](const auto &a, const auto &b) { return a.left < b.left; });
+    const auto last_seed = std::max_element(ink_seeds.begin(), ink_seeds.end(),
+        [](const auto &a, const auto &b) { return a.right < b.right; });
     for (auto &seed : ink_seeds) {
         const int padding = std::max(2, (seed.bottom - seed.top) / 3);
         seed.left -= static_cast<int>(left) + padding;
@@ -480,6 +484,10 @@ BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recogni
         seed.top -= static_cast<int>(top) + padding;
         seed.bottom -= static_cast<int>(top) - padding;
     }
+    // A detached glyph at either end may lie outside its detection box.
+    // Use the checked line margin to seed it without widening the vertical band.
+    first_seed->left = 0;
+    last_seed->right = static_cast<int>(right - left);
     return {{bounds, polygon, static_cast<int>(right - left), static_cast<int>(bottom - top), crop_to_source},
             {-top, -left}, std::move(original), std::move(ink_seeds)};
 }
