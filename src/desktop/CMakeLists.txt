@@ -1,4 +1,4 @@
-add_executable(ak_ocr_desktop WIN32 main.cpp capture_overlay.cpp desktop_app.cpp)
+add_executable(ak_ocr_desktop WIN32 main.cpp capture_overlay.cpp capture_panel.cpp desktop_app.cpp image_windows.cpp)
 set_target_properties(ak_ocr_desktop PROPERTIES AUTOMOC ON)
 target_link_libraries(ak_ocr_desktop PRIVATE Qt6::Widgets user32)
 if(MSVC)

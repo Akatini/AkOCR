@@ -1,16 +1,15 @@
 #include "desktop_app.h"
 
 #include "capture_overlay.h"
+#include "capture_panel.h"
 
 #include <QtCore/qt_windows.h>
 #include <QApplication>
-#include <QClipboard>
 #include <QCursor>
 #include <QFileDialog>
-#include <QHBoxLayout>
+#include <QImageReader>
 #include <QMessageBox>
 #include <QPainter>
-#include <QPushButton>
 #include <QScreen>
 #include <QTimer>
 
@@ -37,6 +36,7 @@ QIcon tray_icon() {
 DesktopApp::DesktopApp() {
     tray_.setIcon(tray_icon());
     tray_menu_.addAction(tr("截屏  Ctrl+Alt+A"), this, &DesktopApp::capture);
+    tray_menu_.addAction(tr("打开图片…"), this, &DesktopApp::open_image);
     tray_menu_.addSeparator();
     tray_menu_.addAction(tr("退出"), qApp, &QApplication::quit);
     tray_.setContextMenu(&tray_menu_);
@@ -76,6 +76,9 @@ bool DesktopApp::nativeEventFilter(const QByteArray &type, void *message, qintpt
 }
 
 void DesktopApp::capture() {
+    if (QApplication::activeModalWidget()) {
+        return;
+    }
     if (overlay_) {
         overlay_->raise();
         overlay_->activateWindow();
@@ -102,6 +105,11 @@ void DesktopApp::capture() {
         }
         overlay_ = new CaptureOverlay(*screen, screenshot);
         connect(overlay_, &CaptureOverlay::captured, this, &DesktopApp::show_actions);
+        connect(overlay_, &QObject::destroyed, this, [this] {
+            if (actions_ && !actions_->isVisible()) {
+                actions_->show();
+            }
+        });
         overlay_->show();
         overlay_->raise();
         overlay_->activateWindow();
@@ -111,39 +119,22 @@ void DesktopApp::capture() {
 
 void DesktopApp::show_actions(const QImage &image, const QRect &area) {
     delete actions_.data();
-    auto *bar = new QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
-    bar->setAttribute(Qt::WA_DeleteOnClose);
-    actions_ = bar;
-    auto *layout = new QHBoxLayout(bar);
-    layout->setContentsMargins(6, 6, 6, 6);
-    layout->setSpacing(4);
-    const auto button = [&](const QString &label) {
-        auto *control = new QPushButton(label, bar);
-        layout->addWidget(control);
-        return control;
-    };
-    connect(button(tr("复制")), &QPushButton::clicked, bar, [bar, image] {
-        QApplication::clipboard()->setImage(image);
-        bar->close();
-    });
-    connect(button(tr("保存")), &QPushButton::clicked, bar, [bar, image] {
-        const auto path = QFileDialog::getSaveFileName(bar, tr("保存截图"), tr("截图.png"), tr("PNG 图像 (*.png)"));
-        if (!path.isEmpty() && !image.save(path, "PNG")) {
-            QMessageBox::warning(bar, tr("保存截图"), tr("无法写入图片。"));
-        }
-    });
-    connect(button(tr("关闭")), &QPushButton::clicked, bar, &QWidget::close);
-    bar->setStyleSheet("QWidget { background: #f8faff; }"
-                       "QPushButton { background: transparent; border: 0; border-radius: 5px; padding: 6px 12px; }"
-                       "QPushButton:hover { background: #dceafd; }"
-                       "QPushButton:focus { border: 1px solid #3981e5; }");
-    bar->adjustSize();
-    const auto *screen = QGuiApplication::screenAt(area.center());
-    const auto space = (screen ? screen : QGuiApplication::primaryScreen())->availableGeometry();
-    const int x = qBound(space.left(), area.right() - bar->width() + 1, qMax(space.left(), space.right() - bar->width() + 1));
-    const int y = area.bottom() + bar->height() + 8 <= space.bottom()
-        ? area.bottom() + 8 : qMax(space.top(), area.top() - bar->height() - 8);
-    bar->move(x, y);
-    bar->show();
-    bar->activateWindow();
+    actions_ = new CapturePanel(image, area);
+    actions_->show();
+    actions_->activateWindow();
+}
+
+void DesktopApp::open_image() {
+    const auto path = QFileDialog::getOpenFileName(nullptr, tr("打开图片"), {}, tr("图片 (*.png *.jpg *.jpeg *.bmp *.gif)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    const auto image = reader.read();
+    if (image.isNull()) {
+        QMessageBox::warning(nullptr, tr("打开图片"), reader.errorString());
+        return;
+    }
+    show_actions(image, QRect(QCursor::pos(), QSize(1, 1)));
 }

@@ -1,0 +1,245 @@
+#include "image_windows.h"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QColorDialog>
+#include <QComboBox>
+#include <QCursor>
+#include <QFileDialog>
+#include <QHBoxLayout>
+#include <QMenu>
+#include <QMessageBox>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPushButton>
+#include <QScreen>
+#include <QShortcut>
+#include <QVBoxLayout>
+#include <QWidget>
+
+#include <cmath>
+#include <vector>
+
+namespace {
+
+class PinnedImage final : public QWidget {
+public:
+    PinnedImage(const QImage &image, QPoint position)
+        : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint), image_(image) {
+        setAttribute(Qt::WA_DeleteOnClose);
+        setWindowTitle(tr("ak_ocr 贴图"));
+        setCursor(Qt::OpenHandCursor);
+        const auto *screen = QGuiApplication::screenAt(position);
+        const auto area = (screen ? screen : QGuiApplication::primaryScreen())->availableGeometry();
+        auto size = image.size();
+        if (size.width() > area.width() || size.height() > area.height()) {
+            size.scale(area.size(), Qt::KeepAspectRatio);
+        }
+        resize(size);
+        move(qBound(area.left(), position.x(), area.right() - size.width() + 1),
+             qBound(area.top(), position.y(), area.bottom() - size.height() + 1));
+        new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] { close(); });
+        new QShortcut(QKeySequence::Copy, this, [this] { QApplication::clipboard()->setImage(image_); });
+    }
+
+private:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.drawImage(rect(), image_);
+    }
+
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton) {
+            drag_offset_ = event->globalPosition().toPoint() - pos();
+            setCursor(Qt::ClosedHandCursor);
+        } else if (event->button() == Qt::RightButton) {
+            QMenu menu(this);
+            menu.addAction(tr("复制"), this, [this] { QApplication::clipboard()->setImage(image_); });
+            menu.addAction(tr("保存"), this, [this] { save_desktop_image(*this, image_); });
+            menu.addAction(tr("关闭贴图"), this, &QWidget::close);
+            menu.exec(event->globalPosition().toPoint());
+        }
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if (event->buttons().testFlag(Qt::LeftButton)) {
+            move(event->globalPosition().toPoint() - drag_offset_);
+        }
+    }
+
+    void mouseReleaseEvent(QMouseEvent *) override { setCursor(Qt::OpenHandCursor); }
+
+    QImage image_;
+    QPoint drag_offset_;
+};
+
+enum class Tool { pen, rectangle, arrow };
+
+struct Stroke {
+    Tool tool;
+    QColor color;
+    QVector<QPointF> points;
+};
+
+void draw_stroke(QPainter &painter, const Stroke &stroke) {
+    painter.setPen(QPen(stroke.color, 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    const auto first = stroke.points.front();
+    const auto last = stroke.points.back();
+    if (stroke.tool == Tool::pen) {
+        if (stroke.points.size() == 1) {
+            painter.drawPoint(first);
+        } else {
+            painter.drawPolyline(stroke.points.constData(), stroke.points.size());
+        }
+    } else if (stroke.tool == Tool::rectangle) {
+        painter.drawRect(QRectF(first, last).normalized());
+    } else {
+        painter.drawLine(first, last);
+        const double angle = std::atan2(last.y() - first.y(), last.x() - first.x());
+        for (double wing : {-0.52, 0.52}) {
+            painter.drawLine(last, last - QPointF(13 * std::cos(angle + wing), 13 * std::sin(angle + wing)));
+        }
+    }
+}
+
+class AnnotationCanvas final : public QWidget {
+public:
+    explicit AnnotationCanvas(const QImage &image) : image_(image) {
+        setCursor(Qt::CrossCursor);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    }
+
+    void set_tool(Tool tool) noexcept { tool_ = tool; }
+    void set_color(QColor color) { color_ = color; }
+    QColor color() const { return color_; }
+    void undo() {
+        if (!strokes_.empty() && !drawing_) {
+            strokes_.pop_back();
+            update();
+        }
+    }
+    QImage rendered() const {
+        auto output = image_.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        QPainter painter(&output);
+        painter.setRenderHint(QPainter::Antialiasing);
+        for (const auto &stroke : strokes_) {
+            draw_stroke(painter, stroke);
+        }
+        return output;
+    }
+
+private:
+    QRectF content() const {
+        const auto size = image_.size().scaled(rect().size(), Qt::KeepAspectRatio);
+        return QRectF(QPointF((width() - size.width()) / 2.0, (height() - size.height()) / 2.0), size);
+    }
+    QPointF to_image(QPointF point) const {
+        const auto area = content();
+        return {qBound(0.0, (point.x() - area.x()) * image_.width() / area.width(), image_.width() - 1.0),
+                qBound(0.0, (point.y() - area.y()) * image_.height() / area.height(), image_.height() - 1.0)};
+    }
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.fillRect(rect(), QColor("#eaf0f7"));
+        painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        const auto area = content();
+        painter.drawImage(area, image_);
+        painter.setClipRect(area);
+        painter.translate(area.topLeft());
+        painter.scale(area.width() / image_.width(), area.height() / image_.height());
+        for (const auto &stroke : strokes_) {
+            draw_stroke(painter, stroke);
+        }
+    }
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton && content().contains(event->position())) {
+            drawing_ = true;
+            strokes_.push_back({tool_, color_, {to_image(event->position())}});
+            update();
+        }
+    }
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if (drawing_) {
+            const auto point = to_image(event->position());
+            auto &stroke = strokes_.back();
+            if (stroke.tool == Tool::pen || stroke.points.size() == 1) {
+                stroke.points.push_back(point);
+            } else {
+                stroke.points.back() = point;
+            }
+            update();
+        }
+    }
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton && drawing_) {
+            mouseMoveEvent(event);
+            drawing_ = false;
+        }
+    }
+
+    QImage image_;
+    std::vector<Stroke> strokes_;
+    Tool tool_ = Tool::pen;
+    QColor color_{"#e14346"};
+    bool drawing_ = false;
+};
+
+} // namespace
+
+void save_desktop_image(QWidget &parent, const QImage &image) {
+    QFileDialog dialog(&parent, QObject::tr("保存图片"), {}, QObject::tr("PNG 图像 (*.png)"));
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setDefaultSuffix("png");
+    dialog.selectFile(QObject::tr("截图.png"));
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    if (!image.save(dialog.selectedFiles().front(), "PNG")) {
+        QMessageBox::warning(&parent, QObject::tr("保存图片"), QObject::tr("无法写入图片。"));
+    }
+}
+
+void pin_desktop_image(const QImage &image, QPoint position) {
+    if (!image.isNull()) {
+        auto *window = new PinnedImage(image, position);
+        window->show();
+    }
+}
+
+void open_annotation_window(const QImage &image) {
+    auto *window = new QWidget;
+    window->setAttribute(Qt::WA_DeleteOnClose);
+    window->setWindowTitle(QObject::tr("ak_ocr 截图标注"));
+    auto *layout = new QVBoxLayout(window);
+    auto *toolbar = new QHBoxLayout;
+    auto *canvas = new AnnotationCanvas(image);
+    auto *tools = new QComboBox(window);
+    tools->addItems({QObject::tr("画笔"), QObject::tr("矩形"), QObject::tr("箭头")});
+    QObject::connect(tools, &QComboBox::currentIndexChanged, canvas, [canvas](int index) {
+        canvas->set_tool(static_cast<Tool>(index));
+    });
+    toolbar->addWidget(tools);
+    const auto button = [&](const QString &label, auto action) {
+        auto *control = new QPushButton(label, window);
+        QObject::connect(control, &QPushButton::clicked, window, action);
+        toolbar->addWidget(control);
+    };
+    button(QObject::tr("颜色"), [canvas] {
+        const auto color = QColorDialog::getColor(canvas->color(), canvas);
+        if (color.isValid()) {
+            canvas->set_color(color);
+        }
+    });
+    button(QObject::tr("撤销"), [canvas] { canvas->undo(); });
+    toolbar->addStretch();
+    button(QObject::tr("复制"), [canvas] { QApplication::clipboard()->setImage(canvas->rendered()); });
+    button(QObject::tr("保存"), [window, canvas] { save_desktop_image(*window, canvas->rendered()); });
+    new QShortcut(QKeySequence::Undo, window, [canvas] { canvas->undo(); });
+    new QShortcut(QKeySequence(Qt::Key_Escape), window, [window] { window->close(); });
+    layout->addLayout(toolbar);
+    layout->addWidget(canvas, 1);
+    window->resize(qBound(420, image.width() + 20, 980), qBound(280, image.height() + 58, 690));
+    window->show();
+}
