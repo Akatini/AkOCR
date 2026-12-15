@@ -8,6 +8,8 @@
 
 #include "desktop_settings.h"
 
+class TranslationService;
+
 enum class DesktopTask { recognize, translate_text, translate_image };
 
 class DesktopJobs final : public QObject {
@@ -27,6 +29,7 @@ private:
 
     QThread thread_;
     QObject *worker_;
+    TranslationService *service_ = nullptr;
     std::unique_ptr<OcrEngine> engine_;
     QString engine_key_;
     bool busy_ = false;

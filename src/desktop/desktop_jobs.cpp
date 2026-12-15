@@ -1,4 +1,5 @@
 #include "desktop_jobs.h"
+#include "translation_service.h"
 
 #include <QTemporaryDir>
 
@@ -16,6 +17,7 @@ DesktopJobs::DesktopJobs() : worker_(new QObject) {
 }
 
 DesktopJobs::~DesktopJobs() {
+    thread_.requestInterruption();
     thread_.quit();
     thread_.wait();
 }
@@ -95,6 +97,10 @@ bool DesktopJobs::submit(QImage image, DesktopTask task, DesktopSettings options
                 if (options.port < 1 || options.port > 65535) {
                     throw std::invalid_argument("翻译服务端口超出范围");
                 }
+                if (!service_) {
+                    service_ = new TranslationService(worker_);
+                }
+                service_->prepare(options);
                 const auto translator = TranslationEngine::local(static_cast<std::uint16_t>(options.port));
                 if (task == DesktopTask::translate_text) {
                     text = QString::fromStdString(app.translate_image_text(path, options.language.toStdString(), translator));

@@ -266,6 +266,24 @@ void DesktopApp::settings() {
     port->setValue(preferences.port);
     port->setToolTip(tr("本机 llama-server 的监听端口"));
     form->addRow(tr("本地翻译端口"), port);
+    const auto file_field = [&](const QString &label, const QString &value, const QString &filter) {
+        auto *row = new QHBoxLayout;
+        auto *path = new QLineEdit(value, &dialog);
+        auto *choose = new QPushButton(tr("浏览…"), &dialog);
+        connect(choose, &QPushButton::clicked, &dialog, [&, path, label, filter] {
+            const auto selected = QFileDialog::getOpenFileName(&dialog, label, path->text(), filter);
+            if (!selected.isEmpty()) {
+                path->setText(selected);
+            }
+        });
+        row->addWidget(path, 1);
+        row->addWidget(choose);
+        form->addRow(label, row);
+        return path;
+    };
+    auto *server = file_field(tr("llama-server"), preferences.translation_executable, tr("程序 (*.exe)"));
+    server->setPlaceholderText(tr("留空连接已启动的本地服务"));
+    auto *model = file_field(tr("翻译模型"), preferences.translation_model, tr("GGUF 模型 (*.gguf)"));
     auto *shortcut = new QKeySequenceEdit(preferences.hotkey, &dialog);
     shortcut->setMaximumSequenceLength(1);
     form->addRow(tr("截屏快捷键"), shortcut);
@@ -275,6 +293,10 @@ void DesktopApp::settings() {
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
         if (language->currentText().trimmed().isEmpty()) {
             language->setFocus();
+            return;
+        }
+        if (!server->text().trimmed().isEmpty() && model->text().trimmed().isEmpty()) {
+            QMessageBox::warning(&dialog, tr("翻译模型"), tr("自动启动本地服务时请选择 GGUF 模型。"));
             return;
         }
         if (!set_hotkey(shortcut->keySequence())) {
@@ -294,6 +316,8 @@ void DesktopApp::settings() {
         preferences.language = language->currentText().trimmed();
         preferences.port = port->value();
         preferences.hotkey = shortcut->keySequence();
+        preferences.translation_executable = server->text().trimmed();
+        preferences.translation_model = model->text().trimmed();
         preferences.save();
     }
 }

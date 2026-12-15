@@ -25,7 +25,9 @@ DesktopSettings DesktopSettings::load() {
         saved.value("ocr/provider").toString(),
         saved.value("translation/language", QStringLiteral("简体中文")).toString(),
         qBound(1, saved.value("translation/port", 8080).toInt(), 65535),
-        QKeySequence::fromString(saved.value("capture/hotkey", "Ctrl+Alt+A").toString(), QKeySequence::PortableText)
+        QKeySequence::fromString(saved.value("capture/hotkey", "Ctrl+Alt+A").toString(), QKeySequence::PortableText),
+        saved.value("translation/executable").toString(),
+        saved.value("translation/model").toString()
     };
 }
 
@@ -39,4 +41,6 @@ void DesktopSettings::save() const {
     target.setValue("translation/language", language);
     target.setValue("translation/port", port);
     target.setValue("capture/hotkey", hotkey.toString(QKeySequence::PortableText));
+    target.setValue("translation/executable", translation_executable);
+    target.setValue("translation/model", translation_model);
 }

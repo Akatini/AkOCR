@@ -16,6 +16,8 @@ struct DesktopSettings {
     QString language;
     int port;
     QKeySequence hotkey;
+    QString translation_executable;
+    QString translation_model;
 
     static DesktopSettings load();
     void save() const;
