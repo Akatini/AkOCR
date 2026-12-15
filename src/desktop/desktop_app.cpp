@@ -6,6 +6,7 @@
 
 #include <QtCore/qt_windows.h>
 #include <QApplication>
+#include <QClipboard>
 #include <QComboBox>
 #include <QCursor>
 #include <QDialog>
@@ -45,6 +46,14 @@ DesktopApp::DesktopApp() {
     tray_.setIcon(tray_icon());
     capture_action_ = tray_menu_.addAction(tr("截屏"), this, &DesktopApp::capture);
     tray_menu_.addAction(tr("打开图片…"), this, &DesktopApp::choose_image);
+    tray_menu_.addAction(tr("打开剪贴板图片"), this, [this] {
+        const auto image = QApplication::clipboard()->image();
+        if (image.isNull()) {
+            tray_.showMessage(tr("剪贴板图片"), tr("剪贴板中没有图片。"));
+            return;
+        }
+        show_actions(image, QRect(QCursor::pos(), QSize(1, 1)));
+    });
     tray_menu_.addAction(tr("设置…"), this, &DesktopApp::settings);
     tray_menu_.addSeparator();
     tray_menu_.addAction(tr("退出"), qApp, &QApplication::quit);
@@ -145,10 +154,11 @@ void DesktopApp::capture() {
         overlay_->activateWindow();
         return;
     }
-    if (actions_) {
+    const bool hide_toolbar = actions_ && actions_->isVisible();
+    if (hide_toolbar) {
         actions_->hide();
     }
-    QTimer::singleShot(60, this, [this] {
+    QTimer::singleShot(hide_toolbar ? 60 : 0, this, [this] {
         if (overlay_) {
             return;
         }

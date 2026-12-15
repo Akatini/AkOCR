@@ -7,6 +7,7 @@
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QPushButton>
 #include <QScreen>
 #include <QShortcut>
@@ -21,6 +22,9 @@ CapturePanel::CapturePanel(QImage image, const QRect &area)
     auto *layout = new QHBoxLayout(this);
     layout->setContentsMargins(7, 6, 7, 6);
     layout->setSpacing(4);
+    auto *size = new QLabel(QStringLiteral("%1 × %2").arg(image_.width()).arg(image_.height()), this);
+    size->setStyleSheet("color: #536b85; padding: 0 5px;");
+    layout->addWidget(size);
     const auto button = [&](const QString &label, const QString &hint) {
         auto *control = new QPushButton(label, this);
         control->setToolTip(hint);
@@ -39,6 +43,7 @@ CapturePanel::CapturePanel(QImage image, const QRect &area)
     connect(button(tr("保存"), tr("将截图保存为 PNG")), &QPushButton::clicked, this, &CapturePanel::save);
     connect(button(tr("关闭"), tr("关闭工具栏  Esc")), &QPushButton::clicked, this, &QWidget::close);
     new QShortcut(QKeySequence::Copy, this, [this] { copy(); });
+    new QShortcut(QKeySequence::Save, this, [this] { save(); });
     new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] { close(); });
     setStyleSheet("CapturePanel { background: #f8faff; border: 1px solid #cddbf0; }"
                   "QPushButton { color: #173050; background: transparent; border: 1px solid transparent;"

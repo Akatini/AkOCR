@@ -31,7 +31,8 @@ public:
         setCursor(Qt::OpenHandCursor);
         const auto *screen = QGuiApplication::screenAt(position);
         const auto area = (screen ? screen : QGuiApplication::primaryScreen())->availableGeometry();
-        auto size = image.size();
+        const auto ratio = screen ? screen->devicePixelRatio() : QGuiApplication::primaryScreen()->devicePixelRatio();
+        auto size = (QSizeF(image.size()) / ratio).toSize().expandedTo(QSize(1, 1));
         if (size.width() > area.width() || size.height() > area.height()) {
             size.scale(area.size(), Qt::KeepAspectRatio);
         }
