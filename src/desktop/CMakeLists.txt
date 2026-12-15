@@ -1,6 +1,10 @@
-add_executable(ak_ocr_desktop WIN32 main.cpp capture_overlay.cpp capture_panel.cpp desktop_app.cpp image_windows.cpp)
+add_executable(ak_ocr_desktop WIN32 main.cpp capture_overlay.cpp capture_panel.cpp
+    desktop_app.cpp desktop_jobs.cpp image_windows.cpp result_window.cpp)
 set_target_properties(ak_ocr_desktop PROPERTIES AUTOMOC ON)
-target_link_libraries(ak_ocr_desktop PRIVATE Qt6::Widgets user32)
+target_link_libraries(ak_ocr_desktop PRIVATE Qt6::Widgets user32 ak_ocr_lib)
+add_custom_command(TARGET ak_ocr_desktop POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${ORT_DIR}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:ak_ocr_desktop>")
 if(MSVC)
   target_compile_options(ak_ocr_desktop PRIVATE /utf-8)
 endif()

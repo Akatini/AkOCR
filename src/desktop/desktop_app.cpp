@@ -2,10 +2,12 @@
 
 #include "capture_overlay.h"
 #include "capture_panel.h"
+#include "result_window.h"
 
 #include <QtCore/qt_windows.h>
 #include <QApplication>
 #include <QCursor>
+#include <QDir>
 #include <QFileDialog>
 #include <QImageReader>
 #include <QMessageBox>
@@ -16,6 +18,14 @@
 namespace {
 
 constexpr int capture_hotkey = 1;
+
+std::filesystem::path model_directory() {
+    QDir root(QCoreApplication::applicationDirPath());
+    if (!root.exists("assets/models")) {
+        root.cdUp();
+    }
+    return std::filesystem::path(root.filePath("assets/models").toStdWString());
+}
 
 QIcon tray_icon() {
     QPixmap pixmap(32, 32);
@@ -33,10 +43,10 @@ QIcon tray_icon() {
 
 } // namespace
 
-DesktopApp::DesktopApp() {
+DesktopApp::DesktopApp() : jobs_(model_directory()) {
     tray_.setIcon(tray_icon());
     tray_menu_.addAction(tr("截屏  Ctrl+Alt+A"), this, &DesktopApp::capture);
-    tray_menu_.addAction(tr("打开图片…"), this, &DesktopApp::open_image);
+    tray_menu_.addAction(tr("打开图片…"), this, &DesktopApp::choose_image);
     tray_menu_.addSeparator();
     tray_menu_.addAction(tr("退出"), qApp, &QApplication::quit);
     tray_.setContextMenu(&tray_menu_);
@@ -44,6 +54,16 @@ DesktopApp::DesktopApp() {
     connect(&tray_, &QSystemTrayIcon::activated, this, [this](auto reason) {
         if (reason == QSystemTrayIcon::DoubleClick) {
             capture();
+        }
+    });
+    connect(&jobs_, &DesktopJobs::completed, this, [this](const QString &text, const QString &error) {
+        if (pending_) {
+            pending_->set_busy(false);
+        }
+        if (!error.isEmpty()) {
+            show_text_result(tr("识别失败"), error, !overlay_);
+        } else {
+            show_text_result(tr("识别结果"), text.isEmpty() ? tr("没有识别到文字。") : text, !overlay_);
         }
     });
     qApp->installNativeEventFilter(this);
@@ -120,15 +140,28 @@ void DesktopApp::capture() {
 void DesktopApp::show_actions(const QImage &image, const QRect &area) {
     delete actions_.data();
     actions_ = new CapturePanel(image, area);
+    auto *panel = actions_.data();
+    connect(panel, &CapturePanel::recognize_requested, this, [this, panel] {
+        if (jobs_.recognize(panel->image())) {
+            pending_ = panel;
+            panel->set_busy(true);
+        } else {
+            tray_.showMessage(tr("正在识别"), tr("当前任务结束后可以提交新的图片。"));
+        }
+    });
     actions_->show();
     actions_->activateWindow();
 }
 
-void DesktopApp::open_image() {
+void DesktopApp::choose_image() {
     const auto path = QFileDialog::getOpenFileName(nullptr, tr("打开图片"), {}, tr("图片 (*.png *.jpg *.jpeg *.bmp *.gif)"));
     if (path.isEmpty()) {
         return;
     }
+    open_image(path);
+}
+
+void DesktopApp::open_image(const QString &path) {
     QImageReader reader(path);
     reader.setAutoTransform(true);
     const auto image = reader.read();

@@ -24,7 +24,10 @@ int main(int argc, char *argv[]) {
         return 1;
     }
     DesktopApp desktop;
-    if (app.arguments().contains("--capture")) {
+    const auto args = app.arguments();
+    if (args.size() == 3 && args[1] == "--image") {
+        QTimer::singleShot(0, &desktop, [&desktop, path = args[2]] { desktop.open_image(path); });
+    } else if (args.contains("--capture")) {
         QTimer::singleShot(0, &desktop, &DesktopApp::capture);
     }
     return app.exec();

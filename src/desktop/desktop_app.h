@@ -7,6 +7,8 @@
 #include <QPointer>
 #include <QSystemTrayIcon>
 
+#include "desktop_jobs.h"
+
 class CaptureOverlay;
 class CapturePanel;
 
@@ -17,15 +19,18 @@ public:
     DesktopApp();
     ~DesktopApp() override;
     void capture();
+    void open_image(const QString &path);
 
 private:
     bool nativeEventFilter(const QByteArray &type, void *message, qintptr *result) override;
     void show_actions(const QImage &image, const QRect &area);
-    void open_image();
+    void choose_image();
 
     QSystemTrayIcon tray_;
     QMenu tray_menu_;
     QPointer<CaptureOverlay> overlay_;
     QPointer<CapturePanel> actions_;
+    QPointer<CapturePanel> pending_;
+    DesktopJobs jobs_;
     bool hotkey_registered_ = false;
 };
