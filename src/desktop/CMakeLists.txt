@@ -19,4 +19,16 @@ if(AK_OCR_WINDEPLOYQT)
     COMMAND "${AK_OCR_WINDEPLOYQT}" --no-translations --no-opengl-sw --no-system-d3d-compiler
             "$<TARGET_FILE:ak_ocr_desktop>"
     VERBATIM)
+  if(MINGW)
+    get_filename_component(compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    get_filename_component(qt_bin "${AK_OCR_WINDEPLOYQT}" DIRECTORY)
+    set(deploy_script "${CMAKE_CURRENT_SOURCE_DIR}/deploy_mingw_runtime.cmake")
+    set_property(TARGET ak_ocr_desktop APPEND PROPERTY LINK_DEPENDS "${deploy_script}")
+    add_custom_command(TARGET ak_ocr_desktop POST_BUILD
+      COMMAND "${CMAKE_COMMAND}"
+        "-Ddesktop_exe=$<TARGET_FILE:ak_ocr_desktop>"
+        "-Dcompiler_bin=${compiler_bin}" "-Dqt_bin=${qt_bin}" "-Dobjdump=${CMAKE_OBJDUMP}"
+        -P "${deploy_script}"
+      VERBATIM)
+  endif()
 endif()
