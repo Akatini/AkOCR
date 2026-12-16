@@ -6,6 +6,17 @@
 #include "ocr/engine.h"
 
 enum class DesktopOcrBackend { local, tencent, multimodal, multimodal_with_detector };
+enum class DesktopTranslationMode { managed, existing };
+
+struct DesktopTranslationSettings {
+    static constexpr int default_port = 17860;
+
+    DesktopTranslationMode mode = DesktopTranslationMode::managed;
+    int listen_port = default_port;
+    int existing_port = default_port;
+    QString executable;
+    QString model;
+};
 
 struct DesktopSettings {
     DesktopOcrBackend backend;
@@ -14,10 +25,8 @@ struct DesktopSettings {
     QString config;
     QString provider;
     QString language;
-    int port;
     QKeySequence hotkey;
-    QString translation_executable;
-    QString translation_model;
+    DesktopTranslationSettings translation;
 
     static DesktopSettings load();
     void save() const;

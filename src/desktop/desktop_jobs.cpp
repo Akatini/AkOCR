@@ -70,6 +70,34 @@ OcrEngine &DesktopJobs::engine_for(const DesktopSettings &options) {
     return *engine_;
 }
 
+std::uint16_t DesktopJobs::prepare_translation(const DesktopTranslationSettings &options) {
+    if (!service_) {
+        service_ = new TranslationService(worker_);
+    }
+    return service_->prepare(options);
+}
+
+bool DesktopJobs::check_translation_service(DesktopTranslationSettings options) {
+    if (busy_) {
+        return false;
+    }
+    busy_ = true;
+    QMetaObject::invokeMethod(worker_, [this, options = std::move(options)] {
+        quint16 port = 0;
+        QString error;
+        try {
+            port = prepare_translation(options);
+        } catch (const std::exception &exception) {
+            error = QString::fromUtf8(exception.what());
+        }
+        QMetaObject::invokeMethod(this, [this, port, error] {
+            busy_ = false;
+            emit translation_service_checked(port, error);
+        });
+    });
+    return true;
+}
+
 bool DesktopJobs::submit(QImage image, DesktopTask task, DesktopSettings options) {
     if (busy_) {
         return false;
@@ -94,14 +122,7 @@ bool DesktopJobs::submit(QImage image, DesktopTask task, DesktopSettings options
             if (task == DesktopTask::recognize) {
                 text = QString::fromStdString(app.recognize_image(path).text);
             } else {
-                if (options.port < 1 || options.port > 65535) {
-                    throw std::invalid_argument("翻译服务端口超出范围");
-                }
-                if (!service_) {
-                    service_ = new TranslationService(worker_);
-                }
-                service_->prepare(options);
-                const auto translator = TranslationEngine::local(static_cast<std::uint16_t>(options.port));
+                const auto translator = TranslationEngine::local(prepare_translation(options.translation));
                 if (task == DesktopTask::translate_text) {
                     text = QString::fromStdString(app.translate_image_text(path, options.language.toStdString(), translator));
                 } else {

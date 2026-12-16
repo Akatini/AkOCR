@@ -12,6 +12,8 @@
 #include "capture_overlay.h"
 #include "capture_panel.h"
 #include "desktop_jobs.h"
+#include "translation_service.h"
+#include "translation/engine.h"
 
 namespace {
 
@@ -70,6 +72,31 @@ void test_panel() {
     throw std::runtime_error("translated-image action is missing");
 }
 
+void test_translation_service(const QString &model, int port) {
+    DesktopTranslationSettings managed;
+    managed.model = model;
+    managed.listen_port = port;
+    TranslationService owner(nullptr);
+    expect(owner.prepare(managed) == port, "bundled service did not start on the selected port");
+    expect(owner.prepare(managed) == port, "managed service was not reused");
+
+    TranslationService client(nullptr);
+    auto existing = managed;
+    existing.mode = DesktopTranslationMode::existing;
+    existing.existing_port = port;
+    expect(client.prepare(existing) == port, "could not connect in existing service mode");
+    bool occupied_port_rejected = false;
+    try {
+        client.prepare(managed);
+    } catch (const std::runtime_error &error) {
+        occupied_port_rejected = QString::fromUtf8(error.what()).contains(QStringLiteral("无法使用监听端口"));
+    }
+    expect(occupied_port_rejected, "managed startup accepted another process on its port");
+    const auto translator = TranslationEngine::local(static_cast<std::uint16_t>(port));
+    const auto words = translator.translate({"Branch", "简体中文", "This is a Git repository."});
+    expect(words.find("分支") != std::string::npos, "managed service did not translate the text");
+}
+
 struct Result {
     QString text;
     QString error;
@@ -111,6 +138,13 @@ int main(int argc, char **argv) try {
     if (args.size() == 1) {
         return 0;
     }
+    if (args[1] == "--service") {
+        expect(args.size() == 3 || args.size() == 4, "usage: ak_ocr_desktop_test --service GGUF_MODEL [PORT]");
+        const int port = args.size() == 4 ? args[3].toInt() : DesktopTranslationSettings::default_port;
+        test_translation_service(args[2], port);
+        out << "PASS: bundled translation, external connection and occupied port check\n";
+        return 0;
+    }
     expect(args.size() == 3 || args.size() == 6,
            "usage: ak_ocr_desktop_test [IMAGE OCR_MODELS [PORT LLAMA_SERVER GGUF_MODEL]]");
     const QImage image(args[1]);
@@ -125,9 +159,8 @@ int main(int argc, char **argv) try {
     expect(recognized.text.contains("Branch"), "expected Branch in OCR output");
     out << "PASS: desktop OCR worker\n" << Qt::flush;
     if (args.size() == 6) {
-        settings.port = args[3].toInt();
-        settings.translation_executable = args[4];
-        settings.translation_model = args[5];
+        settings.translation = {DesktopTranslationMode::managed, args[3].toInt(),
+                                DesktopTranslationSettings::default_port, args[4], args[5]};
         const auto words = run_job(jobs, image, DesktopTask::translate_text, settings);
         expect(words.text.contains(QStringLiteral("分支")), "expected a contextual translation of Branch");
         const auto translated = run_job(jobs, image, DesktopTask::translate_image, settings);

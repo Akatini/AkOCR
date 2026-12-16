@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QThread>
 
+#include <cstdint>
 #include <memory>
 
 #include "desktop_settings.h"
@@ -20,12 +21,15 @@ public:
     ~DesktopJobs() override;
 
     bool submit(QImage image, DesktopTask task, DesktopSettings options);
+    bool check_translation_service(DesktopTranslationSettings options);
 
 signals:
     void completed(const QString &text, const QString &error, const QImage &image, qsizetype skipped);
+    void translation_service_checked(quint16 port, const QString &error);
 
 private:
     OcrEngine &engine_for(const DesktopSettings &options);
+    std::uint16_t prepare_translation(const DesktopTranslationSettings &options);
 
     QThread thread_;
     QObject *worker_;
