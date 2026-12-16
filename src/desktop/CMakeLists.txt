@@ -12,6 +12,19 @@ if(MSVC)
   target_compile_options(ak_ocr_desktop_ui PUBLIC /utf-8)
 endif()
 
+set(AK_OCR_LLAMA_RUNTIME_DIR "${PROJECT_SOURCE_DIR}/third_party/llama-server" CACHE PATH
+    "Directory containing the Windows llama-server executable and its runtime DLLs")
+if(EXISTS "${AK_OCR_LLAMA_RUNTIME_DIR}/llama-server.exe")
+  file(GLOB llama_runtime CONFIGURE_DEPENDS LIST_DIRECTORIES false
+    "${AK_OCR_LLAMA_RUNTIME_DIR}/*.dll" "${AK_OCR_LLAMA_RUNTIME_DIR}/LICENSE*")
+  list(APPEND llama_runtime "${AK_OCR_LLAMA_RUNTIME_DIR}/llama-server.exe")
+  set_property(TARGET ak_ocr_desktop APPEND PROPERTY LINK_DEPENDS "${llama_runtime}")
+  add_custom_command(TARGET ak_ocr_desktop POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:ak_ocr_desktop>/llama-server"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${llama_runtime} "$<TARGET_FILE_DIR:ak_ocr_desktop>/llama-server"
+    VERBATIM)
+endif()
+
 find_program(AK_OCR_WINDEPLOYQT NAMES windeployqt windeployqt6
     HINTS "${Qt6_DIR}/../../../bin" NO_DEFAULT_PATH)
 if(AK_OCR_WINDEPLOYQT)
