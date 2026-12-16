@@ -4,6 +4,8 @@
 #include <QWidget>
 
 class QScreen;
+class CapturePanel;
+enum class DesktopTask;
 
 class CaptureOverlay final : public QWidget {
     Q_OBJECT
@@ -12,7 +14,8 @@ public:
     explicit CaptureOverlay(QScreen &screen, QImage screenshot);
 
 signals:
-    void captured(const QImage &image, const QRect &desktop_area);
+    void selection_ready();
+    void task_requested(DesktopTask task, const QImage &image);
 
 private:
     void paintEvent(QPaintEvent *) override;
@@ -21,8 +24,18 @@ private:
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
 
+    enum class Drag { none, select, resize };
+    QPoint corner_at(const QPoint &position) const;
+    void update_cursor(const QPoint &position);
+    void update_selection(const QPoint &position);
+    void show_selection_actions();
+
     QImage screenshot_;
-    QPoint origin_;
     QRect selection_;
-    bool dragging_ = false;
+    QRect previous_selection_;
+    QPoint anchor_;
+    QPoint grabbed_corner_;
+    QPoint grab_offset_;
+    Drag drag_ = Drag::none;
+    CapturePanel *panel_ = nullptr;
 };

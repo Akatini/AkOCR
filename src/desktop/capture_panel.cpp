@@ -5,6 +5,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QCloseEvent>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -14,17 +15,18 @@
 
 #include <utility>
 
-CapturePanel::CapturePanel(QImage image, const QRect &area)
-    : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
-      image_(std::move(image)), area_(area) {
-    setAttribute(Qt::WA_DeleteOnClose);
+CapturePanel::CapturePanel(QImage image, const QRect &area, QWidget *parent)
+    : QWidget(parent, parent ? Qt::Widget : Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
+      size_label_(new QLabel(this)) {
+    setAttribute(Qt::WA_DeleteOnClose, parent == nullptr);
+    setAttribute(Qt::WA_StyledBackground);
+    setCursor(Qt::ArrowCursor);
     setWindowTitle(tr("ak_ocr 截图工具栏"));
     auto *layout = new QHBoxLayout(this);
     layout->setContentsMargins(7, 6, 7, 6);
     layout->setSpacing(4);
-    auto *size = new QLabel(QStringLiteral("%1 × %2").arg(image_.width()).arg(image_.height()), this);
-    size->setStyleSheet("color: #536b85; padding: 0 5px;");
-    layout->addWidget(size);
+    size_label_->setStyleSheet("color: #536b85; padding: 0 5px;");
+    layout->addWidget(size_label_);
     const auto button = [&](const QString &label, const QString &hint) {
         auto *control = new QPushButton(label, this);
         control->setToolTip(hint);
@@ -50,22 +52,53 @@ CapturePanel::CapturePanel(QImage image, const QRect &area)
                   "border-radius: 5px; padding: 6px 9px; }"
                   "QPushButton:hover { background: #dceafd; }"
                   "QPushButton:focus { border-color: #3981e5; }");
+    set_capture(std::move(image), area);
+}
+
+void CapturePanel::set_capture(QImage image, const QRect &area) {
+    image_ = std::move(image);
+    area_ = area;
+    size_label_->setText(QStringLiteral("%1 × %2").arg(image_.width()).arg(image_.height()));
     adjustSize();
-    const auto *screen = QGuiApplication::screenAt(area.center());
-    const auto space = (screen ? screen : QGuiApplication::primaryScreen())->availableGeometry();
-    const int x = qBound(space.left(), area.right() - width() + 1, qMax(space.left(), space.right() - width() + 1));
-    const int y = area.bottom() + height() + 8 <= space.bottom()
-        ? area.bottom() + 8 : qMax(space.top(), area.top() - height() - 8);
-    move(x, y);
+
+    const auto *parent = parentWidget();
+    const auto *screen = parent ? parent->screen() : QGuiApplication::screenAt(area_.center());
+    auto space = (screen ? screen : QGuiApplication::primaryScreen())->availableGeometry();
+    if (parent) {
+        const QRect parent_area(parent->mapToGlobal(QPoint()), parent->size());
+        const auto available = space.intersected(parent_area);
+        space = available.isEmpty() ? parent_area : available;
+    }
+    constexpr int gap = 12;
+    const int lowest_y = qMax(space.top(), space.bottom() - height() + 1);
+    const int below = area_.bottom() + 1 + gap;
+    const int above = area_.top() - height() - gap;
+    int y = below;
+    if (below > lowest_y) {
+        if (above >= space.top()) {
+            y = above;
+        } else {
+            y = qMin(lowest_y, area_.bottom() + 1 - height() - gap);
+        }
+    }
+    const int x = qBound(space.left(), area_.right() + 1 - width(), qMax(space.left(), space.right() - width() + 1));
+    const QPoint position(x, qBound(space.top(), y, lowest_y));
+    move(parent ? parent->mapFromGlobal(position) : position);
+}
+
+void CapturePanel::closeEvent(QCloseEvent *event) {
+    QWidget::closeEvent(event);
+    emit dismissed();
 }
 
 void CapturePanel::save() {
-    hide();
+    auto *window_to_hide = window();
+    window_to_hide->hide();
     if (save_desktop_image(*this, image_)) {
         close();
     } else {
-        show();
-        activateWindow();
+        window_to_hide->show();
+        window_to_hide->activateWindow();
     }
 }
 

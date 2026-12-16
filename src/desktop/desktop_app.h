@@ -24,6 +24,7 @@ public:
 private:
     bool nativeEventFilter(const QByteArray &type, void *message, qintptr *result) override;
     void show_actions(const QImage &image, const QRect &area);
+    bool submit_image(const QImage &image, DesktopTask task);
     void choose_image();
     void settings();
     bool set_hotkey(const QKeySequence &sequence);

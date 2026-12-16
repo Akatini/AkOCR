@@ -1,6 +1,7 @@
 #include <QApplication>
 #include <QEventLoop>
 #include <QFileDialog>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -31,27 +32,16 @@ void expect(bool condition, const char *message) {
     }
 }
 
-void test_capture() {
-    QImage screen(240, 160, QImage::Format_RGB32);
-    screen.fill(Qt::blue);
-    screen.setPixelColor(40, 20, Qt::red);
-    auto *primary = QApplication::primaryScreen();
-    expect(primary != nullptr, "Qt did not create a test screen");
-    CaptureOverlay overlay(*primary, screen);
-    overlay.setAttribute(Qt::WA_DeleteOnClose, false);
-    overlay.resize(120, 80);
-    QImage result;
-    QObject::connect(&overlay, &CaptureOverlay::captured, &overlay, [&](const QImage &image, const QRect &) {
-        result = image;
-    });
-    QMouseEvent press(QEvent::MouseButtonPress, QPointF(20, 10), QPointF(20, 10), Qt::LeftButton,
+void drag_selection(CaptureOverlay &overlay, const QPoint &from, const QPoint &to) {
+    QMouseEvent press(QEvent::MouseButtonPress, from, overlay.mapToGlobal(from), Qt::LeftButton,
                       Qt::LeftButton, Qt::NoModifier);
-    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(59, 29), QPointF(59, 29), Qt::LeftButton,
+    QMouseEvent move(QEvent::MouseMove, to, overlay.mapToGlobal(to), Qt::NoButton,
+                     Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, to, overlay.mapToGlobal(to), Qt::LeftButton,
                         Qt::NoButton, Qt::NoModifier);
     QApplication::sendEvent(&overlay, &press);
+    QApplication::sendEvent(&overlay, &move);
     QApplication::sendEvent(&overlay, &release);
-    expect(result.size() == QSize(80, 40), "selection did not map from logical to physical pixels");
-    expect(result.pixelColor(0, 0) == QColor(Qt::red), "selection started at the wrong physical pixel");
 }
 
 QPushButton *panel_button(CapturePanel &panel, const QString &label) {
@@ -61,6 +51,65 @@ QPushButton *panel_button(CapturePanel &panel, const QString &label) {
         }
     }
     throw std::runtime_error(("toolbar action is missing: " + label).toStdString());
+}
+
+bool cancel_save(CapturePanel &panel, QWidget &surface) {
+    bool hidden_while_saving = false;
+    QTimer::singleShot(0, &panel, [&] {
+        if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
+            hidden_while_saving = !surface.isVisible();
+            dialog->reject();
+        }
+    });
+    panel_button(panel, QStringLiteral("保存"))->click();
+    return hidden_while_saving && surface.isVisible() && panel.isVisible();
+}
+
+void test_capture() {
+    QImage screen(1280, 720, QImage::Format_RGB32);
+    screen.setDevicePixelRatio(2);
+    screen.fill(Qt::blue);
+    screen.setPixelColor(240, 170, Qt::red);
+    screen.setPixelColor(180, 124, Qt::green);
+    auto *primary = QApplication::primaryScreen();
+    expect(primary != nullptr, "Qt did not create a test screen");
+    CaptureOverlay overlay(*primary, screen);
+    overlay.setAttribute(Qt::WA_DeleteOnClose, false);
+    overlay.resize(640, 360);
+    overlay.show();
+    drag_selection(overlay, {120, 85}, {249, 164});
+    auto *panel = overlay.findChild<CapturePanel *>();
+    expect(overlay.isVisible() && panel && panel->isVisible(), "selection closed on mouse release");
+    expect(panel->image().size() == QSize(260, 160), "selection did not map from logical to physical pixels");
+    expect(panel->image().pixelColor(0, 0) == QColor(Qt::red), "selection started at the wrong physical pixel");
+
+    struct ResizeStep { QPoint from; QPoint to; QSize pixels; };
+    const ResizeStep steps[] = {
+        {{120, 85}, {102, 70}, {296, 190}},
+        {{249, 70}, {272, 62}, {342, 206}},
+        {{102, 164}, {90, 192}, {366, 262}},
+        {{272, 192}, {300, 200}, {422, 278}},
+        {{300, 200}, {20, 15}, {6, 6}},
+        {{92, 64}, {730, 420}, {1100, 596}}
+    };
+    for (const auto &step : steps) {
+        drag_selection(overlay, step.from, step.to);
+        expect(panel->isVisible() && panel->image().size() == step.pixels, "corner drag did not update the crop");
+    }
+    QImage submitted;
+    QObject::connect(&overlay, &CaptureOverlay::task_requested, &overlay, [&](DesktopTask task, const QImage &image) {
+        if (task == DesktopTask::translate_image) {
+            submitted = image;
+        }
+    });
+    panel_button(*panel, QStringLiteral("译图"))->click();
+    expect(submitted.size() == QSize(1100, 596) && submitted.pixelColor(0, 0) == QColor(Qt::green),
+           "toolbar did not submit the adjusted crop at the correct physical coordinates");
+    expect(cancel_save(*panel, overlay), "cancelling save did not restore the selection overlay");
+
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(&overlay, &escape);
+    expect(!overlay.isVisible(), "Escape did not dismiss the selection and toolbar");
 }
 
 void test_panel() {
@@ -80,15 +129,7 @@ void test_panel() {
     }
     expect(panel != nullptr, "toolbar did not open");
 
-    bool hidden_while_saving = false;
-    QTimer::singleShot(0, panel, [&] {
-        if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
-            hidden_while_saving = !panel->isVisible();
-            dialog->reject();
-        }
-    });
-    panel_button(*panel, QStringLiteral("保存"))->click();
-    expect(hidden_while_saving && panel->isVisible(), "toolbar did not hide while saving and return on cancel");
+    expect(cancel_save(*panel, *panel), "toolbar did not hide while saving and return on cancel");
 
     panel_button(*panel, QStringLiteral("译图"))->click();
     expect(!panel->isVisible(), "toolbar was still visible after submitting image translation");

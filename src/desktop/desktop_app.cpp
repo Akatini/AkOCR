@@ -58,13 +58,14 @@ DesktopApp::DesktopApp() {
     });
     connect(&jobs_, &DesktopJobs::completed, this,
             [this](const QString &text, const QString &error, const QImage &image, qsizetype skipped) {
+        const bool activate = !overlay_ || !overlay_->isVisible();
         if (!error.isEmpty()) {
             const auto message = error.contains("WinHTTP") && pending_task_ != DesktopTask::recognize
                 ? tr("请检查设置中的端口和本机 llama-server。\n\n") + error : error;
-            show_result(tr("处理失败"), message, !overlay_);
+            show_result(tr("处理失败"), message, activate);
         } else {
             const auto title = pending_task_ == DesktopTask::recognize ? tr("识别结果") : tr("翻译结果");
-            show_result(title, text.isEmpty() ? tr("没有识别到文字。") : text, !overlay_,
+            show_result(title, text.isEmpty() ? tr("没有识别到文字。") : text, activate,
                         pending_image_, image, skipped);
         }
         pending_image_ = {};
@@ -143,12 +144,21 @@ void DesktopApp::capture() {
         overlay_->activateWindow();
         return;
     }
-    const bool hide_toolbar = actions_ && actions_->isVisible();
-    if (hide_toolbar) {
-        actions_->hide();
+    const auto previous_panel = actions_ && actions_->isVisible() ? actions_ : QPointer<CapturePanel>{};
+    if (previous_panel) {
+        previous_panel->hide();
     }
-    QTimer::singleShot(hide_toolbar ? 60 : 0, this, [this] {
+    const auto restore_panel = [this, previous_panel] {
+        if (previous_panel && previous_panel == actions_) {
+            previous_panel->show();
+        }
+    };
+    QTimer::singleShot(previous_panel ? 60 : 0, this, [this, previous_panel, restore_panel] {
         if (overlay_) {
+            return;
+        }
+        if (QApplication::activeModalWidget()) {
+            restore_panel();
             return;
         }
         auto *screen = QGuiApplication::screenAt(QCursor::pos());
@@ -158,18 +168,23 @@ void DesktopApp::capture() {
         const auto screenshot = screen ? screen->grabWindow(0).toImage() : QImage{};
         if (screenshot.isNull()) {
             tray_.showMessage(tr("无法截取屏幕"), tr("请解锁桌面后重试。"), QSystemTrayIcon::Warning);
-            if (actions_) {
-                actions_->show();
-            }
+            restore_panel();
             return;
         }
         overlay_ = new CaptureOverlay(*screen, screenshot);
-        connect(overlay_, &CaptureOverlay::captured, this, &DesktopApp::show_actions);
-        connect(overlay_, &QObject::destroyed, this, [this] {
-            if (actions_ && !actions_->isVisible()) {
-                actions_->show();
+        auto *overlay = overlay_.data();
+        connect(overlay, &CaptureOverlay::selection_ready, this, [this, previous_panel] {
+            if (previous_panel && previous_panel == actions_) {
+                actions_.clear();
+                previous_panel->close();
             }
         });
+        connect(overlay, &CaptureOverlay::task_requested, this, [this, overlay](DesktopTask task, const QImage &image) {
+            if (submit_image(image, task)) {
+                overlay->close();
+            }
+        });
+        connect(overlay, &QObject::destroyed, this, restore_panel);
         overlay_->show();
         overlay_->raise();
         overlay_->activateWindow();
@@ -181,21 +196,30 @@ void DesktopApp::show_actions(const QImage &image, const QRect &area) {
     if (QApplication::activeModalWidget()) {
         return;
     }
+    if (overlay_) {
+        overlay_->close();
+    }
     delete actions_.data();
     actions_ = new CapturePanel(image, area);
     auto *panel = actions_.data();
     connect(panel, &CapturePanel::task_requested, this, [this, panel](DesktopTask task) {
-        if (jobs_.submit(panel->image(), task, DesktopSettings::load())) {
-            pending_task_ = task;
-            pending_image_ = task == DesktopTask::translate_image ? panel->image() : QImage{};
+        if (submit_image(panel->image(), task)) {
             actions_.clear();
             panel->close();
-        } else {
-            tray_.showMessage(tr("正在处理"), tr("当前任务结束后可以提交新的图片。"));
         }
     });
     actions_->show();
     actions_->activateWindow();
+}
+
+bool DesktopApp::submit_image(const QImage &image, DesktopTask task) {
+    if (!jobs_.submit(image, task, DesktopSettings::load())) {
+        tray_.showMessage(tr("正在处理"), tr("当前任务结束后可以提交新的图片。"));
+        return false;
+    }
+    pending_task_ = task;
+    pending_image_ = task == DesktopTask::translate_image ? image : QImage{};
+    return true;
 }
 
 void DesktopApp::choose_image() {
