@@ -69,5 +69,5 @@ endif()
 
 if(TARGET ak_ocr_desktop_ui)
   add_executable(ak_ocr_desktop_test desktop_test.cpp)
-  target_link_libraries(ak_ocr_desktop_test PRIVATE ak_ocr_desktop_ui)
+  target_link_libraries(ak_ocr_desktop_test PRIVATE ak_ocr_desktop_ui Qt6::Network)
 endif()

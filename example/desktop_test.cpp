@@ -1,9 +1,13 @@
 #include <QApplication>
 #include <QEventLoop>
 #include <QFileDialog>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QScreen>
+#include <QTabWidget>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QTimer>
@@ -15,6 +19,7 @@
 #include "capture_panel.h"
 #include "desktop_app.h"
 #include "desktop_jobs.h"
+#include "desktop_settings_dialog.h"
 #include "translation_service.h"
 #include "translation/engine.h"
 
@@ -89,13 +94,64 @@ void test_panel() {
     expect(!panel->isVisible(), "toolbar was still visible after submitting image translation");
 }
 
+bool wait_for_service_status(DesktopSettingsDialog &dialog, const QString &text, int timeout = 3500) {
+    auto *label = dialog.findChild<QLabel *>("translationServiceStatus");
+    expect(label != nullptr, "translation service indicator is missing");
+    QEventLoop loop;
+    QTimer poll;
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+        if (label->text() == text) {
+            loop.quit();
+        }
+    });
+    poll.start(20);
+    QTimer::singleShot(timeout, &loop, &QEventLoop::quit);
+    loop.exec();
+    return label->text() == text;
+}
+
+void test_service_status() {
+    QTcpServer endpoint;
+    expect(endpoint.listen(QHostAddress::LocalHost, 0), "could not start the test health endpoint");
+    QObject::connect(&endpoint, &QTcpServer::newConnection, &endpoint, [&] {
+        auto *socket = endpoint.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+            if (socket->peek(socket->bytesAvailable()).contains("\r\n\r\n")) {
+                const QByteArray payload = R"({"status":"ok"})";
+                socket->readAll();
+                socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " +
+                              QByteArray::number(payload.size()) + "\r\n\r\n" + payload);
+                socket->disconnectFromHost();
+            }
+        });
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+    });
+    auto settings = DesktopSettings::load();
+    settings.translation.mode = DesktopTranslationMode::existing;
+    settings.translation.existing_port = endpoint.serverPort();
+    DesktopJobs jobs;
+    DesktopSettingsDialog dialog(settings, jobs);
+    auto *tabs = dialog.findChild<QTabWidget *>();
+    expect(tabs && tabs->count() == 3, "settings tabs are missing");
+    tabs->setCurrentIndex(1);
+    dialog.show();
+    expect(wait_for_service_status(dialog, QStringLiteral("服务就绪")), "healthy endpoint did not show as ready");
+    endpoint.close();
+    expect(wait_for_service_status(dialog, QStringLiteral("服务未就绪")), "stopped endpoint still showed as ready");
+}
+
 void test_translation_service(const QString &model, int port) {
     DesktopTranslationSettings managed;
     managed.model = model;
     managed.listen_port = port;
-    TranslationService owner(nullptr);
-    expect(owner.prepare(managed) == port, "bundled service did not start on the selected port");
-    expect(owner.prepare(managed) == port, "managed service was not reused");
+    auto settings = DesktopSettings::load();
+    settings.translation = managed;
+    DesktopJobs owner;
+    DesktopSettingsDialog dialog(settings, owner);
+    dialog.findChild<QTabWidget *>()->setCurrentIndex(1);
+    dialog.show();
+    dialog.start_service();
+    expect(wait_for_service_status(dialog, QStringLiteral("服务就绪"), 40000), "managed model was not reported ready");
 
     TranslationService client(nullptr);
     auto existing = managed;
@@ -150,7 +206,8 @@ int main(int argc, char **argv) try {
     QTextStream out(stdout);
     test_capture();
     test_panel();
-    out << "PASS: Qt capture coordinates and toolbar actions\n";
+    test_service_status();
+    out << "PASS: Qt capture coordinates, toolbar actions and live service status\n";
 
     const auto args = app.arguments();
     if (args.size() == 1) {

@@ -1,5 +1,6 @@
 add_library(ak_ocr_desktop_ui STATIC capture_overlay.cpp capture_panel.cpp
-    desktop_app.cpp desktop_jobs.cpp desktop_settings.cpp image_windows.cpp result_window.cpp translation_service.cpp)
+    desktop_app.cpp desktop_jobs.cpp desktop_settings.cpp desktop_settings_dialog.cpp
+    image_windows.cpp result_window.cpp translation_service.cpp)
 set_target_properties(ak_ocr_desktop_ui PROPERTIES AUTOMOC ON)
 target_include_directories(ak_ocr_desktop_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(ak_ocr_desktop_ui PUBLIC Qt6::Widgets ak_ocr_lib PRIVATE Qt6::Network user32)

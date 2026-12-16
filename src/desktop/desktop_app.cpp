@@ -2,29 +2,19 @@
 
 #include "capture_overlay.h"
 #include "capture_panel.h"
+#include "desktop_settings_dialog.h"
 #include "result_window.h"
 
 #include <QtCore/qt_windows.h>
 #include <QApplication>
 #include <QClipboard>
-#include <QComboBox>
 #include <QCursor>
-#include <QDialog>
-#include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QImageReader>
-#include <QFormLayout>
-#include <QHBoxLayout>
-#include <QKeySequenceEdit>
-#include <QLineEdit>
 #include <QMessageBox>
-#include <QPushButton>
 #include <QPainter>
 #include <QScreen>
-#include <QSpinBox>
 #include <QTimer>
-
-#include <utility>
 
 namespace {
 
@@ -78,13 +68,6 @@ DesktopApp::DesktopApp() {
                         pending_image_, image, skipped);
         }
         pending_image_ = {};
-    });
-    connect(&jobs_, &DesktopJobs::translation_service_checked, this, [this](quint16 port, const QString &error) {
-        if (error.isEmpty()) {
-            tray_.showMessage(tr("本地翻译服务已就绪"), tr("127.0.0.1:%1").arg(port));
-        } else {
-            show_result(tr("翻译服务启动或连接失败"), error, !overlay_);
-        }
     });
     qApp->installNativeEventFilter(this);
     tray_.show();
@@ -235,141 +218,23 @@ void DesktopApp::open_image(const QString &path) {
 }
 
 void DesktopApp::settings() {
-    auto preferences = DesktopSettings::load();
-    QDialog dialog;
-    dialog.setWindowTitle(tr("ak_ocr 设置"));
-    auto *form = new QFormLayout(&dialog);
-    auto *backend = new QComboBox(&dialog);
-    backend->addItems({tr("本地 OCR"), tr("腾讯云 OCR"), tr("多模态 OCR"), tr("多模态 OCR + 本地检测")});
-    backend->setCurrentIndex(static_cast<int>(preferences.backend));
-    backend->setToolTip(tr("云端选项会将当前图片发送给所选 OCR 服务。"));
-    form->addRow(tr("识别后端"), backend);
-    auto *device = new QComboBox(&dialog);
-    device->addItems({tr("CPU"), tr("GPU（DirectML）"), tr("自动")});
-    device->setCurrentIndex(static_cast<int>(preferences.device));
-    form->addRow(tr("本地 OCR 设备"), device);
-    const auto directory_field = [&](const QString &label, const QString &value) {
-        auto *row = new QHBoxLayout;
-        auto *path = new QLineEdit(value, &dialog);
-        auto *choose = new QPushButton(tr("浏览…"), &dialog);
-        connect(choose, &QPushButton::clicked, &dialog, [&, path, label] {
-            const auto selected = QFileDialog::getExistingDirectory(&dialog, label, path->text());
-            if (!selected.isEmpty()) {
-                path->setText(selected);
-            }
-        });
-        row->addWidget(path, 1);
-        row->addWidget(choose);
-        form->addRow(label, row);
-        return path;
-    };
-    auto *models = directory_field(tr("OCR 模型目录"), preferences.models);
-    auto *config = directory_field(tr("OCR 配置目录"), preferences.config);
-    auto *provider = new QLineEdit(preferences.provider, &dialog);
-    provider->setPlaceholderText(tr("留空使用 tencent 或 deepseek"));
-    form->addRow(tr("云服务实例"), provider);
-    const auto update_backend = [device, config, provider](int index) {
-        device->setEnabled(index == 0);
-        config->setEnabled(index != 0);
-        provider->setEnabled(index != 0);
-    };
-    connect(backend, &QComboBox::currentIndexChanged, &dialog, update_backend);
-    update_backend(backend->currentIndex());
-    auto *language = new QComboBox(&dialog);
-    language->setEditable(true);
-    language->addItems({tr("简体中文"), tr("繁體中文"), tr("英语"), tr("日语"), tr("韩语"), tr("法语"), tr("德语")});
-    language->setCurrentText(preferences.language);
-    form->addRow(tr("目标语言"), language);
-    auto *service = new QComboBox(&dialog);
-    service->addItem(tr("应用启动本地模型"), static_cast<int>(DesktopTranslationMode::managed));
-    service->addItem(tr("连接已有本地服务"), static_cast<int>(DesktopTranslationMode::existing));
-    service->setCurrentIndex(service->findData(static_cast<int>(preferences.translation.mode)));
-    form->addRow(tr("翻译服务"), service);
-    const auto port_field = [&](const QString &label, int value) {
-        auto *port = new QSpinBox(&dialog);
-        port->setRange(1, 65535);
-        port->setValue(value);
-        form->addRow(label, port);
-        return port;
-    };
-    auto *listen_port = port_field(tr("监听端口"), preferences.translation.listen_port);
-    auto *existing_port = port_field(tr("连接端口"), preferences.translation.existing_port);
-    const auto file_field = [&](const QString &label, const QString &value, const QString &filter) {
-        auto *row = new QHBoxLayout;
-        auto *path = new QLineEdit(value, &dialog);
-        auto *choose = new QPushButton(tr("浏览…"), &dialog);
-        connect(choose, &QPushButton::clicked, &dialog, [&, path, label, filter] {
-            const auto selected = QFileDialog::getOpenFileName(&dialog, label, path->text(), filter);
-            if (!selected.isEmpty()) {
-                path->setText(selected);
-            }
-        });
-        row->addWidget(path, 1);
-        row->addWidget(choose);
-        form->addRow(label, row);
-        return std::pair{path, row};
-    };
-    const auto [model, model_row] = file_field(tr("翻译模型"), preferences.translation.model, tr("GGUF 模型 (*.gguf)"));
-    const auto [server, server_row] = file_field(tr("服务程序"), preferences.translation.executable, tr("程序 (*.exe)"));
-    server->setPlaceholderText(tr("留空使用随应用提供的 llama-server"));
-    auto *shortcut = new QKeySequenceEdit(preferences.hotkey, &dialog);
-    shortcut->setMaximumSequenceLength(1);
-    form->addRow(tr("截屏快捷键"), shortcut);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(tr("保存"));
-    buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
-    auto *start = buttons->addButton(tr("保存并启动"), QDialogButtonBox::ActionRole);
-    const auto update_service = [&] {
-        const bool managed = service->currentData().toInt() == static_cast<int>(DesktopTranslationMode::managed);
-        form->setRowVisible(listen_port, managed);
-        form->setRowVisible(existing_port, !managed);
-        form->setRowVisible(model_row, managed);
-        form->setRowVisible(server_row, managed);
-        start->setText(managed ? tr("保存并启动") : tr("保存并连接"));
-    };
-    connect(service, &QComboBox::currentIndexChanged, &dialog, update_service);
-    update_service();
-    bool check_service = false;
-    const auto accept_settings = [&](bool check) {
-        if (language->currentText().trimmed().isEmpty()) {
-            language->setFocus();
-            return;
-        }
-        if (check && service->currentData().toInt() == static_cast<int>(DesktopTranslationMode::managed) &&
-            model->text().trimmed().isEmpty()) {
-            QMessageBox::warning(&dialog, tr("翻译模型"), tr("请选择 GGUF 模型。"));
-            model->setFocus();
-            return;
-        }
-        if (!set_hotkey(shortcut->keySequence())) {
-            QMessageBox::warning(&dialog, tr("截屏快捷键"), tr("快捷键被占用或不受支持。请选择功能键，或带修饰键的字母和数字。"));
-            return;
-        }
-        check_service = check;
-        dialog.accept();
-    };
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] { accept_settings(false); });
-    connect(start, &QPushButton::clicked, &dialog, [&] { accept_settings(true); });
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    form->addRow(buttons);
-    if (dialog.exec() == QDialog::Accepted) {
-        preferences.backend = static_cast<DesktopOcrBackend>(backend->currentIndex());
-        preferences.device = static_cast<OcrExecutionProvider>(device->currentIndex());
-        preferences.models = models->text().trimmed();
-        preferences.config = config->text().trimmed();
-        preferences.provider = provider->text().trimmed();
-        preferences.language = language->currentText().trimmed();
-        preferences.hotkey = shortcut->keySequence();
-        preferences.translation = {static_cast<DesktopTranslationMode>(service->currentData().toInt()),
-                                   listen_port->value(), existing_port->value(),
-                                   server->text().trimmed(), model->text().trimmed()};
-        preferences.save();
-        if (check_service) {
-            if (jobs_.check_translation_service(preferences.translation)) {
-                tray_.showMessage(tr("正在检查翻译服务"), tr("服务就绪后会收到提示。"));
-            } else {
-                tray_.showMessage(tr("正在处理"), tr("当前任务结束后可以启动服务。"));
-            }
-        }
+    if (QApplication::activeModalWidget()) {
+        return;
     }
+    DesktopSettingsDialog dialog(DesktopSettings::load(), jobs_);
+    connect(&dialog, &DesktopSettingsDialog::save_requested, this, [this, &dialog](bool start_service) {
+        const auto preferences = dialog.preferences();
+        if (!set_hotkey(preferences.hotkey)) {
+            QMessageBox::warning(&dialog, tr("截屏快捷键"), tr("快捷键被占用或不受支持。请选择功能键，或带修饰键的字母和数字。"));
+            dialog.focus_hotkey();
+            return;
+        }
+        preferences.save();
+        if (start_service) {
+            dialog.start_service();
+        } else {
+            dialog.accept();
+        }
+    });
+    dialog.exec();
 }
