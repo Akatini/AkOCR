@@ -21,44 +21,42 @@
 #include <QUuid>
 
 #include <stdexcept>
+#include <utility>
 
 namespace {
 
-QJsonObject get_status(int port, const QString &path) {
-    QNetworkAccessManager client;
-    client.setProxy(QNetworkProxy::NoProxy);
+void get_status(QNetworkAccessManager &client, QObject &context, int port, const QString &path,
+                std::function<void(QJsonObject)> finished) {
     QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1%2").arg(port).arg(path)));
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setTransferTimeout(800);
     auto *reply = client.get(request);
-    QEventLoop loop;
-    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    QTimer::singleShot(1000, &loop, &QEventLoop::quit);
-    if (!reply->isFinished()) {
-        loop.exec();
-    }
-    if (!reply->isFinished() || reply->error() != QNetworkReply::NoError ||
-        reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
-        return {};
-    }
-    return QJsonDocument::fromJson(reply->readAll()).object();
+    QObject::connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+    QObject::connect(reply, &QNetworkReply::finished, &context, [reply, finished = std::move(finished)] {
+        QJsonObject document;
+        if (reply->error() == QNetworkReply::NoError &&
+            reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200) {
+            document = QJsonDocument::fromJson(reply->readAll()).object();
+        }
+        finished(document);
+    });
+    QTimer::singleShot(1000, reply, [reply] {
+        if (!reply->isFinished()) {
+            reply->abort();
+        }
+    });
 }
 
 bool model_ready(int port, const QString &alias) {
-    if (get_status(port, "/health").value("status").toString() != "ok") {
-        return false;
-    }
-    if (alias.isEmpty()) {
-        return true;
-    }
-    // Verify that the responding server was started for this model by this app.
-    const auto models = get_status(port, "/v1/models").value("data").toArray();
-    for (const auto &model : models) {
-        if (model.toObject().value("id").toString() == alias) {
-            return true;
-        }
-    }
-    return false;
+    QNetworkAccessManager client;
+    QEventLoop loop;
+    bool ready = false;
+    TranslationService::probe(client, loop, port, alias, [&](bool result) {
+        ready = result;
+        loop.quit();
+    });
+    loop.exec();
+    return ready;
 }
 
 QString startup_error(QString message, const QByteArray &log) {
@@ -70,6 +68,30 @@ QString startup_error(QString message, const QByteArray &log) {
 }
 
 } // namespace
+
+void TranslationService::probe(QNetworkAccessManager &client, QObject &context, int port, const QString &alias,
+                               std::function<void(bool)> finished) {
+    client.setProxy(QNetworkProxy::NoProxy);
+    get_status(client, context, port, "/health", [&client, &context, port, alias, finished = std::move(finished)]
+               (const QJsonObject &health) {
+        const bool healthy = health.value("status").toString() == "ok";
+        if (!healthy || alias.isEmpty()) {
+            finished(healthy);
+            return;
+        }
+        // Verify that the responding server was started for this model by this app.
+        get_status(client, context, port, "/v1/models", [alias, finished](const QJsonObject &response) {
+            const auto models = response.value("data").toArray();
+            for (const auto &model : models) {
+                if (model.toObject().value("id").toString() == alias) {
+                    finished(true);
+                    return;
+                }
+            }
+            finished(false);
+        });
+    });
+}
 
 TranslationService::TranslationService(QObject *parent) : QObject(parent) {
     process_.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *arguments) {
@@ -94,7 +116,7 @@ void TranslationService::stop() {
 
 std::uint16_t TranslationService::prepare(const DesktopTranslationSettings &options) {
     const bool managed = options.mode == DesktopTranslationMode::managed;
-    const int port = managed ? options.listen_port : options.existing_port;
+    const int port = options.port();
     if (port < 1 || port > 65535) {
         throw std::invalid_argument("翻译服务端口超出范围");
     }

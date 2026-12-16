@@ -22,6 +22,7 @@ public:
 
     bool submit(QImage image, DesktopTask task, DesktopSettings options);
     bool check_translation_service(DesktopTranslationSettings options);
+    QString managed_alias_for(const DesktopTranslationSettings &options) const;
 
 signals:
     void completed(const QString &text, const QString &error, const QImage &image, qsizetype skipped);
@@ -36,5 +37,7 @@ private:
     TranslationService *service_ = nullptr;
     std::unique_ptr<OcrEngine> engine_;
     QString engine_key_;
+    DesktopTranslationSettings managed_translation_;
+    QString managed_alias_;
     bool busy_ = false;
 };

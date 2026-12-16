@@ -16,6 +16,8 @@ struct DesktopTranslationSettings {
     int existing_port = default_port;
     QString executable;
     QString model;
+
+    int port() const noexcept { return mode == DesktopTranslationMode::managed ? listen_port : existing_port; }
 };
 
 struct DesktopSettings {
