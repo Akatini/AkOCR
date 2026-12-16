@@ -1,8 +1,10 @@
 #include <QApplication>
 #include <QEventLoop>
+#include <QFileDialog>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QScreen>
+#include <QTemporaryDir>
 #include <QTextStream>
 #include <QTimer>
 
@@ -11,6 +13,7 @@
 
 #include "capture_overlay.h"
 #include "capture_panel.h"
+#include "desktop_app.h"
 #include "desktop_jobs.h"
 #include "translation_service.h"
 #include "translation/engine.h"
@@ -46,30 +49,44 @@ void test_capture() {
     expect(result.pixelColor(0, 0) == QColor(Qt::red), "selection started at the wrong physical pixel");
 }
 
-void test_panel() {
-    const QImage image(200, 100, QImage::Format_RGB32);
-    const QRect area(20, 20, 200, 100);
-    CapturePanel panel(image, area);
-    const auto buttons = panel.findChildren<QPushButton *>();
-    DesktopTask task = DesktopTask::recognize;
-    int activated = 0;
-    QObject::connect(&panel, &CapturePanel::task_requested, &panel, [&](DesktopTask value) {
-        task = value;
-        ++activated;
-    });
-    for (auto *button : buttons) {
-        if (button->text() == QStringLiteral("译图")) {
-            button->click();
-            expect(task == DesktopTask::translate_image && activated == 1, "translated-image action did not dispatch");
-            panel.set_busy(true);
-            button->click();
-            expect(activated == 1, "busy panel accepted a second job");
-            panel.set_busy(false);
-            expect(button->isEnabled(), "completed panel did not re-enable actions");
-            return;
+QPushButton *panel_button(CapturePanel &panel, const QString &label) {
+    for (auto *button : panel.findChildren<QPushButton *>()) {
+        if (button->text() == label) {
+            return button;
         }
     }
-    throw std::runtime_error("translated-image action is missing");
+    throw std::runtime_error(("toolbar action is missing: " + label).toStdString());
+}
+
+void test_panel() {
+    const QTemporaryDir directory;
+    const auto filename = directory.filePath("capture.png");
+    QImage image(200, 100, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    expect(directory.isValid() && image.save(filename), "cannot create toolbar test image");
+    DesktopApp desktop;
+    desktop.open_image(filename);
+    CapturePanel *panel = nullptr;
+    for (auto *window : QApplication::topLevelWidgets()) {
+        if (auto *candidate = qobject_cast<CapturePanel *>(window); candidate && candidate->isVisible()) {
+            panel = candidate;
+            break;
+        }
+    }
+    expect(panel != nullptr, "toolbar did not open");
+
+    bool hidden_while_saving = false;
+    QTimer::singleShot(0, panel, [&] {
+        if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
+            hidden_while_saving = !panel->isVisible();
+            dialog->reject();
+        }
+    });
+    panel_button(*panel, QStringLiteral("保存"))->click();
+    expect(hidden_while_saving && panel->isVisible(), "toolbar did not hide while saving and return on cancel");
+
+    panel_button(*panel, QStringLiteral("译图"))->click();
+    expect(!panel->isVisible(), "toolbar was still visible after submitting image translation");
 }
 
 void test_translation_service(const QString &model, int port) {
@@ -128,6 +145,7 @@ Result run_job(DesktopJobs &jobs, const QImage &image, DesktopTask task, const D
 } // namespace
 
 int main(int argc, char **argv) try {
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     QTextStream out(stdout);
     test_capture();

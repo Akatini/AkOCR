@@ -34,12 +34,12 @@ CapturePanel::CapturePanel(QImage image, const QRect &area)
     connect(button(tr("复制"), tr("复制到剪贴板  Ctrl+C")), &QPushButton::clicked, this, &CapturePanel::copy);
     connect(button(tr("标注"), tr("画笔、矩形和箭头")), &QPushButton::clicked, this, &CapturePanel::edit);
     connect(button(tr("贴图"), tr("将截图保持在窗口最上层")), &QPushButton::clicked, this, &CapturePanel::pin);
-    recognize_ = button(tr("识别"), tr("识别图片中的文字"));
-    translate_ = button(tr("翻译"), tr("翻译识别出的文字"));
-    translated_image_ = button(tr("译图"), tr("在截图上回贴译文"));
-    connect(recognize_, &QPushButton::clicked, this, [this] { emit task_requested(DesktopTask::recognize); });
-    connect(translate_, &QPushButton::clicked, this, [this] { emit task_requested(DesktopTask::translate_text); });
-    connect(translated_image_, &QPushButton::clicked, this, [this] { emit task_requested(DesktopTask::translate_image); });
+    connect(button(tr("识别"), tr("识别图片中的文字")), &QPushButton::clicked, this,
+            [this] { emit task_requested(DesktopTask::recognize); });
+    connect(button(tr("翻译"), tr("翻译识别出的文字")), &QPushButton::clicked, this,
+            [this] { emit task_requested(DesktopTask::translate_text); });
+    connect(button(tr("译图"), tr("在截图上回贴译文")), &QPushButton::clicked, this,
+            [this] { emit task_requested(DesktopTask::translate_image); });
     connect(button(tr("保存"), tr("将截图保存为 PNG")), &QPushButton::clicked, this, &CapturePanel::save);
     connect(button(tr("关闭"), tr("关闭工具栏  Esc")), &QPushButton::clicked, this, &QWidget::close);
     new QShortcut(QKeySequence::Copy, this, [this] { copy(); });
@@ -49,8 +49,7 @@ CapturePanel::CapturePanel(QImage image, const QRect &area)
                   "QPushButton { color: #173050; background: transparent; border: 1px solid transparent;"
                   "border-radius: 5px; padding: 6px 9px; }"
                   "QPushButton:hover { background: #dceafd; }"
-                  "QPushButton:focus { border-color: #3981e5; }"
-                  "QPushButton:disabled { color: #7a8593; }");
+                  "QPushButton:focus { border-color: #3981e5; }");
     adjustSize();
     const auto *screen = QGuiApplication::screenAt(area.center());
     const auto space = (screen ? screen : QGuiApplication::primaryScreen())->availableGeometry();
@@ -61,7 +60,13 @@ CapturePanel::CapturePanel(QImage image, const QRect &area)
 }
 
 void CapturePanel::save() {
-    save_desktop_image(*this, image_);
+    hide();
+    if (save_desktop_image(*this, image_)) {
+        close();
+    } else {
+        show();
+        activateWindow();
+    }
 }
 
 void CapturePanel::copy() {
@@ -77,11 +82,4 @@ void CapturePanel::edit() {
 void CapturePanel::pin() {
     pin_desktop_image(image_, area_.topLeft());
     close();
-}
-
-void CapturePanel::set_busy(bool busy) {
-    recognize_->setText(busy ? tr("处理中…") : tr("识别"));
-    recognize_->setEnabled(!busy);
-    translate_->setEnabled(!busy);
-    translated_image_->setEnabled(!busy);
 }

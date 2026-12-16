@@ -189,17 +189,19 @@ private:
 
 } // namespace
 
-void save_desktop_image(QWidget &parent, const QImage &image) {
+bool save_desktop_image(QWidget &parent, const QImage &image) {
     QFileDialog dialog(&parent, QObject::tr("保存图片"), {}, QObject::tr("PNG 图像 (*.png)"));
     dialog.setAcceptMode(QFileDialog::AcceptSave);
     dialog.setDefaultSuffix("png");
     dialog.selectFile(QObject::tr("截图.png"));
     if (dialog.exec() != QDialog::Accepted) {
-        return;
+        return false;
     }
     if (!image.save(dialog.selectedFiles().front(), "PNG")) {
         QMessageBox::warning(&parent, QObject::tr("保存图片"), QObject::tr("无法写入图片。"));
+        return false;
     }
+    return true;
 }
 
 void pin_desktop_image(const QImage &image, QPoint position) {

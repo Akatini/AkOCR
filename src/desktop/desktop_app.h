@@ -33,7 +33,6 @@ private:
     QAction *capture_action_ = nullptr;
     QPointer<CaptureOverlay> overlay_;
     QPointer<CapturePanel> actions_;
-    QPointer<CapturePanel> pending_;
     DesktopJobs jobs_;
     QImage pending_image_;
     DesktopTask pending_task_ = DesktopTask::recognize;

@@ -68,9 +68,6 @@ DesktopApp::DesktopApp() {
     });
     connect(&jobs_, &DesktopJobs::completed, this,
             [this](const QString &text, const QString &error, const QImage &image, qsizetype skipped) {
-        if (pending_) {
-            pending_->set_busy(false);
-        }
         if (!error.isEmpty()) {
             const auto message = error.contains("WinHTTP") && pending_task_ != DesktopTask::recognize
                 ? tr("请检查设置中的端口和本机 llama-server。\n\n") + error : error;
@@ -198,15 +195,18 @@ void DesktopApp::capture() {
 }
 
 void DesktopApp::show_actions(const QImage &image, const QRect &area) {
+    if (QApplication::activeModalWidget()) {
+        return;
+    }
     delete actions_.data();
     actions_ = new CapturePanel(image, area);
     auto *panel = actions_.data();
     connect(panel, &CapturePanel::task_requested, this, [this, panel](DesktopTask task) {
         if (jobs_.submit(panel->image(), task, DesktopSettings::load())) {
-            pending_ = panel;
             pending_task_ = task;
             pending_image_ = task == DesktopTask::translate_image ? panel->image() : QImage{};
-            panel->set_busy(true);
+            actions_.clear();
+            panel->close();
         } else {
             tray_.showMessage(tr("正在处理"), tr("当前任务结束后可以提交新的图片。"));
         }

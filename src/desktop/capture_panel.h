@@ -3,7 +3,6 @@
 #include <QImage>
 #include <QWidget>
 
-class QPushButton;
 enum class DesktopTask;
 
 class CapturePanel final : public QWidget {
@@ -12,7 +11,6 @@ class CapturePanel final : public QWidget {
 public:
     CapturePanel(QImage image, const QRect &area);
     const QImage &image() const noexcept { return image_; }
-    void set_busy(bool busy);
 
 signals:
     void task_requested(DesktopTask task);
@@ -25,7 +23,4 @@ private:
 
     QImage image_;
     QRect area_;
-    QPushButton *recognize_ = nullptr;
-    QPushButton *translate_ = nullptr;
-    QPushButton *translated_image_ = nullptr;
 };
