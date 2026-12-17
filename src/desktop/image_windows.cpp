@@ -535,7 +535,7 @@ void ImagePreview::paintEvent(QPaintEvent *) {
     painter.fillRect(rect(), QColor("#eef3f9"));
     if (image_.isNull()) {
         painter.setPen(QColor("#536b85"));
-        painter.drawText(rect(), Qt::AlignCenter, tr("请选择图片"));
+        painter.drawText(rect(), Qt::AlignCenter, tr("请选择或粘贴图片"));
         return;
     }
     painter.setClipRect(viewport_rect());

@@ -27,6 +27,8 @@ signals:
 
 private:
     void choose_file();
+    void paste_image();
+    void set_reference(QImage image, const QString &name, const QString &source_path = {});
     void annotate();
     void stage_draft();
     void update_stage_action();
@@ -35,6 +37,7 @@ private:
 
     ImagePreview *preview_;
     QPushButton *choose_;
+    QPushButton *paste_;
     QLabel *filename_;
     QLabel *status_;
     QWidget *actions_;

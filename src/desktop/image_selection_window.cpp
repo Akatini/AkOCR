@@ -22,7 +22,7 @@
 #include <utility>
 
 ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
-    setWindowTitle(tr("ak_ocr 选择图片"));
+    setWindowTitle(tr("ak_ocr 图片工作台"));
     resize(880, 560);
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(16, 16, 16, 16);
@@ -32,11 +32,16 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     choose_ = new QPushButton(style()->standardIcon(QStyle::SP_DialogOpenButton), tr("选择图片…"), this);
     choose_->setShortcut(QKeySequence::Open);
     connect(choose_, &QPushButton::clicked, this, &ImageSelectionWindow::choose_file);
+    paste_ = new QPushButton(tr("粘贴图片"), this);
+    paste_->setShortcut(QKeySequence::Paste);
+    paste_->setToolTip(tr("粘贴剪贴板中的图片（%1）").arg(paste_->shortcut().toString(QKeySequence::NativeText)));
+    connect(paste_, &QPushButton::clicked, this, &ImageSelectionWindow::paste_image);
     filename_ = new QLabel(this);
     filename_->setTextFormat(Qt::PlainText);
     filename_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     filename_->setWordWrap(true);
     header_->addWidget(choose_);
+    header_->addWidget(paste_);
     header_->addWidget(filename_, 1);
     layout->addLayout(header_);
 
@@ -118,10 +123,32 @@ void ImageSelectionWindow::load_image(const QString &path) {
         return;
     }
     const QFileInfo source(path);
-    filename_->setText(tr("参考图  ·  %1  ·  %2 × %3").arg(source.fileName()).arg(image.width()).arg(image.height()));
-    filename_->setToolTip(source.absoluteFilePath());
-    save_suggestion_ = source.suffix().compare("png", Qt::CaseInsensitive) == 0 ? source.absoluteFilePath()
-        : source.absoluteDir().filePath(source.completeBaseName() + ".png");
+    set_reference(std::move(image), source.fileName(), source.absoluteFilePath());
+}
+
+void ImageSelectionWindow::paste_image() {
+    if (processing_) {
+        return;
+    }
+    auto image = QApplication::clipboard()->image();
+    if (image.isNull()) {
+        status_->setText(tr("剪贴板里没有图片。"));
+        status_->show();
+        return;
+    }
+    set_reference(std::move(image), tr("剪贴板图片"));
+}
+
+void ImageSelectionWindow::set_reference(QImage image, const QString &name, const QString &source_path) {
+    filename_->setText(tr("参考图  ·  %1  ·  %2 × %3").arg(name).arg(image.width()).arg(image.height()));
+    filename_->setToolTip(source_path);
+    if (source_path.isEmpty()) {
+        save_suggestion_ = tr("剪贴板图片.png");
+    } else {
+        const QFileInfo source(source_path);
+        save_suggestion_ = source.suffix().compare("png", Qt::CaseInsensitive) == 0 ? source_path
+            : source.absoluteDir().filePath(source.completeBaseName() + ".png");
+    }
     draft_ = {};
     clear_result();
     preview_->set_image(std::move(image));
@@ -134,6 +161,7 @@ void ImageSelectionWindow::load_image(const QString &path) {
 void ImageSelectionWindow::set_processing(bool processing) {
     processing_ = processing;
     choose_->setEnabled(!processing);
+    paste_->setEnabled(!processing);
     actions_->setEnabled(!processing && !preview_->image().isNull());
     update_stage_action();
     if (processing) {

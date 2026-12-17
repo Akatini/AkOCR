@@ -1,5 +1,6 @@
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -146,7 +147,7 @@ void test_image_selection() {
         if (auto *menu = qobject_cast<QMenu *>(widget)) {
             for (auto *action : menu->actions()) {
                 expect(!action->text().contains(QStringLiteral("剪贴板图片")), "clipboard import was still in the tray menu");
-                if (action->text() == QStringLiteral("选择图片…")) {
+                if (action->text() == QStringLiteral("图片工作台…")) {
                     select = action;
                 }
             }
@@ -161,7 +162,8 @@ void test_image_selection() {
             break;
         }
     }
-    expect(window && window->isWindow(), "image selection did not open an independent window");
+    expect(window && window->isWindow() && window->windowTitle().contains(QStringLiteral("图片工作台")),
+           "the image workspace did not open an independent window");
     auto *recognize = panel_button(*window, QStringLiteral("识别"));
     expect(!recognize->isEnabled(), "recognition was available without an image");
     QTimer::singleShot(0, window, [&] {
@@ -297,6 +299,41 @@ void test_image_selection() {
     window->close();
     select->trigger();
     expect(window->isVisible() && recognize->isEnabled(), "reopening image selection did not restore the workspace");
+
+    if (QApplication::platformName() == "offscreen") {
+        QImage screenshot(240, 160, QImage::Format_RGB32);
+        screenshot.fill(Qt::blue);
+        CaptureOverlay capture(*QApplication::primaryScreen(), screenshot);
+        capture.setAttribute(Qt::WA_DeleteOnClose, false);
+        capture.resize(screenshot.size());
+        capture.show();
+        capture.activateWindow();
+        drag_selection(capture, {10, 20}, {89, 59});
+        QApplication::processEvents();
+        QKeyEvent copy(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+        QApplication::sendEvent(&capture, &copy);
+        const auto copied = QApplication::clipboard()->image();
+        expect(copied.size() == QSize(80, 40) && copied.pixelColor(0, 0) == QColor(Qt::blue),
+               "Ctrl+C did not copy the selected screenshot pixels");
+        expect(!capture.isVisible(), "copying did not dismiss the screenshot overlay");
+
+        window->show_result(QStringLiteral("翻译结果"), "translated text", translated, 0);
+        window->activateWindow();
+        QApplication::processEvents();
+        QKeyEvent paste(QEvent::KeyPress, Qt::Key_V, Qt::ControlModifier);
+        QApplication::sendEvent(window, &paste);
+        QEventLoop shortcut;
+        QTimer::singleShot(180, &shortcut, &QEventLoop::quit);
+        shortcut.exec();
+        expect(original->image() == copied && recognize->isEnabled() && !stage->isVisible(),
+               "Ctrl+V did not replace the workspace reference with the copied screenshot");
+
+        QApplication::clipboard()->setText("text only");
+        panel_button(*window, QStringLiteral("粘贴图片"))->click();
+        const auto *status = window->findChild<QLabel *>("imageSelectionStatus");
+        expect(original->image() == copied && status && status->text() == QStringLiteral("剪贴板里没有图片。"),
+               "pasting clipboard text replaced the reference or hid the error");
+    }
 }
 
 void test_annotation_width() {
