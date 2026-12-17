@@ -13,6 +13,7 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QPushButton>
+#include <QShortcut>
 #include <QSplitter>
 #include <QStringList>
 #include <QStyle>
@@ -67,11 +68,19 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     status_row_ = new QHBoxLayout;
     status_row_->addWidget(status_, 1);
     stage_ = new QPushButton(tr("暂存到左侧"), this);
-    stage_->setToolTip(tr("将右图应用为参考图"));
+    stage_->setToolTip(tr("将右图应用为参考图。Ctrl+Z 撤销，Ctrl+Y 重做。"));
     connect(stage_, &QPushButton::clicked, this, &ImageSelectionWindow::stage_draft);
     status_row_->addWidget(stage_);
     stage_->hide();
     layout->addLayout(status_row_);
+    undo_stage_ = new QShortcut(QKeySequence(QKeyCombination(Qt::ControlModifier, Qt::Key_Z)), this, [this] {
+        --reference_index_;
+        apply_reference_version(tr("已撤销暂存"));
+    });
+    redo_stage_ = new QShortcut(QKeySequence(QKeyCombination(Qt::ControlModifier, Qt::Key_Y)), this, [this] {
+        ++reference_index_;
+        apply_reference_version(tr("已重做暂存"));
+    });
 
     actions_ = new QWidget(this);
     auto *toolbar = new QHBoxLayout(actions_);
@@ -96,6 +105,7 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     add_action(tr("译图"), [this] { emit task_requested(DesktopTask::translate_image, preview_->image()); });
     actions_->setEnabled(false);
     layout->addWidget(actions_);
+    update_reference_actions();
 }
 
 void ImageSelectionWindow::choose_file() {
@@ -151,11 +161,14 @@ void ImageSelectionWindow::set_reference(QImage image, const QString &name, cons
     }
     draft_ = {};
     clear_result();
-    preview_->set_image(std::move(image));
+    reference_versions_.clear();
+    reference_versions_.push_back(std::move(image));
+    reference_index_ = 0;
+    preview_->set_image(reference_versions_.front());
     preview_->reset_view();
     status_->hide();
     actions_->setEnabled(true);
-    update_stage_action();
+    update_reference_actions();
 }
 
 void ImageSelectionWindow::set_processing(bool processing) {
@@ -163,7 +176,7 @@ void ImageSelectionWindow::set_processing(bool processing) {
     choose_->setEnabled(!processing);
     paste_->setEnabled(!processing);
     actions_->setEnabled(!processing && !preview_->image().isNull());
-    update_stage_action();
+    update_reference_actions();
     if (processing) {
         status_->setText(tr("正在处理…"));
         status_->show();
@@ -197,20 +210,31 @@ void ImageSelectionWindow::stage_draft() {
     if (processing_ || draft_.isNull()) {
         return;
     }
-    const bool reset_view = preview_->image().size() != draft_.size();
+    reference_versions_.resize(reference_index_ + 1);
+    reference_versions_.push_back(std::move(draft_));
+    draft_ = {};
+    ++reference_index_;
     clear_result();
-    preview_->set_image(std::exchange(draft_, QImage{}));
+    apply_reference_version(tr("已暂存为参考图"));
+}
+
+void ImageSelectionWindow::apply_reference_version(const QString &message) {
+    const auto &image = reference_versions_[reference_index_];
+    const bool reset_view = preview_->image().size() != image.size();
+    preview_->set_image(image);
     if (reset_view) {
         preview_->reset_view();
     }
-    update_stage_action();
-    status_->setText(tr("已暂存为参考图"));
+    update_reference_actions();
+    status_->setText(message);
     status_->show();
 }
 
-void ImageSelectionWindow::update_stage_action() {
+void ImageSelectionWindow::update_reference_actions() {
     stage_->setVisible(!draft_.isNull());
     stage_->setEnabled(!processing_ && !draft_.isNull());
+    undo_stage_->setEnabled(!processing_ && reference_index_ > 0);
+    redo_stage_->setEnabled(!processing_ && reference_index_ + 1 < reference_versions_.size());
 }
 
 void ImageSelectionWindow::display_result(const QString &title, const QString &text, bool show_text) {
@@ -237,7 +261,7 @@ void ImageSelectionWindow::display_result(const QString &title, const QString &t
     } else {
         splitter_->setSizes(previous_sizes);
     }
-    update_stage_action();
+    update_reference_actions();
 }
 
 void ImageSelectionWindow::clear_result() {

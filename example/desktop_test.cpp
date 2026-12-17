@@ -274,6 +274,18 @@ void test_image_selection() {
     expect(QImage(filename).pixelColor(0, 0) == QColor(Qt::white), "staging overwrote the source file");
     expect(save_reference(directory.filePath("after-staging.png")).pixelColor(0, 0) == QColor(Qt::red),
            "saving after staging did not export the new reference");
+    const auto reference_shortcut = [window](Qt::Key key) {
+        window->activateWindow();
+        QApplication::processEvents();
+        QKeyEvent event(QEvent::KeyPress, key, Qt::ControlModifier);
+        QApplication::sendEvent(window, &event);
+    };
+    reference_shortcut(Qt::Key_Z);
+    expect(original->image().pixelColor(0, 0) == QColor(Qt::white), "Ctrl+Z did not restore the previous reference");
+    expect(save_reference(directory.filePath("after-undo.png")).pixelColor(0, 0) == QColor(Qt::white),
+           "saving after undo did not use the restored reference");
+    reference_shortcut(Qt::Key_Y);
+    expect(original->image() == translated, "Ctrl+Y did not restore the staged reference");
 
     panel_button(*window, QStringLiteral("标注"))->click();
     auto *annotation = QApplication::activeModalWidget();
@@ -296,6 +308,18 @@ void test_image_selection() {
     const auto marked_image = marked->image();
     stage->click();
     expect(original->image() == marked_image, "staging the annotation did not update the reference");
+    reference_shortcut(Qt::Key_Z);
+    expect(original->image() == translated, "undo did not return from the annotation to the staged translation");
+    reference_shortcut(Qt::Key_Z);
+    expect(original->image().pixelColor(0, 0) == QColor(Qt::white), "undo did not go back through both staged versions");
+    reference_shortcut(Qt::Key_Y);
+    expect(original->image() == translated, "redo did not advance to the next version");
+    QImage replacement(image.size(), QImage::Format_RGB32);
+    replacement.fill(Qt::green);
+    window->show_result(QStringLiteral("翻译结果"), "another translation", replacement, 0);
+    stage->click();
+    reference_shortcut(Qt::Key_Y);
+    expect(original->image() == replacement, "staging a new draft after undo did not discard the old redo history");
     window->close();
     select->trigger();
     expect(window->isVisible() && recognize->isEnabled(), "reopening image selection did not restore the workspace");
@@ -327,6 +351,8 @@ void test_image_selection() {
         shortcut.exec();
         expect(original->image() == copied && recognize->isEnabled() && !stage->isVisible(),
                "Ctrl+V did not replace the workspace reference with the copied screenshot");
+        reference_shortcut(Qt::Key_Z);
+        expect(original->image() == copied, "undo crossed into the previous image after pasting a new reference");
 
         QApplication::clipboard()->setText("text only");
         panel_button(*window, QStringLiteral("粘贴图片"))->click();

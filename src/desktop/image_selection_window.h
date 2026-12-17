@@ -2,12 +2,16 @@
 
 #include <QWidget>
 
+#include <cstddef>
+#include <vector>
+
 #include "result_window.h"
 
 class ImagePreview;
 class QHBoxLayout;
 class QLabel;
 class QPushButton;
+class QShortcut;
 class QSplitter;
 class QVBoxLayout;
 enum class DesktopTask;
@@ -31,7 +35,8 @@ private:
     void set_reference(QImage image, const QString &name, const QString &source_path = {});
     void annotate();
     void stage_draft();
-    void update_stage_action();
+    void apply_reference_version(const QString &message);
+    void update_reference_actions();
     void display_result(const QString &title, const QString &text, bool show_text);
     void clear_result();
 
@@ -42,12 +47,16 @@ private:
     QLabel *status_;
     QWidget *actions_;
     QPushButton *stage_;
+    QShortcut *undo_stage_;
+    QShortcut *redo_stage_;
     QSplitter *splitter_;
     QWidget *result_;
     QHBoxLayout *header_;
     QHBoxLayout *status_row_;
     QVBoxLayout *result_layout_;
     ResultView result_view_;
+    std::vector<QImage> reference_versions_;
+    std::size_t reference_index_ = 0;
     QString save_suggestion_;
     QImage draft_;
     QString draft_label_;
