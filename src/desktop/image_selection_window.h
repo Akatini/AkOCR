@@ -5,7 +5,6 @@
 #include "result_window.h"
 
 class ImagePreview;
-class QImage;
 class QHBoxLayout;
 class QLabel;
 class QPushButton;
@@ -28,6 +27,10 @@ signals:
 
 private:
     void choose_file();
+    void annotate();
+    void stage_draft();
+    void update_stage_action();
+    void display_result(const QString &title, const QString &text, bool show_text);
     void clear_result();
 
     ImagePreview *preview_;
@@ -35,11 +38,16 @@ private:
     QLabel *filename_;
     QLabel *status_;
     QWidget *actions_;
+    QPushButton *stage_;
     QSplitter *splitter_;
     QWidget *result_;
     QHBoxLayout *header_;
     QHBoxLayout *status_row_;
     QVBoxLayout *result_layout_;
     ResultView result_view_;
+    QString save_suggestion_;
+    QImage draft_;
+    QString draft_label_;
+    qsizetype draft_skipped_ = 0;
     bool processing_ = false;
 };

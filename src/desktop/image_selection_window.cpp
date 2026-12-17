@@ -5,6 +5,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -15,6 +16,7 @@
 #include <QSplitter>
 #include <QStringList>
 #include <QStyle>
+#include <QTabBar>
 #include <QVBoxLayout>
 
 #include <utility>
@@ -59,6 +61,11 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     status_->hide();
     status_row_ = new QHBoxLayout;
     status_row_->addWidget(status_, 1);
+    stage_ = new QPushButton(tr("暂存到左侧"), this);
+    stage_->setToolTip(tr("将右图应用为参考图"));
+    connect(stage_, &QPushButton::clicked, this, &ImageSelectionWindow::stage_draft);
+    status_row_->addWidget(stage_);
+    stage_->hide();
     layout->addLayout(status_row_);
 
     actions_ = new QWidget(this);
@@ -70,8 +77,13 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
         toolbar->addWidget(button);
     };
     add_action(tr("复制图片"), [this] { QApplication::clipboard()->setImage(preview_->image()); });
-    add_action(tr("保存图片"), [this] { save_desktop_image(*this, preview_->image()); });
-    add_action(tr("标注"), [this] { open_annotation_window(preview_->image()); });
+    add_action(tr("保存图片"), [this] {
+        if (save_desktop_image(*this, preview_->image(), save_suggestion_)) {
+            status_->setText(tr("参考图已保存"));
+            status_->show();
+        }
+    });
+    add_action(tr("标注"), [this] { annotate(); });
     add_action(tr("贴图"), [this] { pin_desktop_image(preview_->image(), preview_->mapToGlobal(QPoint())); });
     toolbar->addStretch(1);
     add_action(tr("识别"), [this] { emit task_requested(DesktopTask::recognize, preview_->image()); });
@@ -105,19 +117,25 @@ void ImageSelectionWindow::load_image(const QString &path) {
         status_->show();
         return;
     }
-    filename_->setText(tr("%1  ·  %2 × %3").arg(QFileInfo(path).fileName()).arg(image.width()).arg(image.height()));
-    filename_->setToolTip(QFileInfo(path).absoluteFilePath());
+    const QFileInfo source(path);
+    filename_->setText(tr("参考图  ·  %1  ·  %2 × %3").arg(source.fileName()).arg(image.width()).arg(image.height()));
+    filename_->setToolTip(source.absoluteFilePath());
+    save_suggestion_ = source.suffix().compare("png", Qt::CaseInsensitive) == 0 ? source.absoluteFilePath()
+        : source.absoluteDir().filePath(source.completeBaseName() + ".png");
+    draft_ = {};
     clear_result();
     preview_->set_image(std::move(image));
     preview_->reset_view();
     status_->hide();
     actions_->setEnabled(true);
+    update_stage_action();
 }
 
 void ImageSelectionWindow::set_processing(bool processing) {
     processing_ = processing;
     choose_->setEnabled(!processing);
     actions_->setEnabled(!processing && !preview_->image().isNull());
+    update_stage_action();
     if (processing) {
         status_->setText(tr("正在处理…"));
         status_->show();
@@ -130,17 +148,59 @@ void ImageSelectionWindow::show_busy() {
 }
 
 void ImageSelectionWindow::show_result(const QString &title, const QString &text, const QImage &translated, qsizetype skipped) {
+    if (!translated.isNull()) {
+        draft_ = translated;
+        draft_label_ = tr("译图");
+        draft_skipped_ = skipped;
+    }
+    display_result(translated.isNull() ? title : tr("译图草稿"), text, translated.isNull());
+}
+
+void ImageSelectionWindow::annotate() {
+    open_annotation_window(preview_->image(), this, [this](QImage marked) {
+        draft_ = std::move(marked);
+        draft_label_ = tr("标注图");
+        draft_skipped_ = 0;
+        display_result(tr("标注草稿"), {}, false);
+    });
+}
+
+void ImageSelectionWindow::stage_draft() {
+    if (processing_ || draft_.isNull()) {
+        return;
+    }
+    const bool reset_view = preview_->image().size() != draft_.size();
+    clear_result();
+    preview_->set_image(std::exchange(draft_, QImage{}));
+    if (reset_view) {
+        preview_->reset_view();
+    }
+    update_stage_action();
+    status_->setText(tr("已暂存为参考图"));
+    status_->show();
+}
+
+void ImageSelectionWindow::update_stage_action() {
+    stage_->setVisible(!draft_.isNull());
+    stage_->setEnabled(!processing_ && !draft_.isNull());
+}
+
+void ImageSelectionWindow::display_result(const QString &title, const QString &text, bool show_text) {
     const bool first_result = result_->isHidden();
     const auto previous_sizes = splitter_->sizes();
     clear_result();
     set_processing(false);
-    result_view_ = create_result_view(*this, text, preview_->image(), translated, skipped, preview_);
+    result_view_ = create_result_view(*this, text, preview_->image(), draft_, draft_.isNull() ? 0 : draft_skipped_,
+                                      preview_, draft_label_);
     status_->setText(result_view_.notice.isEmpty() ? title : title + "  ·  " + result_view_.notice);
     status_->show();
     if (result_view_.navigation) {
         header_->addWidget(result_view_.navigation);
+        if (show_text && result_view_.text_tab >= 0) {
+            result_view_.navigation->setCurrentIndex(result_view_.text_tab);
+        }
     }
-    status_row_->addWidget(result_view_.actions);
+    status_row_->insertWidget(1, result_view_.actions);
     result_layout_->addWidget(result_view_.content);
     result_->show();
     if (first_result) {
@@ -149,6 +209,7 @@ void ImageSelectionWindow::show_result(const QString &title, const QString &text
     } else {
         splitter_->setSizes(previous_sizes);
     }
+    update_stage_action();
 }
 
 void ImageSelectionWindow::clear_result() {

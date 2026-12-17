@@ -197,6 +197,8 @@ void test_image_selection() {
     auto *splitter = window->findChild<QSplitter *>();
     const auto previews = window->findChildren<ImagePreview *>();
     expect(navigation && splitter && previews.size() == 2, "translated image could not be compared with the original");
+    expect(navigation->count() == 2 && navigation->tabText(0) == QStringLiteral("译图") &&
+           navigation->tabText(1) == QStringLiteral("译文"), "the right draft included a redundant original image tab");
     auto *original = qobject_cast<ImagePreview *>(splitter->widget(0));
     auto *comparison = splitter->widget(1)->findChild<ImagePreview *>();
     expect(original && comparison, "original and translated canvases are missing");
@@ -238,8 +240,6 @@ void test_image_selection() {
     QApplication::sendEvent(comparison, &release);
     expect(same_region() && sample(*comparison, center) != before_pan, "panning the comparison did not move the original");
     navigation->setCurrentIndex(1);
-    expect(same_region() && comparison->image().pixelColor(0, 0) == QColor(Qt::white), "switching to the original reset the comparison");
-    navigation->setCurrentIndex(2);
     expect(!comparison->isVisible(), "transcript selection did not replace the right image");
     navigation->setCurrentIndex(0);
     expect(comparison->isVisible() && same_region() && comparison->image().pixelColor(0, 0) == QColor(Qt::red),
@@ -249,6 +249,50 @@ void test_image_selection() {
     QApplication::sendEvent(comparison, &zoom_out);
     expect(qAbs(original->image_rect().width() - initial_width) < 1e-6 && same_region(),
            "zooming out on the translated image did not restore both previews");
+
+    const auto save_reference = [&](const QString &destination) {
+        QTimer::singleShot(0, window, [&] {
+            if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
+                dialog->selectFile(destination);
+                QMetaObject::invokeMethod(dialog, "accept");
+            }
+        });
+        panel_button(*window, QStringLiteral("保存图片"))->click();
+        return QImage(destination);
+    };
+    auto *stage = panel_button(*window, QStringLiteral("暂存到左侧"));
+    expect(stage->isVisible() && original->image().pixelColor(0, 0) == QColor(Qt::white),
+           "showing the image draft replaced the reference before staging");
+    expect(save_reference(directory.filePath("before-staging.png")).pixelColor(0, 0) == QColor(Qt::white),
+           "saving before staging did not export the left reference");
+    stage->click();
+    expect(!stage->isVisible() && window->findChildren<ImagePreview *>().size() == 1 &&
+           original->image().pixelColor(0, 0) == QColor(Qt::red), "staging did not promote the draft to the left reference");
+    expect(QImage(filename).pixelColor(0, 0) == QColor(Qt::white), "staging overwrote the source file");
+    expect(save_reference(directory.filePath("after-staging.png")).pixelColor(0, 0) == QColor(Qt::red),
+           "saving after staging did not export the new reference");
+
+    panel_button(*window, QStringLiteral("标注"))->click();
+    auto *annotation = QApplication::activeModalWidget();
+    auto *canvas = annotation ? annotation->findChild<QWidget *>("annotationCanvas") : nullptr;
+    expect(canvas != nullptr, "the image annotation editor did not open");
+    const auto stroke = canvas->rect().center();
+    const auto stroke_end = stroke + QPoint(28, 12);
+    QMouseEvent mark(QEvent::MouseButtonPress, stroke, canvas->mapToGlobal(stroke), Qt::LeftButton,
+                     Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent end_mark(QEvent::MouseButtonRelease, stroke_end, canvas->mapToGlobal(stroke_end), Qt::LeftButton,
+                         Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(canvas, &mark);
+    QApplication::sendEvent(canvas, &end_mark);
+    panel_button(*annotation, QStringLiteral("完成标注"))->click();
+    auto *marked = splitter->widget(1)->findChild<ImagePreview *>();
+    expect(marked && stage->isVisible(), "finishing annotation did not produce a right-side draft");
+    expect(original->image() == translated && marked->image().pixelColor(0, 0) == QColor(Qt::red) &&
+           marked->image().convertToFormat(QImage::Format_RGB32) != translated,
+           "annotation did not draw on a copy of the left reference");
+    const auto marked_image = marked->image();
+    stage->click();
+    expect(original->image() == marked_image, "staging the annotation did not update the reference");
     window->close();
     select->trigger();
     expect(window->isVisible() && recognize->isEnabled(), "reopening image selection did not restore the workspace");
