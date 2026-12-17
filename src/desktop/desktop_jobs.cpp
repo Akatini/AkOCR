@@ -2,6 +2,7 @@
 #include "translation_service.h"
 
 #include <QTemporaryDir>
+#include <QFileInfo>
 
 #include <stdexcept>
 #include <utility>
@@ -23,43 +24,46 @@ DesktopJobs::~DesktopJobs() {
 }
 
 OcrEngine &DesktopJobs::engine_for(const DesktopSettings &options) {
-    const std::filesystem::path model_directory(options.models.toStdWString());
-    const auto detector = model_directory / "PP-OCRv5_server_det_infer.onnx";
-    const auto key = QString::number(static_cast<int>(options.backend)) + '\n' +
-        QString::number(static_cast<int>(options.device)) + '\n' + options.models + '\n' +
-        options.config + '\n' + options.provider;
+    const auto path_for = [](const QString &path, const QString &label) {
+        const QFileInfo file(path);
+        if (!file.isFile()) {
+            throw std::invalid_argument(tr("找不到%1，请在设置中选择文件。\n%2").arg(label, path).toStdString());
+        }
+        return std::filesystem::path(file.absoluteFilePath().toStdWString());
+    };
+    const auto key = QString::number(static_cast<int>(options.device)) + '\n' +
+        options.detector + '\n' + options.recognizer + '\n' + options.dictionary;
     if (engine_ && engine_key_ == key && options.backend == DesktopOcrBackend::local) {
         return *engine_;
     }
     std::unique_ptr<OcrEngine> engine;
     if (options.backend == DesktopOcrBackend::local) {
         engine.reset(new OcrEngine(OcrEngine::local({
-            detector, model_directory / "PP-OCRv5_server_rec_infer.onnx", model_directory / "ppocrv5_dict.txt"
+            path_for(options.detector, tr("检测模型")), path_for(options.recognizer, tr("识别模型")),
+            path_for(options.dictionary, tr("识别字典"))
         }, {}, {options.device})));
     } else {
+        const auto name = options.provider.toStdString();
+        if (name.empty()) {
+            throw std::invalid_argument("请在设置中选择云服务供应商。");
+        }
         const std::filesystem::path directory(options.config.toStdWString());
         const auto config = load_ocr_config(directory);
         const auto providers = load_ocr_providers_config(directory);
-        auto name = options.provider.toStdString();
-        if (options.backend == DesktopOcrBackend::tencent) {
-            if (name.empty()) {
-                name = "tencent";
-            }
+        if (options.backend == DesktopOcrBackend::cloud_ocr) {
             if (config.ocr_services.count(name) == 0 || providers.ocr_services.count(name) == 0) {
-                throw std::invalid_argument("找不到腾讯云 OCR 实例配置: " + name);
+                throw std::invalid_argument("找不到云服务配置或密钥，请检查所选供应商: " + name);
             }
             engine.reset(new OcrEngine(OcrEngine::tencent_cloud(config.ocr_services.at(name), providers.ocr_services.at(name))));
         } else {
-            if (name.empty()) {
-                name = "deepseek";
-            }
             if (config.multimodal.count(name) == 0 || providers.multimodal.count(name) == 0) {
-                throw std::invalid_argument("找不到多模态 OCR 实例配置: " + name);
+                throw std::invalid_argument("找不到多模态服务配置或密钥，请检查所选供应商: " + name);
             }
             const auto &instance = config.multimodal.at(name);
             const auto &provider = providers.multimodal.at(name);
             if (options.backend == DesktopOcrBackend::multimodal_with_detector) {
-                engine.reset(new OcrEngine(OcrEngine::multimodal_with_detector(instance, provider, detector)));
+                engine.reset(new OcrEngine(OcrEngine::multimodal_with_detector(instance, provider,
+                                             path_for(options.detector, tr("检测模型")))));
             } else {
                 engine.reset(new OcrEngine(OcrEngine::multimodal(instance, provider)));
             }

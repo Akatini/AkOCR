@@ -5,7 +5,7 @@
 
 #include "ocr/engine.h"
 
-enum class DesktopOcrBackend { local, tencent, multimodal, multimodal_with_detector };
+enum class DesktopOcrBackend { local, cloud_ocr, multimodal, multimodal_with_detector };
 enum class DesktopTranslationMode { managed, existing };
 
 struct DesktopTranslationSettings {
@@ -23,7 +23,9 @@ struct DesktopTranslationSettings {
 struct DesktopSettings {
     DesktopOcrBackend backend;
     OcrExecutionProvider device;
-    QString models;
+    QString detector;
+    QString recognizer;
+    QString dictionary;
     QString config;
     QString provider;
     QString language;

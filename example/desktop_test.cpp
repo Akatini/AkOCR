@@ -1,17 +1,26 @@
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QDir>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileDialog>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScreen>
 #include <QSettings>
+#include <QSyntaxHighlighter>
 #include <QTabWidget>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTextBlock>
+#include <QTextLayout>
 #include <QTextStream>
 #include <QTimer>
 #include <QWheelEvent>
@@ -22,6 +31,7 @@
 
 #include "capture_overlay.h"
 #include "capture_panel.h"
+#include "config/yaml_config_store.h"
 #include "desktop_app.h"
 #include "desktop_jobs.h"
 #include "desktop_settings_dialog.h"
@@ -222,6 +232,98 @@ void test_pinned_image_glow() {
     expect(open_pin(image)->contentsMargins() == QMargins(), "new pin ignored the saved glow setting");
 }
 
+void test_ocr_settings() {
+    const QTemporaryDir directory;
+    expect(directory.isValid(), "cannot create OCR settings fixtures");
+    const auto write = [&directory](const QString &name, const QByteArray &text) {
+        QFile file(directory.filePath(name));
+        expect(file.open(QIODevice::WriteOnly) && file.write(text) == text.size(), "cannot write OCR settings fixture");
+    };
+    const QByteArray published = "ocr_services:\n  sample:\n    display_name: Cloud OCR\n    protocol: tencent_ocr\n"
+                                 "    host: ocr.example.test\n    action: GeneralAccurateOCR\n    api_version: '2018-11-19'\n"
+                                 "multimodal:\n  vision:\n    display_name: Vision OCR\n    protocol: chat_completions\n"
+                                 "    base_url: https://vision.example.test\n    model: vision\n";
+    write("ocr.providers.yaml", published);
+    write("ocr.dev.yaml", "ocr_services:\n  sample:\n    secret_id: legacy-id\n    secret_key: legacy-key\n");
+    QSettings saved;
+    saved.remove("ocr/detector");
+    saved.remove("ocr/recognizer");
+    saved.remove("ocr/dictionary");
+    saved.setValue("ocr/models", directory.path());
+    auto settings = DesktopSettings::load();
+    expect(settings.detector == directory.filePath("PP-OCRv5_server_det_infer.onnx"), "legacy model directory did not migrate");
+    settings.config = directory.path();
+    DesktopJobs jobs;
+    DesktopSettingsDialog dialog(settings, jobs);
+    dialog.show();
+    auto *detector = dialog.findChild<QLineEdit *>("ocrDetector");
+    auto *recognizer = dialog.findChild<QLineEdit *>("ocrRecognizer");
+    auto *dictionary = dialog.findChild<QLineEdit *>("ocrDictionary");
+    expect(detector && recognizer && dictionary && detector->isVisible() && recognizer->isVisible() && dictionary->isVisible(),
+           "local OCR did not expose three independent files");
+    detector->setText(directory.filePath("my-detector.onnx"));
+    recognizer->setText(directory.filePath("my-recognizer.onnx"));
+    dictionary->setText(directory.filePath("my-dictionary.txt"));
+    dialog.preferences().save();
+    const auto reloaded = DesktopSettings::load();
+    expect(reloaded.detector == detector->text() && reloaded.recognizer == recognizer->text() &&
+           reloaded.dictionary == dictionary->text(), "OCR file choices did not persist independently");
+
+    auto *source = dialog.findChild<QComboBox *>("ocrSource");
+    auto *provider = dialog.findChild<QComboBox *>("ocrProvider");
+    expect(source && provider, "missing OCR source or provider selector");
+    source->setCurrentIndex(1);
+    expect(provider->count() == 2 && provider->itemText(0) == "Cloud OCR" && provider->itemText(1) == "Vision OCR",
+           "provider list did not load from YAML");
+    expect(!detector->isVisible() && !recognizer->isVisible() && !dictionary->isVisible(), "cloud OCR showed unused model fields");
+
+    const auto edit = [&](const char *button_name, const QString &expected, const QString &replacement) {
+        auto *button = dialog.findChild<QPushButton *>(button_name);
+        expect(button && button->isEnabled(), "selected provider has no YAML editor");
+        bool edited = false;
+        QTimer::singleShot(0, &dialog, [&] {
+            auto *window = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!window) return;
+            auto *editor = window->findChild<QPlainTextEdit *>();
+            auto *buttons = window->findChild<QDialogButtonBox *>();
+            if (editor && buttons && editor->toPlainText().contains(expected)) {
+                auto *highlighter = editor->document()->findChild<QSyntaxHighlighter *>();
+                if (highlighter) {
+                    highlighter->rehighlight();
+                    edited = !editor->document()->firstBlock().layout()->formats().empty();
+                }
+                editor->setPlainText(replacement);
+                buttons->button(QDialogButtonBox::Save)->click();
+            }
+            if (window->isVisible()) window->reject();
+        });
+        button->click();
+        expect(edited, "editor did not load and highlight the selected supplier's YAML");
+    };
+    provider->setCurrentIndex(1);
+    edit("editOcrProvider", "vision.example.test", "protocol: chat_completions\nbase_url: https://vision.example.test\nmodel: updated\n");
+    edit("editOcrCredentials", "api_key:", "api_key: 'test-vision-key'\ntimeout_seconds: 20\n");
+    provider->setCurrentIndex(0);
+    edit("editOcrCredentials", "legacy-id", "secret_id: 'test-id'\nsecret_key: 'test-key'\nregion: ''\ntimeout_seconds: 12\n");
+    const std::filesystem::path path(directory.path().toStdWString());
+    const auto providers = load_ocr_providers_config(path);
+    const auto credentials = load_ocr_config(path);
+    expect(providers.multimodal.at("vision").model == "updated" && providers.ocr_services.at("sample").host == "ocr.example.test",
+           "provider update did not preserve the other supplier");
+    expect(credentials.ocr_services.at("sample").secret_id == "test-id" &&
+           credentials.multimodal.at("vision").api_key == "test-vision-key", "per-provider credentials did not persist");
+    QFile original(directory.filePath("ocr.providers.yaml"));
+    expect(original.open(QIODevice::ReadOnly) && original.readAll() == published, "editor overwrote the shipped provider configuration");
+    bool invalid_rejected = false;
+    try {
+        OcrProviderYamlStore(path).save(OcrProviderKind::ocr_service, "sample", OcrYamlPart::credentials, "timeout_seconds: -1");
+    } catch (const std::invalid_argument &) {
+        invalid_rejected = true;
+    }
+    expect(invalid_rejected && load_ocr_config(path).ocr_services.at("sample").secret_id == "test-id",
+           "invalid YAML settings overwrote working credentials");
+}
+
 bool wait_for_service_status(DesktopSettingsDialog &dialog, const QString &text, int timeout = 3500) {
     auto *label = dialog.findChild<QLabel *>("translationServiceStatus");
     expect(label != nullptr, "translation service indicator is missing");
@@ -343,7 +445,8 @@ int main(int argc, char **argv) try {
     test_pinned_image_controls();
     test_pinned_image_glow();
     test_service_status();
-    out << "PASS: Qt capture, toolbar actions, pinned image controls and live service status\n";
+    test_ocr_settings();
+    out << "PASS: Qt capture, pin controls, translation status and OCR settings\n";
 
     const auto args = app.arguments();
     if (args.size() == 1) {
@@ -363,7 +466,10 @@ int main(int argc, char **argv) try {
     auto settings = DesktopSettings::load();
     settings.backend = DesktopOcrBackend::local;
     settings.device = OcrExecutionProvider::cpu;
-    settings.models = args[2];
+    const QDir models(args[2]);
+    settings.detector = models.filePath("PP-OCRv5_server_det_infer.onnx");
+    settings.recognizer = models.filePath("PP-OCRv5_server_rec_infer.onnx");
+    settings.dictionary = models.filePath("ppocrv5_dict.txt");
     settings.language = QStringLiteral("简体中文");
     DesktopJobs jobs;
     const auto recognized = run_job(jobs, image, DesktopTask::recognize, settings);

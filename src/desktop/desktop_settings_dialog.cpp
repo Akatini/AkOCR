@@ -2,11 +2,14 @@
 
 #include "desktop_jobs.h"
 #include "translation_service.h"
+#include "yaml_editor_dialog.h"
+#include "config/yaml_config_store.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QKeySequenceEdit>
@@ -14,11 +17,22 @@
 #include <QLineEdit>
 #include <QNetworkAccessManager>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStringList>
 #include <QTabWidget>
 #include <QVBoxLayout>
 
+#include <stdexcept>
+
 namespace {
+
+constexpr int provider_kind_role = Qt::UserRole + 1;
+
+OcrProviderKind provider_kind(DesktopOcrBackend backend) {
+    return backend == DesktopOcrBackend::multimodal || backend == DesktopOcrBackend::multimodal_with_detector
+        ? OcrProviderKind::multimodal : OcrProviderKind::ocr_service;
+}
 
 QFormLayout *add_page(QTabWidget &tabs, const QString &label) {
     auto *page = new QWidget(&tabs);
@@ -63,7 +77,7 @@ PathField add_path(QFormLayout &form, const QString &label, const QString &value
 DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences, DesktopJobs &jobs)
     : jobs_(jobs), client_(new QNetworkAccessManager(this)), tabs_(new QTabWidget(this)) {
     setWindowTitle(tr("ak_ocr 设置"));
-    resize(570, 365);
+    resize(610, 410);
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(16, 16, 16, 16);
     layout->setSpacing(12);
@@ -72,33 +86,7 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
                          "QTabBar::tab:selected { color: #173050; background: #dceafd; border-radius: 5px; }");
     layout->addWidget(tabs_, 1);
 
-    auto *ocr = add_page(*tabs_, tr("文字识别"));
-    backend_ = new QComboBox;
-    backend_->addItems({tr("本地 OCR"), tr("腾讯云 OCR"), tr("多模态 OCR"), tr("多模态 OCR + 本地检测")});
-    backend_->setCurrentIndex(static_cast<int>(preferences.backend));
-    backend_->setToolTip(tr("云端选项会将图片发送给所选 OCR 服务。"));
-    ocr->addRow(tr("识别后端"), backend_);
-    device_ = new QComboBox;
-    device_->addItems({tr("CPU"), tr("GPU（DirectML）"), tr("自动")});
-    device_->setCurrentIndex(static_cast<int>(preferences.device));
-    ocr->addRow(tr("推理设备"), device_);
-    const auto models = add_path(*ocr, tr("模型目录"), preferences.models);
-    const auto config = add_path(*ocr, tr("配置目录"), preferences.config);
-    models_ = models.edit;
-    config_ = config.edit;
-    provider_ = new QLineEdit(preferences.provider);
-    provider_->setPlaceholderText(tr("留空使用默认实例"));
-    ocr->addRow(tr("云服务实例"), provider_);
-    const auto update_backend = [this, ocr, models, config](int index) {
-        const auto backend = static_cast<DesktopOcrBackend>(index);
-        const bool local = backend == DesktopOcrBackend::local;
-        ocr->setRowVisible(device_, local);
-        ocr->setRowVisible(models.row, local || backend == DesktopOcrBackend::multimodal_with_detector);
-        ocr->setRowVisible(config.row, !local);
-        ocr->setRowVisible(provider_, !local);
-    };
-    connect(backend_, &QComboBox::currentIndexChanged, this, update_backend);
-    update_backend(backend_->currentIndex());
+    setup_ocr_page(*add_page(*tabs_, tr("文字识别")), preferences);
 
     auto *translate = add_page(*tabs_, tr("翻译"));
     language_ = new QComboBox;
@@ -210,9 +198,182 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     update_service();
 }
 
+void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSettings &preferences) {
+    backend_ = new QComboBox;
+    backend_->setObjectName("ocrSource");
+    backend_->addItems({tr("本地 OCR"), tr("云服务")});
+    backend_->setCurrentIndex(preferences.backend == DesktopOcrBackend::local ? 0 : 1);
+    backend_->setToolTip(tr("云服务会将待识别的图片发送给所选供应商。"));
+    form.addRow(tr("识别来源"), backend_);
+    device_ = new QComboBox;
+    device_->addItems({tr("CPU"), tr("GPU（DirectML）"), tr("自动")});
+    device_->setCurrentIndex(static_cast<int>(preferences.device));
+    form.addRow(tr("推理设备"), device_);
+
+    const auto config = add_path(form, tr("配置目录"), preferences.config);
+    config_ = config.edit;
+    provider_ = new QComboBox;
+    provider_->setObjectName("ocrProvider");
+    provider_->setPlaceholderText(tr("选择供应商"));
+    form.addRow(tr("供应商"), provider_);
+    edit_provider_ = new QPushButton(tr("编辑 YAML…"));
+    edit_credentials_ = new QPushButton(tr("编辑密钥…"));
+    edit_provider_->setObjectName("editOcrProvider");
+    edit_credentials_->setObjectName("editOcrCredentials");
+    form.addRow(tr("供应商配置"), edit_provider_);
+    form.addRow(tr("API 密钥"), edit_credentials_);
+    local_detection_ = new QCheckBox(tr("先使用本地检测模型定位文字"));
+    local_detection_->setChecked(preferences.backend == DesktopOcrBackend::multimodal_with_detector);
+    form.addRow(tr("文字定位"), local_detection_);
+
+    const auto detector = add_path(form, tr("检测模型（DET）"), preferences.detector, tr("ONNX 模型 (*.onnx)"));
+    const auto recognizer = add_path(form, tr("识别模型（REC）"), preferences.recognizer, tr("ONNX 模型 (*.onnx)"));
+    const auto dictionary = add_path(form, tr("识别字典"), preferences.dictionary, tr("文本文件 (*.txt);;所有文件 (*)"));
+    detector_ = detector.edit;
+    recognizer_ = recognizer.edit;
+    dictionary_ = dictionary.edit;
+    detector_->setObjectName("ocrDetector");
+    recognizer_->setObjectName("ocrRecognizer");
+    dictionary_->setObjectName("ocrDictionary");
+
+    provider_status_ = new QLabel;
+    provider_status_->setTextFormat(Qt::PlainText);
+    provider_status_->setWordWrap(true);
+    form.addRow(provider_status_);
+    auto *model_status = new QLabel;
+    model_status->setWordWrap(true);
+    form.addRow(model_status);
+
+    const auto update_rows = [this, &form, config, detector, recognizer, dictionary, model_status] {
+        const bool local = backend_->currentIndex() == 0;
+        const bool cloud_model = provider_->currentIndex() >= 0 &&
+            provider_->currentData(provider_kind_role).toInt() == static_cast<int>(OcrProviderKind::multimodal);
+        const bool uses_detector = local || (cloud_model && local_detection_->isChecked());
+        form.setRowVisible(device_, local);
+        form.setRowVisible(config.row, !local);
+        form.setRowVisible(provider_, !local);
+        form.setRowVisible(edit_provider_, !local);
+        form.setRowVisible(edit_credentials_, !local);
+        form.setRowVisible(local_detection_, !local && cloud_model);
+        form.setRowVisible(detector.row, uses_detector);
+        form.setRowVisible(recognizer.row, local);
+        form.setRowVisible(dictionary.row, local);
+        edit_provider_->setEnabled(provider_->currentIndex() >= 0);
+        edit_credentials_->setEnabled(provider_->currentIndex() >= 0);
+
+        QStringList missing;
+        if (uses_detector && !QFileInfo(detector_->text().trimmed()).isFile()) missing << tr("检测模型");
+        if (local && !QFileInfo(recognizer_->text().trimmed()).isFile()) missing << tr("识别模型");
+        if (local && !QFileInfo(dictionary_->text().trimmed()).isFile()) missing << tr("识别字典");
+        model_status->setText(missing.isEmpty() ? QString{} : tr("缺少文件：%1").arg(missing.join(tr("、"))));
+        form.setRowVisible(model_status, !missing.isEmpty());
+        form.setRowVisible(provider_status_, !local && !provider_status_->text().isEmpty());
+    };
+    auto *reload = new QTimer(this);
+    reload->setSingleShot(true);
+    reload->setInterval(180);
+    connect(config_, &QLineEdit::textChanged, this, [this, reload] {
+        edit_provider_->setEnabled(false);
+        edit_credentials_->setEnabled(false);
+        reload->start();
+    });
+    connect(reload, &QTimer::timeout, this, [this, update_rows] {
+        refresh_providers(provider_->currentData().toString(), provider_->currentData(provider_kind_role).toInt());
+        update_rows();
+    });
+    connect(backend_, &QComboBox::currentIndexChanged, this, [this, update_rows](int index) {
+        if (index == 1) {
+            refresh_providers(provider_->currentData().toString(), provider_->currentData(provider_kind_role).toInt());
+        }
+        update_rows();
+    });
+    connect(provider_, &QComboBox::currentIndexChanged, this, [this, update_rows](int index) {
+        if (index >= 0) {
+            provider_status_->clear();
+        }
+        update_rows();
+    });
+    connect(local_detection_, &QCheckBox::toggled, this, update_rows);
+    for (auto *edit : {detector_, recognizer_, dictionary_}) {
+        connect(edit, &QLineEdit::textChanged, this, update_rows);
+    }
+    connect(edit_provider_, &QPushButton::clicked, this, [this, update_rows] {
+        edit_cloud_yaml(OcrYamlPart::provider);
+        update_rows();
+    });
+    connect(edit_credentials_, &QPushButton::clicked, this, [this] { edit_cloud_yaml(OcrYamlPart::credentials); });
+
+    const int kind = preferences.backend == DesktopOcrBackend::local ? -1 : static_cast<int>(provider_kind(preferences.backend));
+    refresh_providers(preferences.provider, kind);
+    update_rows();
+}
+
+void DesktopSettingsDialog::refresh_providers(const QString &selected, int kind) {
+    const QSignalBlocker blocked(provider_);
+    provider_->clear();
+    try {
+        if (config_->text().trimmed().isEmpty()) {
+            provider_status_->setText(tr("请选择云服务配置目录。"));
+            return;
+        }
+        const auto config = load_ocr_providers_config(std::filesystem::path(config_->text().trimmed().toStdWString()));
+        int selection = -1;
+        const auto add_providers = [&](const auto &providers, OcrProviderKind category) {
+            for (const auto &[name, entry] : providers) {
+                const auto id = QString::fromStdString(name);
+                const auto label = entry.display_name.empty() ? id : QString::fromStdString(entry.display_name);
+                const auto index = provider_->count();
+                provider_->addItem(label, id);
+                provider_->setItemData(index, static_cast<int>(category), provider_kind_role);
+                if (id == selected && (kind == -1 || kind == static_cast<int>(category))) {
+                    selection = index;
+                }
+            }
+        };
+        add_providers(config.ocr_services, OcrProviderKind::ocr_service);
+        add_providers(config.multimodal, OcrProviderKind::multimodal);
+        provider_->setCurrentIndex(selection >= 0 ? selection : (selected.isEmpty() && provider_->count() > 0 ? 0 : -1));
+        if (provider_->count() == 0) {
+            provider_status_->setText(tr("配置目录中没有供应商。"));
+        } else if (provider_->currentIndex() < 0) {
+            provider_status_->setText(tr("请选择供应商。"));
+        } else {
+            provider_status_->clear();
+        }
+    } catch (const std::exception &error) {
+        provider_status_->setText(tr("无法加载供应商配置。%1").arg(QString::fromUtf8(error.what())));
+    }
+}
+
+void DesktopSettingsDialog::edit_cloud_yaml(OcrYamlPart part) {
+    const auto name = provider_->currentData().toString();
+    const auto kind = static_cast<OcrProviderKind>(provider_->currentData(provider_kind_role).toInt());
+    const OcrProviderYamlStore store(std::filesystem::path(config_->text().trimmed().toStdWString()));
+    const auto title = part == OcrYamlPart::provider ? tr("供应商配置") : tr("API 密钥");
+    try {
+        YamlEditorDialog editor(tr("%1 · %2").arg(provider_->currentText(), title),
+                                tr("保存到 %1").arg(QString::fromStdWString(store.destination(part).wstring())),
+                                QString::fromStdString(store.load(kind, name.toStdString(), part)),
+                                [&](const QString &text) { store.save(kind, name.toStdString(), part, text.toStdString()); }, this);
+        if (editor.exec() == QDialog::Accepted && part == OcrYamlPart::provider) {
+            refresh_providers(name, static_cast<int>(kind));
+        }
+    } catch (const std::exception &error) {
+        provider_status_->setText(tr("无法打开编辑器。%1").arg(QString::fromUtf8(error.what())));
+        provider_status_->show();
+    }
+}
+
 DesktopSettings DesktopSettingsDialog::preferences() const {
-    return {static_cast<DesktopOcrBackend>(backend_->currentIndex()), static_cast<OcrExecutionProvider>(device_->currentIndex()),
-            models_->text().trimmed(), config_->text().trimmed(), provider_->text().trimmed(),
+    auto backend = DesktopOcrBackend::local;
+    if (backend_->currentIndex() == 1) {
+        const auto kind = static_cast<OcrProviderKind>(provider_->currentData(provider_kind_role).toInt());
+        backend = kind == OcrProviderKind::ocr_service ? DesktopOcrBackend::cloud_ocr
+            : (local_detection_->isChecked() ? DesktopOcrBackend::multimodal_with_detector : DesktopOcrBackend::multimodal);
+    }
+    return {backend, static_cast<OcrExecutionProvider>(device_->currentIndex()),
+            detector_->text().trimmed(), recognizer_->text().trimmed(), dictionary_->text().trimmed(),
+            config_->text().trimmed(), provider_->currentData().toString(),
             language_->currentText().trimmed(), hotkey_->keySequence(), translation(), pin_image_glow_->isChecked()};
 }
 

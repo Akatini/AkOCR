@@ -12,11 +12,21 @@ DesktopSettings DesktopSettings::load() {
     if (!model_directory.exists("assets/models")) {
         model_directory.cdUp();
     }
+    const QDir legacy_models(saved.value("ocr/models", model_directory.filePath("assets/models")).toString());
     if (!config_directory.exists("config/ocr.yaml")) {
         config_directory.cdUp();
     }
     const auto backend = saved.value("ocr/backend", 0).toInt();
     const auto device = saved.value("ocr/device", static_cast<int>(OcrExecutionProvider::automatic)).toInt();
+    auto provider = saved.value("ocr/provider").toString();
+    if (provider.isEmpty()) {
+        if (backend == static_cast<int>(DesktopOcrBackend::cloud_ocr)) {
+            provider = "tencent";
+        } else if (backend == static_cast<int>(DesktopOcrBackend::multimodal) ||
+                   backend == static_cast<int>(DesktopOcrBackend::multimodal_with_detector)) {
+            provider = "deepseek";
+        }
+    }
     const auto executable_override = saved.value("translation/executable").toString();
     const auto default_port = DesktopTranslationSettings::default_port;
     const auto legacy_port = saved.value("translation/port", default_port).toInt();
@@ -25,9 +35,11 @@ DesktopSettings DesktopSettings::load() {
     return {
         static_cast<DesktopOcrBackend>(qBound(0, backend, 3)),
         static_cast<OcrExecutionProvider>(qBound(0, device, 2)),
-        saved.value("ocr/models", model_directory.filePath("assets/models")).toString(),
+        saved.value("ocr/detector", legacy_models.filePath("PP-OCRv5_server_det_infer.onnx")).toString(),
+        saved.value("ocr/recognizer", legacy_models.filePath("PP-OCRv5_server_rec_infer.onnx")).toString(),
+        saved.value("ocr/dictionary", legacy_models.filePath("ppocrv5_dict.txt")).toString(),
         saved.value("ocr/config", config_directory.filePath("config")).toString(),
-        saved.value("ocr/provider").toString(),
+        saved.value("ocr/supplier", provider).toString(),
         saved.value("translation/language", QStringLiteral("简体中文")).toString(),
         QKeySequence::fromString(saved.value("capture/hotkey", "Ctrl+Alt+A").toString(), QKeySequence::PortableText),
         {
@@ -46,9 +58,11 @@ void DesktopSettings::save() const {
     QSettings target;
     target.setValue("ocr/backend", static_cast<int>(backend));
     target.setValue("ocr/device", static_cast<int>(device));
-    target.setValue("ocr/models", models);
+    target.setValue("ocr/detector", detector);
+    target.setValue("ocr/recognizer", recognizer);
+    target.setValue("ocr/dictionary", dictionary);
     target.setValue("ocr/config", config);
-    target.setValue("ocr/provider", provider);
+    target.setValue("ocr/supplier", provider);
     target.setValue("translation/language", language);
     target.setValue("capture/hotkey", hotkey.toString(QKeySequence::PortableText));
     target.setValue("capture/pin_image_glow", pin_image_glow);

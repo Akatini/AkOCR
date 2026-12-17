@@ -15,6 +15,8 @@ class QNetworkAccessManager;
 class QPushButton;
 class QSpinBox;
 class QTabWidget;
+class QFormLayout;
+enum class OcrYamlPart;
 
 class DesktopSettingsDialog final : public QDialog {
     Q_OBJECT
@@ -30,6 +32,9 @@ signals:
 private:
     enum class ServiceStatus { checking, ready, unavailable };
 
+    void setup_ocr_page(QFormLayout &form, const DesktopSettings &preferences);
+    void refresh_providers(const QString &selected, int kind);
+    void edit_cloud_yaml(OcrYamlPart part);
     DesktopTranslationSettings translation() const;
     void queue_probe();
     void probe_status();
@@ -43,9 +48,15 @@ private:
     QTabWidget *tabs_;
     QComboBox *backend_;
     QComboBox *device_;
-    QLineEdit *models_;
+    QLineEdit *detector_;
+    QLineEdit *recognizer_;
+    QLineEdit *dictionary_;
     QLineEdit *config_;
-    QLineEdit *provider_;
+    QComboBox *provider_;
+    QCheckBox *local_detection_;
+    QLabel *provider_status_;
+    QPushButton *edit_provider_;
+    QPushButton *edit_credentials_;
     QComboBox *language_;
     QComboBox *service_;
     QSpinBox *listen_port_;
