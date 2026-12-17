@@ -67,7 +67,7 @@ void position_capture_toolbar(QWidget &toolbar, const QRect &area) {
     const auto *parent = toolbar.parentWidget();
     const auto *screen = parent ? parent->screen() : QGuiApplication::screenAt(area.center());
     auto space = (screen ? screen : QGuiApplication::primaryScreen())->availableGeometry();
-    if (parent) {
+    if (parent && !toolbar.isWindow()) {
         const QRect parent_area(parent->mapToGlobal(QPoint()), parent->size());
         const auto available = space.intersected(parent_area);
         space = available.isEmpty() ? parent_area : available;
@@ -87,7 +87,7 @@ void position_capture_toolbar(QWidget &toolbar, const QRect &area) {
     const int x = qBound(space.left(), area.right() + 1 - toolbar.width(),
                          qMax(space.left(), space.right() - toolbar.width() + 1));
     const QPoint position(x, qBound(space.top(), y, lowest_y));
-    toolbar.move(parent ? parent->mapFromGlobal(position) : position);
+    toolbar.move(parent && !toolbar.isWindow() ? parent->mapFromGlobal(position) : position);
 }
 
 void CapturePanel::closeEvent(QCloseEvent *event) {

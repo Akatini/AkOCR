@@ -109,6 +109,8 @@ private:
     QSize size_;
 };
 
+class AnnotationCanvas;
+
 class PinnedImage final : public QWidget {
 public:
     PinnedImage(const QImage &image, QPoint position, bool glow)
@@ -138,8 +140,12 @@ public:
         zoom_timer_.setTimerType(Qt::PreciseTimer);
         zoom_timer_.setInterval(16);
         connect(&zoom_timer_, &QTimer::timeout, this, &PinnedImage::advance_zoom);
-        new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] { close(); });
-        new QShortcut(QKeySequence::Copy, this, [this] { QApplication::clipboard()->setImage(image_); });
+        close_shortcut_ = new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] { close(); });
+        new QShortcut(QKeySequence::Copy, this, [this] {
+            if (!annotation_) {
+                QApplication::clipboard()->setImage(image_);
+            }
+        });
     }
 
     void set_glow(bool enabled) {
@@ -154,6 +160,8 @@ public:
 
 private:
     static constexpr int glow_width = 6;
+    void begin_annotation();
+    void draw_annotation(QPainter &painter, const QRect &content) const;
 
     bool eventFilter(QObject *object, QEvent *event) override {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
@@ -214,31 +222,34 @@ private:
             }
             painter.restore();
         }
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.drawImage(content, image_);
+        if (!annotation_) {
+            painter.setRenderHint(QPainter::SmoothPixmapTransform);
+            painter.drawImage(content, image_);
+        }
     }
 
     void mousePressEvent(QMouseEvent *event) override {
+        if (annotation_) {
+            return;
+        }
         if (event->button() == Qt::LeftButton) {
-            if (zoom_timer_.isActive()) {
-                zoom_timer_.stop();
-                target_zoom_ = zoom_;
-                const auto image_frame = contentsRect().translated(pos());
-                place_frame(image_frame, glow_bounds(image_frame));
-            }
+            settle_current_zoom();
             drag_offset_ = event->globalPosition().toPoint() - pos();
             setCursor(Qt::ClosedHandCursor);
         } else if (event->button() == Qt::RightButton) {
             QMenu menu(this);
+            auto *annotate = menu.addAction(tr("标注"));
             menu.addAction(tr("复制"), this, [this] { QApplication::clipboard()->setImage(image_); });
             menu.addAction(tr("保存"), this, [this] { save_desktop_image(*this, image_); });
             menu.addAction(tr("关闭贴图"), this, &QWidget::close);
-            menu.exec(event->globalPosition().toPoint());
+            if (menu.exec(event->globalPosition().toPoint()) == annotate) {
+                begin_annotation();
+            }
         }
     }
 
     void mouseMoveEvent(QMouseEvent *event) override {
-        if (event->buttons().testFlag(Qt::LeftButton)) {
+        if (!annotation_ && event->buttons().testFlag(Qt::LeftButton)) {
             const auto position = event->globalPosition().toPoint() - drag_offset_;
             if (position != pos()) {
                 // Move the layered image with its current size and pixels.
@@ -247,10 +258,14 @@ private:
         }
     }
 
-    void mouseReleaseEvent(QMouseEvent *) override { setCursor(Qt::OpenHandCursor); }
+    void mouseReleaseEvent(QMouseEvent *) override {
+        if (!annotation_) {
+            setCursor(Qt::OpenHandCursor);
+        }
+    }
 
     void mouseDoubleClickEvent(QMouseEvent *event) override {
-        if (event->button() == Qt::LeftButton) {
+        if (!annotation_ && event->button() == Qt::LeftButton) {
             event->accept();
             close();
         } else {
@@ -261,7 +276,7 @@ private:
     void wheelEvent(QWheelEvent *event) override {
         const int pixels = event->pixelDelta().y();
         const double steps = pixels != 0 ? pixels / 40.0 : event->angleDelta().y() / 120.0;
-        if (steps == 0.0 || event->buttons().testFlag(Qt::LeftButton)) {
+        if (annotation_ || steps == 0.0 || event->buttons().testFlag(Qt::LeftButton)) {
             event->ignore();
             return;
         }
@@ -300,6 +315,15 @@ private:
         return image_frame.adjusted(-margin, -margin, margin, margin);
     }
 
+    void settle_current_zoom() {
+        if (zoom_timer_.isActive()) {
+            zoom_timer_.stop();
+            target_zoom_ = zoom_;
+            const auto image_frame = contentsRect().translated(pos());
+            place_frame(image_frame, glow_bounds(image_frame));
+        }
+    }
+
     void set_frame_geometry(const QRect &content, const QRect &bounds) {
         setContentsMargins(content.left(), content.top(), bounds.width() - content.right() - 1, bounds.height() - content.bottom() - 1);
         if (bounds != geometry()) {
@@ -326,6 +350,9 @@ private:
         {
             QPainter painter(&frame);
             draw_frame(painter, content);
+            if (annotation_) {
+                draw_annotation(painter, content);
+            }
         }
 
         const auto screen_origin = screen()->geometry().topLeft();
@@ -354,6 +381,9 @@ private:
 
     void place_frame(const QRect &image_frame, const QRect &bounds) {
         const auto local = image_frame.translated(-bounds.topLeft());
+        if (annotation_) {
+            annotation_->move(local.topLeft());
+        }
         const bool native = isVisible() && QGuiApplication::platformName() == "windows";
         if (native) {
             // Keep Qt's backing store from submitting an older frame after the layered update.
@@ -410,6 +440,9 @@ private:
     QElapsedTimer frame_clock_;
     QTimer zoom_timer_;
     QPoint drag_offset_;
+    QWidget *annotation_ = nullptr;
+    AnnotationCanvas *annotation_canvas_ = nullptr;
+    QShortcut *close_shortcut_;
 };
 
 enum class Tool { pen, rectangle, arrow };
@@ -475,8 +508,9 @@ void draw_stroke(QPainter &painter, const Stroke &stroke) {
 class AnnotationCanvas final : public QWidget {
 public:
     AnnotationCanvas(const QImage &image, QWidget &parent, bool fill_canvas,
-                     std::function<void(AnnotationControls)> show_controls)
-        : QWidget(&parent), image_(image), show_controls_(std::move(show_controls)), fill_canvas_(fill_canvas) {
+                     std::function<void(AnnotationControls)> show_controls, std::function<void()> redraw)
+        : QWidget(&parent), image_(image), show_controls_(std::move(show_controls)), redraw_(std::move(redraw)),
+          fill_canvas_(fill_canvas) {
         setCursor(Qt::CrossCursor);
         setMouseTracking(true);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -510,7 +544,7 @@ public:
             width_ = width;
         }
         refresh_controls();
-        update();
+        update_canvas();
     }
     void undo() {
         if (applied_edits_ == 0 || press_position_) {
@@ -528,7 +562,7 @@ public:
         }
         wheel_steps_ = 0.0;
         refresh_controls();
-        update();
+        update_canvas();
     }
     void redo() {
         if (applied_edits_ == history_.size() || press_position_) {
@@ -543,15 +577,18 @@ public:
         selected_ = action.after.tool == Tool::pen ? std::nullopt : std::optional<std::size_t>{action.index};
         wheel_steps_ = 0.0;
         refresh_controls();
-        update();
+        update_canvas();
     }
     QImage rendered() const {
         auto output = image_.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        output.setDevicePixelRatio(1);
         QPainter painter(&output);
         painter.setRenderHint(QPainter::Antialiasing);
         for (const auto &stroke : strokes_) {
             draw_stroke(painter, stroke);
         }
+        painter.end();
+        output.setDevicePixelRatio(image_.devicePixelRatio());
         return output;
     }
 
@@ -588,12 +625,20 @@ private:
                         !press_position_ && applied_edits_ > 0, !press_position_ && applied_edits_ < history_.size()});
     }
 
+    void update_canvas() {
+        if (redraw_) {
+            redraw_();
+        } else {
+            update();
+        }
+    }
+
     void select(std::optional<std::size_t> index) {
         if (selected_ != index) {
             selected_ = index;
             wheel_steps_ = 0.0;
             refresh_controls();
-            update();
+            update_canvas();
         }
     }
 
@@ -736,7 +781,7 @@ private:
             const auto resized = resize_rectangle_edge(box, drag.target, delta);
             stroke.points = {resized.topLeft(), resized.bottomRight()};
         }
-        update();
+        update_canvas();
     }
 
     std::optional<std::size_t> shape_at(QPointF position) const {
@@ -767,8 +812,8 @@ private:
         return std::nullopt;
     }
 
-    void paintEvent(QPaintEvent *) override {
-        QPainter painter(this);
+public:
+    void draw(QPainter &painter) const {
         painter.fillRect(rect(), QColor("#eaf0f7"));
         painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
         const auto area = content();
@@ -799,6 +844,13 @@ private:
             }
         }
     }
+
+private:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        draw(painter);
+    }
+
     void mousePressEvent(QMouseEvent *event) override {
         if (event->button() != Qt::LeftButton) {
             return;
@@ -843,7 +895,7 @@ private:
                 stroke.points.back() = point;
             }
         }
-        update();
+        update_canvas();
     }
     void mouseReleaseEvent(QMouseEvent *event) override {
         if (event->button() != Qt::LeftButton || !press_position_) {
@@ -888,7 +940,7 @@ private:
             }
         }
         refresh_controls();
-        update();
+        update_canvas();
     }
 
     void wheelEvent(QWheelEvent *event) override {
@@ -923,6 +975,7 @@ private:
 
     QImage image_;
     std::function<void(AnnotationControls)> show_controls_;
+    std::function<void()> redraw_;
     bool fill_canvas_;
     std::vector<Stroke> strokes_;
     std::vector<HistoryAction> history_;
@@ -1130,11 +1183,23 @@ struct AnnotationWidgets {
     AnnotationCanvas *canvas;
 };
 
-AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image, bool in_selection,
-                                           std::function<void(QImage)> finished) {
-    auto *toolbar = new QWidget(&editor);
+enum class AnnotationMode { window, capture, pin };
+
+AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image, AnnotationMode mode,
+                                             std::function<void(QImage)> finished, std::function<void()> redraw = {}) {
+    const bool inline_editor = mode != AnnotationMode::window;
+    const Qt::WindowFlags toolbar_flags = mode == AnnotationMode::pin
+        ? Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint : Qt::WindowFlags{};
+    auto *toolbar = new QWidget(&editor, toolbar_flags);
+    if (inline_editor) {
+        toolbar->setObjectName(mode == AnnotationMode::pin ? "pinAnnotationToolbar" : "captureAnnotationToolbar");
+        toolbar->setAttribute(Qt::WA_StyledBackground);
+        toolbar->setStyleSheet(QStringLiteral("QWidget#%1 { background: palette(window); border: 1px solid palette(mid); }")
+                                   .arg(toolbar->objectName()));
+        toolbar->setCursor(Qt::ArrowCursor);
+    }
     auto *layout = new QHBoxLayout(toolbar);
-    layout->setContentsMargins(in_selection ? QMargins(7, 6, 7, 6) : QMargins());
+    layout->setContentsMargins(inline_editor ? QMargins(7, 6, 7, 6) : QMargins());
     auto *width = new QSlider(Qt::Horizontal, toolbar);
     width->setObjectName("annotationWidth");
     width->setRange(minimum_line_width, maximum_line_width);
@@ -1147,14 +1212,14 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
     auto *redo = new QPushButton(QObject::tr("重做"), toolbar);
     undo->setToolTip(QObject::tr("撤销（Ctrl+Z）"));
     redo->setToolTip(QObject::tr("重做（Ctrl+Y）"));
-    auto *canvas = new AnnotationCanvas(image, editor, in_selection, [width, width_value, undo, redo](AnnotationControls controls) {
+    auto *canvas = new AnnotationCanvas(image, editor, inline_editor, [width, width_value, undo, redo](AnnotationControls controls) {
         const QSignalBlocker blocked(width);
         width->setValue(controls.width);
         width_value->setText(QObject::tr("%1 px").arg(controls.width));
         width->setToolTip(controls.selected ? QObject::tr("调整选中图形的线宽") : QObject::tr("调整绘制线宽，也可在画布上滚动"));
         undo->setEnabled(controls.can_undo);
         redo->setEnabled(controls.can_redo);
-    });
+    }, std::move(redraw));
     canvas->setObjectName("annotationCanvas");
     QObject::connect(width, &QSlider::valueChanged, canvas, &AnnotationCanvas::set_width);
     auto *tools = new QComboBox(toolbar);
@@ -1183,23 +1248,70 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
     layout->addWidget(redo);
     QObject::connect(undo, &QPushButton::clicked, canvas, &AnnotationCanvas::undo);
     QObject::connect(redo, &QPushButton::clicked, canvas, &AnnotationCanvas::redo);
-    const auto finish = [&editor, finished = std::move(finished)](QImage result) {
+    const auto finish = [&editor, toolbar, finished = std::move(finished)](QImage result) {
+        toolbar->hide();
         editor.close();
         finished(std::move(result));
     };
     const auto cancel = [finish] { finish({}); };
-    if (in_selection) {
+    if (inline_editor) {
         button(QObject::tr("取消"), cancel);
     } else {
         layout->addStretch();
         button(QObject::tr("复制"), [canvas] { QApplication::clipboard()->setImage(canvas->rendered()); });
     }
     button(QObject::tr("完成标注"), [canvas, finish] { finish(canvas->rendered()); });
-    new QShortcut(QKeySequence::Undo, &editor, [canvas] { canvas->undo(); }, Qt::WidgetWithChildrenShortcut);
-    new QShortcut(QKeySequence(QKeyCombination(Qt::ControlModifier, Qt::Key_Y)), &editor,
-                  [canvas] { canvas->redo(); }, Qt::WidgetWithChildrenShortcut);
-    new QShortcut(QKeySequence(Qt::Key_Escape), &editor, cancel, Qt::WidgetWithChildrenShortcut);
+    const auto bind_shortcuts = [&](QWidget &scope) {
+        new QShortcut(QKeySequence::Undo, &scope, [canvas] { canvas->undo(); }, Qt::WidgetWithChildrenShortcut);
+        new QShortcut(QKeySequence(QKeyCombination(Qt::ControlModifier, Qt::Key_Y)), &scope,
+                      [canvas] { canvas->redo(); }, Qt::WidgetWithChildrenShortcut);
+        new QShortcut(QKeySequence(Qt::Key_Escape), &scope, cancel, Qt::WidgetWithChildrenShortcut);
+    };
+    bind_shortcuts(editor);
+    if (toolbar->isWindow()) {
+        bind_shortcuts(*toolbar);
+    }
     return {toolbar, canvas};
+}
+
+void PinnedImage::begin_annotation() {
+    settle_current_zoom();
+    auto *editor = new QWidget(this);
+    editor->setAttribute(Qt::WA_DeleteOnClose);
+    editor->setAttribute(Qt::WA_NoMousePropagation);
+    editor->setFocusPolicy(Qt::StrongFocus);
+    editor->setGeometry(contentsRect());
+    const auto widgets = create_annotation_widgets(*editor, image_, AnnotationMode::pin, [this](QImage result) {
+        annotation_ = nullptr;
+        annotation_canvas_ = nullptr;
+        if (!result.isNull()) {
+            image_ = std::move(result);
+        }
+        close_shortcut_->setEnabled(true);
+        setCursor(Qt::OpenHandCursor);
+        activateWindow();
+        refresh_frame();
+    }, [this] { refresh_frame(); });
+    annotation_ = editor;
+    annotation_canvas_ = widgets.canvas;
+    close_shortcut_->setEnabled(false);
+    setCursor(Qt::ArrowCursor);
+    widgets.canvas->setGeometry(editor->rect());
+    position_capture_toolbar(*widgets.toolbar, QRect(mapToGlobal(contentsRect().topLeft()), contentsRect().size()));
+    widgets.toolbar->setAttribute(Qt::WA_ShowWithoutActivating);
+    editor->show();
+    widgets.toolbar->show();
+    editor->setFocus();
+    refresh_frame();
+}
+
+void PinnedImage::draw_annotation(QPainter &painter, const QRect &content) const {
+    // Windows layered pins own the presentation, so paint the editor into the same frame.
+    painter.save();
+    painter.setClipRect(content);
+    painter.translate(content.topLeft());
+    annotation_canvas_->draw(painter);
+    painter.restore();
 }
 
 } // namespace
@@ -1211,7 +1323,7 @@ void open_annotation_window(const QImage &image, QWidget *parent, std::function<
         window->setWindowModality(Qt::WindowModal);
     }
     window->setWindowTitle(QObject::tr("ak_ocr 图片标注"));
-    const auto widgets = create_annotation_widgets(*window, image, false, [complete = std::move(complete)](QImage result) {
+    const auto widgets = create_annotation_widgets(*window, image, AnnotationMode::window, [complete = std::move(complete)](QImage result) {
         if (!result.isNull()) {
             complete(std::move(result));
         }
@@ -1231,11 +1343,8 @@ QWidget *open_capture_annotation(QWidget &overlay, const QRect &selection, const
     editor->setAttribute(Qt::WA_NoMousePropagation);
     editor->setFocusPolicy(Qt::StrongFocus);
     editor->setGeometry(overlay.rect());
-    const auto widgets = create_annotation_widgets(*editor, image, true, std::move(finished));
+    const auto widgets = create_annotation_widgets(*editor, image, AnnotationMode::capture, std::move(finished));
     widgets.canvas->setGeometry(selection);
-    widgets.toolbar->setObjectName("captureAnnotationToolbar");
-    widgets.toolbar->setAttribute(Qt::WA_StyledBackground);
-    widgets.toolbar->setStyleSheet("QWidget#captureAnnotationToolbar { background: palette(window); border: 1px solid palette(mid); }");
     position_capture_toolbar(*widgets.toolbar, QRect(overlay.mapToGlobal(selection.topLeft()), selection.size()));
     widgets.toolbar->raise();
     editor->show();

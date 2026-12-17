@@ -859,6 +859,114 @@ void test_pinned_image_controls(bool verify_screen = false) {
     expect(!window->isVisible(), "left double-click did not close the pin");
 }
 
+void test_pinned_image_annotation(bool verify_screen = false) {
+    QImage image(240, 150, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    auto pin = open_pin(image);
+    const auto initial_size = pin->contentsRect().size();
+    const QPoint cursor = pin->contentsRect().center();
+    QWheelEvent wheel(cursor, pin->mapToGlobal(cursor), QPoint(), QPoint(0, 120), Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(pin.get(), &wheel);
+    const auto wait = [](int millis) {
+        QEventLoop loop;
+        QTimer::singleShot(millis, &loop, &QEventLoop::quit);
+        loop.exec();
+    };
+    wait(450);
+    const auto pin_bounds = pin->geometry();
+    const auto content = pin->contentsRect();
+    expect(content.width() > initial_size.width(), "the pin did not enlarge before annotation");
+
+    const auto open_menu = [&](const QString &action_name) {
+        QTimer::singleShot(0, pin.get(), [&] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            if (!menu) return;
+            for (auto *action : menu->actions()) {
+                if (action->text() == action_name) {
+                    menu->setActiveAction(action);
+                    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                    QApplication::sendEvent(menu, &enter);
+                    break;
+                }
+            }
+            if (menu->isVisible()) menu->close();
+        });
+        QMouseEvent press(QEvent::MouseButtonPress, content.center(), pin->mapToGlobal(content.center()),
+                          Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+        QApplication::sendEvent(pin.get(), &press);
+    };
+
+    open_menu(QStringLiteral("标注"));
+    QPointer<QWidget> canvas = pin->findChild<QWidget *>("annotationCanvas");
+    auto *toolbar = pin->findChild<QWidget *>("pinAnnotationToolbar");
+    expect(canvas && toolbar && canvas->isVisible() && toolbar->isVisible() && canvas->window() == pin.get(),
+           "annotation did not open on the pin itself");
+    expect(canvas->size() == content.size() && canvas->mapToGlobal(QPoint()) == pin->mapToGlobal(content.topLeft()),
+           "the inline annotation canvas did not line up with the enlarged pin");
+
+    constexpr int line_width = 12;
+    auto *slider = toolbar->findChild<QSlider *>("annotationWidth");
+    expect(slider, "the pin annotation toolbar has no width control");
+    slider->setValue(line_width);
+    const auto sample = content.center();
+    const QColor ink("#e14346");
+    const auto check_pixel = [&](const QColor &expected) {
+        if (verify_screen && QApplication::platformName() == "windows") {
+            wait(50);
+            auto *screen = pin->screen();
+            const auto region = content.translated(pin->pos() - screen->geometry().topLeft());
+            const auto frame = screen->grabWindow(0, region.x(), region.y(), region.width(), region.height());
+            expect(!frame.isNull(), "could not sample the pin on the desktop");
+            const auto actual = frame.toImage().pixelColor((sample - content.topLeft()) * frame.devicePixelRatio());
+            if (actual != expected) {
+                RECT native{};
+                GetWindowRect(reinterpret_cast<HWND>(pin->winId()), &native);
+                throw std::runtime_error(QString("the Windows pin displayed %1 instead of %2 at (%3, %4), native size %5 × %6")
+                    .arg(actual.name(), expected.name()).arg(region.x()).arg(region.y()).arg(native.right - native.left)
+                    .arg(native.bottom - native.top).toStdString());
+            }
+        } else {
+            const bool editing = canvas && canvas->isVisible();
+            const auto frame = editing ? canvas->grab() : pin->grab();
+            const auto point = editing ? sample - content.topLeft() : sample;
+            expect(frame.toImage().pixelColor(point * frame.devicePixelRatio()) == expected,
+                   "the pin did not render its latest annotation");
+        }
+    };
+    const auto y = sample.y() - content.top();
+    drag_widget(*canvas, {canvas->width() / 4, y}, {canvas->width() * 3 / 4, y});
+    expect(pin->geometry() == pin_bounds, "drawing moved the pin");
+    check_pixel(ink);
+    panel_button(*toolbar, QStringLiteral("撤销"))->click();
+    check_pixel(Qt::white);
+    panel_button(*toolbar, QStringLiteral("重做"))->click();
+    check_pixel(ink);
+    panel_button(*toolbar, QStringLiteral("完成标注"))->click();
+    expect(pin->isVisible() && !toolbar->isVisible() && pin->geometry() == pin_bounds, "finishing changed or closed the pin");
+    check_pixel(ink);
+
+    open_menu(QStringLiteral("复制"));
+    const auto copied = QApplication::clipboard()->image();
+    expect(copied.size() == image.size() && copied.pixelColor(image.width() / 2, image.height() / 2) == ink,
+           "copying the edited pin did not preserve the annotation and source resolution");
+
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    open_menu(QStringLiteral("标注"));
+    canvas = pin->findChild<QWidget *>("annotationCanvas");
+    toolbar = pin->findChild<QWidget *>("pinAnnotationToolbar");
+    expect(canvas && toolbar && canvas->isVisible() && toolbar->isVisible(), "the pin could not reopen annotation");
+    drag_widget(*canvas, {canvas->width() / 4, y / 2}, {canvas->width() * 3 / 4, y / 2});
+    panel_button(*toolbar, QStringLiteral("取消"))->click();
+    expect(!toolbar->isVisible() && pin->isVisible(), "cancelling annotation closed the pin or left the toolbar visible");
+    open_menu(QStringLiteral("复制"));
+    expect(QApplication::clipboard()->image() == copied, "cancelling annotation modified the edited pin");
+    const QPoint offset(21, 17);
+    drag_widget(*pin, sample, sample + offset);
+    expect(pin->geometry() == pin_bounds.translated(offset), "the pin did not return to drag mode");
+    check_pixel(ink);
+}
+
 void test_pinned_image_glow() {
     auto settings = DesktopSettings::load();
     expect(settings.pin_image_glow, "pinned-image glow was disabled by default");
@@ -1350,7 +1458,8 @@ int main(int argc, char **argv) try {
     const auto args = app.arguments();
     if (args.size() == 2 && args[1] == "--pin-zoom") {
         test_pinned_image_controls(true);
-        out << "PASS: pin zoom, dragging and transparent repaint on " << app.platformName() << '\n';
+        test_pinned_image_annotation(true);
+        out << "PASS: pin zoom, dragging and inline annotation on " << app.platformName() << '\n';
         return 0;
     }
     test_capture();
@@ -1359,6 +1468,7 @@ int main(int argc, char **argv) try {
     test_annotation_width();
     test_annotation_handles();
     test_pinned_image_controls();
+    test_pinned_image_annotation();
     test_pinned_image_glow();
     test_service_status();
     test_restore_settings_from_tray();
