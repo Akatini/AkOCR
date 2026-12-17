@@ -1,11 +1,13 @@
 ocr_services:
   tencent:
+    display_name: 腾讯云 OCR
     protocol: tencent_ocr
     host: ocr.tencentcloudapi.com
     action: GeneralAccurateOCR
     api_version: "2018-11-19"
 multimodal:
   deepseek:
+    display_name: DeepSeek
     protocol: chat_completions
     base_url: https://api.deepseek.com
     model: deepseek-flash

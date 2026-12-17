@@ -21,10 +21,13 @@ struct OcrConfig {
     std::map<std::string, MultimodalOcrConfig> multimodal;
 };
 
+enum class OcrProviderKind { ocr_service, multimodal };
+
 struct TencentOcrProviderConfig {
     std::string host;
     std::string action;
     std::string api_version;
+    std::string display_name;
 };
 
 struct MultimodalOcrProviderConfig {
@@ -33,6 +36,7 @@ struct MultimodalOcrProviderConfig {
     std::optional<double> temperature;
     std::optional<int> max_tokens;
     std::optional<bool> thinking;
+    std::string display_name;
 };
 
 struct OcrProvidersConfig {

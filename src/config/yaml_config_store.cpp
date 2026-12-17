@@ -1,8 +1,12 @@
 #include "yaml_config_store.h"
 
+#include <algorithm>
 #include <fstream>
+#include <initializer_list>
 #include <random>
+#include <set>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include <yaml-cpp/yaml.h>
@@ -119,11 +123,13 @@ MultimodalOcrConfig parse_multimodal_settings(const YAML::Node &node, const std:
 
 TencentOcrProviderConfig parse_tencent_provider(const YAML::Node &node, const std::string &key,
                                                const std::filesystem::path &path) {
-    return {
+    TencentOcrProviderConfig config{
         require_field(node, key, "host", path),
         require_field(node, key, "action", path),
         require_field(node, key, "api_version", path)
     };
+    read_optional_field(node, "display_name", config.display_name);
+    return config;
 }
 
 MultimodalOcrProviderConfig parse_chat_completions_provider(const YAML::Node &node, const std::string &key,
@@ -139,6 +145,7 @@ MultimodalOcrProviderConfig parse_chat_completions_provider(const YAML::Node &no
     read_optional_field(node, "temperature", settings.temperature);
     read_optional_field(node, "max_tokens", settings.max_tokens);
     read_optional_field(node, "thinking", settings.thinking);
+    read_optional_field(node, "display_name", settings.display_name);
     return settings;
 }
 
@@ -223,6 +230,76 @@ private:
     std::filesystem::path file_;
 };
 
+void write_yaml(const std::filesystem::path &path, const YAML::Emitter &yaml) {
+    if (!yaml.good()) {
+        throw std::runtime_error("cannot serialize OCR configuration");
+    }
+    const auto directory = path.parent_path();
+    if (!directory.empty()) {
+        std::filesystem::create_directories(directory);
+    }
+    const ConfigStagingDirectory staging(directory);
+    std::ofstream file(staging.file(), std::ios::binary);
+    file << yaml.c_str() << '\n';
+    file.close();
+    if (!file) {
+        throw std::runtime_error("cannot write OCR configuration: " + path.u8string());
+    }
+    std::filesystem::rename(staging.file(), path);
+}
+
+std::filesystem::path credentials_path(const std::filesystem::path &directory) {
+    const auto dev = directory / "ocr.dev.yaml";
+    return std::filesystem::exists(dev) ? dev : directory / "ocr.yaml";
+}
+
+std::filesystem::path override_path(const std::filesystem::path &directory, OcrYamlPart part) {
+    return directory / (part == OcrYamlPart::provider ? "ocr.providers.local.yaml" : "ocr.user.yaml");
+}
+
+OcrProvidersConfig load_providers_file(const std::filesystem::path &path) {
+    OcrProvidersConfig config;
+    try {
+        const auto root = load_config_map(path);
+        read_providers(root, ocr_services, "tencent_ocr", "tencent_ocr", path,
+                       ocr_service_protocols, config.ocr_services);
+        read_providers(root, multimodal, legacy_multimodal_section(root), "chat_completions", path,
+                       multimodal_protocols, config.multimodal);
+    } catch (const YAML::Exception &error) {
+        throw invalid_yaml(path, error);
+    }
+    return config;
+}
+
+template<typename Config>
+void apply_overrides(std::map<std::string, Config> &base, std::map<std::string, Config> changes) {
+    for (auto &[name, value] : changes) {
+        base.insert_or_assign(name, std::move(value));
+    }
+}
+
+YAML::Node find_entry(const YAML::Node &root, const ConfigCategory &category, const std::string &name,
+                      const char *legacy, const std::filesystem::path &path) {
+    if (const auto group = config_section(root, category.key, path)) {
+        return group[name];
+    }
+    return name == category.legacy_instance ? config_section(root, legacy, path) : YAML::Node(YAML::NodeType::Undefined);
+}
+
+void validate_keys(const YAML::Node &node, std::initializer_list<std::string_view> allowed) {
+    if (!node.IsMap()) {
+        throw std::invalid_argument("expected a YAML mapping");
+    }
+    std::set<std::string> seen;
+    for (const auto &entry : node) {
+        const auto key = entry.first.as<std::string>();
+        if (!entry.second.IsScalar() || !seen.insert(key).second ||
+            std::find(allowed.begin(), allowed.end(), key) == allowed.end()) {
+            throw std::invalid_argument("unsupported, duplicate, or non-scalar YAML field");
+        }
+    }
+}
+
 } // namespace
 
 YamlConfigStore::YamlConfigStore(std::filesystem::path path) : path_(std::move(path)) {}
@@ -241,21 +318,24 @@ OcrConfig YamlConfigStore::load() const {
 }
 
 OcrConfig load_ocr_config(const std::filesystem::path &config_dir) {
-    const auto dev_path = config_dir / "ocr.dev.yaml";
-    return YamlConfigStore(std::filesystem::exists(dev_path) ? dev_path : config_dir / "ocr.yaml").load();
+    const auto base_path = credentials_path(config_dir);
+    const auto user_path = override_path(config_dir, OcrYamlPart::credentials);
+    auto config = std::filesystem::exists(base_path) ? YamlConfigStore(base_path).load() : OcrConfig{};
+    if (std::filesystem::exists(user_path)) {
+        auto changes = YamlConfigStore(user_path).load();
+        apply_overrides(config.ocr_services, std::move(changes.ocr_services));
+        apply_overrides(config.multimodal, std::move(changes.multimodal));
+    }
+    return config;
 }
 
 OcrProvidersConfig load_ocr_providers_config(const std::filesystem::path &config_dir) {
-    const auto path = config_dir / "ocr.providers.yaml";
-    OcrProvidersConfig config;
-    try {
-        const auto root = load_config_map(path);
-        read_providers(root, ocr_services, "tencent_ocr", "tencent_ocr", path,
-                       ocr_service_protocols, config.ocr_services);
-        read_providers(root, multimodal, legacy_multimodal_section(root), "chat_completions", path,
-                       multimodal_protocols, config.multimodal);
-    } catch (const YAML::Exception &error) {
-        throw invalid_yaml(path, error);
+    auto config = load_providers_file(config_dir / "ocr.providers.yaml");
+    const auto local = override_path(config_dir, OcrYamlPart::provider);
+    if (std::filesystem::exists(local)) {
+        auto changes = load_providers_file(local);
+        apply_overrides(config.ocr_services, std::move(changes.ocr_services));
+        apply_overrides(config.multimodal, std::move(changes.multimodal));
     }
     return config;
 }
@@ -266,21 +346,111 @@ void YamlConfigStore::save(const OcrConfig &config) const {
     write_instances(yaml, ocr_services.key, config.ocr_services);
     write_instances(yaml, multimodal.key, config.multimodal);
     yaml << YAML::EndMap;
-    if (!yaml.good()) {
-        throw std::runtime_error("cannot serialize OCR configuration");
+    write_yaml(path_, yaml);
+}
+
+OcrProviderYamlStore::OcrProviderYamlStore(std::filesystem::path directory) : directory_(std::move(directory)) {}
+
+std::filesystem::path OcrProviderYamlStore::destination(OcrYamlPart part) const {
+    return override_path(directory_, part);
+}
+
+std::string OcrProviderYamlStore::load(OcrProviderKind kind, const std::string &name, OcrYamlPart part) const {
+    const bool service = kind == OcrProviderKind::ocr_service;
+    const auto &category = service ? ocr_services : multimodal;
+    if (part == OcrYamlPart::credentials) {
+        const auto config = load_ocr_config(directory_);
+        YAML::Emitter yaml;
+        yaml << YAML::BeginMap;
+        int timeout;
+        if (service) {
+            const auto entry = config.ocr_services.find(name);
+            const auto settings = entry == config.ocr_services.end() ? TencentOcrConfig{} : entry->second;
+            write_settings(yaml, settings);
+            timeout = settings.timeout_seconds;
+        } else {
+            const auto entry = config.multimodal.find(name);
+            const auto settings = entry == config.multimodal.end() ? MultimodalOcrConfig{} : entry->second;
+            write_settings(yaml, settings);
+            timeout = settings.timeout_seconds;
+        }
+        yaml << YAML::Key << "timeout_seconds" << YAML::Value << timeout << YAML::EndMap;
+        return std::string(yaml.c_str()) + '\n';
     }
 
-    const auto directory = path_.parent_path();
-    if (!directory.empty()) {
-        std::filesystem::create_directories(directory);
+    const auto local = destination(part);
+    const auto path = directory_ / "ocr.providers.yaml";
+    try {
+        if (std::filesystem::exists(local)) {
+            const auto root = load_config_map(local);
+            const auto node = find_entry(root, category, name, service ? "tencent_ocr" : legacy_multimodal_section(root), local);
+            if (node) {
+                return YAML::Dump(node) + '\n';
+            }
+        }
+        const auto root = load_config_map(path);
+        const auto legacy = service ? "tencent_ocr" : legacy_multimodal_section(root);
+        const auto node = find_entry(root, category, name, legacy, path);
+        if (!node || !node.IsMap()) {
+            throw std::invalid_argument("OCR provider not found: " + name);
+        }
+        auto result = YAML::Clone(node);
+        if (!root[category.key]) {
+            result["protocol"] = service ? "tencent_ocr" : "chat_completions";
+            if (std::string_view(legacy) == "deepseek_ocr") {
+                const auto settings = parse_chat_completions_provider(node, legacy, path);
+                result["temperature"] = *settings.temperature;
+                result["max_tokens"] = *settings.max_tokens;
+                result["thinking"] = *settings.thinking;
+            }
+        }
+        return YAML::Dump(result) + '\n';
+    } catch (const YAML::Exception &error) {
+        throw invalid_yaml(path, error);
     }
-    const ConfigStagingDirectory staging(directory);
-    const auto &temporary = staging.file();
-    std::ofstream file(temporary, std::ios::binary);
-    file << yaml.c_str() << '\n';
-    file.close();
-    if (!file) {
-        throw std::runtime_error("cannot write OCR configuration: " + path_.u8string());
+}
+
+void OcrProviderYamlStore::save(OcrProviderKind kind, const std::string &name, OcrYamlPart part,
+                              const std::string &text) const {
+    const bool service = kind == OcrProviderKind::ocr_service;
+    const auto &category = service ? ocr_services : multimodal;
+    const auto path = destination(part);
+    const auto key = std::string(category.key) + "." + name;
+    if (name.empty()) {
+        throw std::invalid_argument("expected an OCR provider name");
     }
-    std::filesystem::rename(temporary, path_);
+    try {
+        const auto documents = YAML::LoadAll(text);
+        if (documents.size() != 1) {
+            throw std::invalid_argument("expected one YAML document");
+        }
+        const auto &node = documents.front();
+        if (part == OcrYamlPart::provider && service) {
+            validate_keys(node, {"protocol", "display_name", "host", "action", "api_version"});
+            if (require_field(node, key, "protocol", path) != "tencent_ocr") {
+                throw std::invalid_argument("expected protocol: tencent_ocr");
+            }
+            parse_tencent_provider(node, key, path);
+        } else if (part == OcrYamlPart::provider) {
+            validate_keys(node, {"protocol", "display_name", "base_url", "model", "temperature", "max_tokens", "thinking"});
+            if (require_field(node, key, "protocol", path) != "chat_completions") {
+                throw std::invalid_argument("expected protocol: chat_completions");
+            }
+            parse_chat_completions_provider(node, key, path);
+        } else if (service) {
+            validate_keys(node, {"secret_id", "secret_key", "region", "timeout_seconds"});
+            parse_tencent_settings(node, key, false);
+        } else {
+            validate_keys(node, {"api_key", "timeout_seconds"});
+            parse_multimodal_settings(node, key, false);
+        }
+        auto root = std::filesystem::exists(path) ? load_config_map(path) : YAML::Node(YAML::NodeType::Map);
+        config_section(root, category.key, path);
+        root[category.key][name] = node;
+        YAML::Emitter yaml;
+        yaml << root;
+        write_yaml(path, yaml);
+    } catch (const YAML::Exception &error) {
+        throw invalid_yaml(path, error);
+    }
 }
