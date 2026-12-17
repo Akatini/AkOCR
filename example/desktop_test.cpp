@@ -320,6 +320,27 @@ void test_image_selection() {
     stage->click();
     reference_shortcut(Qt::Key_Y);
     expect(original->image() == replacement, "staging a new draft after undo did not discard the old redo history");
+
+    window->show_result(QStringLiteral("翻译结果"), "discarded translation", translated, 0);
+    QApplication::processEvents();
+    const int compared_width = original->width();
+    auto *discard = panel_button(*window, QStringLiteral("丢弃草稿"));
+    expect(discard->isVisible() && stage->isVisible(), "discard was not available for the draft");
+    discard->click();
+    QApplication::processEvents();
+    expect(splitter->widget(1)->isHidden() && !discard->isVisible() && !stage->isVisible() &&
+           original->width() > compared_width && original->image() == replacement,
+           "discarding a draft did not restore the full left reference view");
+    reference_shortcut(Qt::Key_Z);
+    expect(original->image() == translated, "discarding a draft changed the reference history");
+    reference_shortcut(Qt::Key_Y);
+    expect(original->image() == replacement, "discarding a draft removed the redo version");
+
+    window->show_result(QStringLiteral("识别结果"), "temporary OCR text", {}, 0);
+    expect(!stage->isVisible() && panel_button(*window, QStringLiteral("关闭结果"))->isVisible(),
+           "discarded draft returned when displaying an OCR result");
+    discard->click();
+    expect(splitter->widget(1)->isHidden(), "closing a text result did not dismiss the right panel");
     window->close();
     select->trigger();
     expect(window->isVisible() && recognize->isEnabled(), "reopening image selection did not restore the workspace");

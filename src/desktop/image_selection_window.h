@@ -35,6 +35,7 @@ private:
     void set_reference(QImage image, const QString &name, const QString &source_path = {});
     void annotate();
     void stage_draft();
+    void discard_result();
     void apply_reference_version(const QString &message);
     void update_reference_actions();
     void display_result(const QString &title, const QString &text, bool show_text);
@@ -46,6 +47,7 @@ private:
     QLabel *filename_;
     QLabel *status_;
     QWidget *actions_;
+    QPushButton *discard_;
     QPushButton *stage_;
     QShortcut *undo_stage_;
     QShortcut *redo_stage_;

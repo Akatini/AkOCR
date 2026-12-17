@@ -67,6 +67,9 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     status_->hide();
     status_row_ = new QHBoxLayout;
     status_row_->addWidget(status_, 1);
+    discard_ = new QPushButton(this);
+    connect(discard_, &QPushButton::clicked, this, &ImageSelectionWindow::discard_result);
+    status_row_->addWidget(discard_);
     stage_ = new QPushButton(tr("暂存到左侧"), this);
     stage_->setToolTip(tr("将右图应用为参考图。Ctrl+Z 撤销，Ctrl+Y 重做。"));
     connect(stage_, &QPushButton::clicked, this, &ImageSelectionWindow::stage_draft);
@@ -218,6 +221,18 @@ void ImageSelectionWindow::stage_draft() {
     apply_reference_version(tr("已暂存为参考图"));
 }
 
+void ImageSelectionWindow::discard_result() {
+    if (processing_ || result_->isHidden()) {
+        return;
+    }
+    draft_ = {};
+    draft_label_.clear();
+    draft_skipped_ = 0;
+    clear_result();
+    status_->hide();
+    update_reference_actions();
+}
+
 void ImageSelectionWindow::apply_reference_version(const QString &message) {
     const auto &image = reference_versions_[reference_index_];
     const bool reset_view = preview_->image().size() != image.size();
@@ -231,6 +246,9 @@ void ImageSelectionWindow::apply_reference_version(const QString &message) {
 }
 
 void ImageSelectionWindow::update_reference_actions() {
+    discard_->setText(draft_.isNull() ? tr("关闭结果") : tr("丢弃草稿"));
+    discard_->setVisible(!result_->isHidden());
+    discard_->setEnabled(!processing_);
     stage_->setVisible(!draft_.isNull());
     stage_->setEnabled(!processing_ && !draft_.isNull());
     undo_stage_->setEnabled(!processing_ && reference_index_ > 0);
