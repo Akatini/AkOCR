@@ -585,14 +585,7 @@ void test_annotation_handles() {
         return (area.topLeft() + QPointF(x * area.width(), y * area.height())).toPoint();
     };
     const auto drag = [&](const QPoint &start, const QPoint &end) {
-        QMouseEvent press(QEvent::MouseButtonPress, start, canvas->mapToGlobal(start), Qt::LeftButton,
-                          Qt::LeftButton, Qt::NoModifier);
-        QMouseEvent move(QEvent::MouseMove, end, canvas->mapToGlobal(end), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-        QMouseEvent release(QEvent::MouseButtonRelease, end, canvas->mapToGlobal(end), Qt::LeftButton,
-                            Qt::NoButton, Qt::NoModifier);
-        QApplication::sendEvent(canvas, &press);
-        QApplication::sendEvent(canvas, &move);
-        QApplication::sendEvent(canvas, &release);
+        drag_widget(*canvas, start, end);
     };
     const auto press_key = [&](Qt::Key key) {
         QKeyEvent event(QEvent::KeyPress, key, Qt::ControlModifier);
@@ -618,6 +611,13 @@ void test_annotation_handles() {
     press_key(Qt::Key_Y);
     press_key(Qt::Key_Y);
     expect(frame() == moved_arrow, "Ctrl+Y did not restore both endpoint edits");
+    drag(point(0.42, 0.27), point(0.54, 0.30));
+    const auto translated_arrow = frame();
+    expect(translated_arrow != moved_arrow, "dragging the arrow body did not move it");
+    press_key(Qt::Key_Z);
+    expect(frame() == moved_arrow, "undo did not restore the arrow's original position");
+    press_key(Qt::Key_Y);
+    expect(frame() == translated_arrow, "redo did not restore the arrow body drag");
 
     tools->setCurrentText(QStringLiteral("矩形"));
     const auto arrow_only = frame();
@@ -638,6 +638,17 @@ void test_annotation_handles() {
     press_key(Qt::Key_Z);
     drag(corner, point(0.73, 0.51));
     expect(!redo->isEnabled(), "editing a control point after undo did not clear redo history");
+    const auto before_edge_drag = frame();
+    drag(point(0.52, 0.51), point(0.55, 0.47));
+    const auto after_edge_drag = frame();
+    expect(after_edge_drag != before_edge_drag, "dragging the rectangle edge did not resize it");
+    press_key(Qt::Key_Z);
+    expect(frame() == before_edge_drag, "undo did not restore the rectangle edge");
+    press_key(Qt::Key_Y);
+    expect(frame() == after_edge_drag, "redo did not restore the rectangle edge drag");
+    drag(point(0.73, 0.65), point(0.82, 0.68));
+    drag(point(0.60, 0.82), point(0.58, 0.89));
+    drag(point(0.30, 0.72), point(0.25, 0.74));
 
     panel_button(*editor, QStringLiteral("完成标注"))->click();
     expect(exported.size() == image.size(), "the edited shapes were not exported");
@@ -652,11 +663,12 @@ void test_annotation_handles() {
         }
         return false;
     };
-    expect(has_stroke(0.16, 0.40) && has_stroke(0.68, 0.14) && !has_stroke(0.58, 0.26),
-           "export did not reflect the two adjusted arrow endpoints");
-    expect(has_stroke(0.30, 0.82) && has_stroke(0.73, 0.51) && !has_stroke(0.63, 0.58),
-           "export did not reflect the adjusted rectangle and its fixed opposite corner");
-    expect(exported.pixelColor(qRound(image.width() * 0.73) + 3, qRound(image.height() * 0.51) - 3) == QColor(Qt::white),
+    expect(has_stroke(0.28, 0.43) && has_stroke(0.80, 0.17) && !has_stroke(0.16, 0.40) && !has_stroke(0.68, 0.14),
+           "export did not translate both arrow endpoints together");
+    expect(has_stroke(0.25, 0.47) && has_stroke(0.82, 0.47) && has_stroke(0.25, 0.89) && has_stroke(0.82, 0.89) &&
+           !has_stroke(0.52, 0.51) && !has_stroke(0.73, 0.65) && !has_stroke(0.60, 0.82) && !has_stroke(0.30, 0.72),
+           "export did not replace all four resized rectangle edges");
+    expect(exported.pixelColor(qRound(image.width() * 0.82) + 3, qRound(image.height() * 0.47) - 3) == QColor(Qt::white),
            "rectangle control points leaked into the exported image");
 }
 

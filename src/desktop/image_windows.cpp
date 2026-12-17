@@ -31,6 +31,7 @@
 #include <QWidget>
 #include <QWindow>
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <utility>
@@ -484,14 +485,14 @@ public:
 
     void set_tool(Tool tool) {
         tool_ = tool;
-        if (!handle_drag_) {
+        if (!shape_drag_) {
             select(std::nullopt);
         }
     }
     void set_color(QColor color) { color_ = color; }
     QColor color() const { return color_; }
     void set_width(int width) {
-        if (handle_drag_) {
+        if (shape_drag_) {
             refresh_controls();
             return;
         }
@@ -561,9 +562,12 @@ private:
         Stroke after;
     };
 
-    struct HandleDrag {
+    enum class DragTarget { control_point, arrow_body, top_edge, right_edge, bottom_edge, left_edge };
+
+    struct ShapeDrag {
         Stroke before;
-        int control;
+        DragTarget target;
+        int control = -1;
     };
 
     void record_edit(std::size_t index, std::optional<Stroke> before = std::nullopt) {
@@ -636,19 +640,47 @@ private:
         return closest;
     }
 
-    void move_handle(QPointF position) {
-        auto &stroke = strokes_[*selected_];
-        const auto &drag = *handle_drag_;
-        const auto delta = position - *press_position_;
-        if (delta.isNull()) {
-            stroke.points = drag.before.points;
-            update();
-            return;
+    DragTarget body_drag_target(const Stroke &stroke, const QPointF &position) const {
+        if (stroke.tool == Tool::arrow) {
+            return DragTarget::arrow_body;
         }
-        const auto area = content();
+        const QRectF box(to_canvas(stroke.points.front()), to_canvas(stroke.points.back()));
+        const auto closest = std::min({std::pair{qAbs(position.y() - box.top()), DragTarget::top_edge},
+                                       std::pair{qAbs(position.x() - box.right()), DragTarget::right_edge},
+                                       std::pair{qAbs(position.y() - box.bottom()), DragTarget::bottom_edge},
+                                       std::pair{qAbs(position.x() - box.left()), DragTarget::left_edge}});
+        return closest.second;
+    }
+
+    static Qt::CursorShape drag_cursor(DragTarget target, bool dragging) {
+        switch (target) {
+        case DragTarget::top_edge:
+        case DragTarget::bottom_edge:
+            return Qt::SizeVerCursor;
+        case DragTarget::left_edge:
+        case DragTarget::right_edge:
+            return Qt::SizeHorCursor;
+        case DragTarget::arrow_body:
+            return dragging ? Qt::ClosedHandCursor : Qt::OpenHandCursor;
+        case DragTarget::control_point:
+            return dragging ? Qt::ClosedHandCursor : Qt::SizeAllCursor;
+        }
+        return Qt::CrossCursor;
+    }
+
+    void update_hover_cursor(const QPointF &position) {
+        if (handle_at(position) >= 0) {
+            setCursor(drag_cursor(DragTarget::control_point, false));
+        } else if (const auto hit = shape_at(position)) {
+            setCursor(drag_cursor(body_drag_target(strokes_[*hit], position), false));
+        } else {
+            setCursor(Qt::CrossCursor);
+        }
+    }
+
+    void move_control_point(Stroke &stroke, const ShapeDrag &drag, const QPointF &delta) const {
         const auto points = control_points(drag.before);
-        const auto point = bounded_point(points[drag.control] + QPointF(delta.x() * image_.width() / area.width(),
-                                                                      delta.y() * image_.height() / area.height()));
+        const auto point = bounded_point(points[drag.control] + delta);
         if (stroke.tool == Tool::arrow) {
             if ((point - points[1 - drag.control]).manhattanLength() >= 1.0) {
                 stroke.points[drag.control] = point;
@@ -658,6 +690,51 @@ private:
             if (box.width() >= 1.0 && box.height() >= 1.0) {
                 stroke.points = {box.topLeft(), box.bottomRight()};
             }
+        }
+    }
+
+    QRectF resize_rectangle_edge(QRectF box, DragTarget target, const QPointF &delta) const {
+        const auto min_width = qMin(1.0, box.width());
+        const auto min_height = qMin(1.0, box.height());
+        switch (target) {
+        case DragTarget::top_edge:
+            box.setTop(qBound(0.0, box.top() + delta.y(), box.bottom() - min_height));
+            break;
+        case DragTarget::right_edge:
+            box.setRight(qBound(box.left() + min_width, box.right() + delta.x(), image_.width() - 1.0));
+            break;
+        case DragTarget::bottom_edge:
+            box.setBottom(qBound(box.top() + min_height, box.bottom() + delta.y(), image_.height() - 1.0));
+            break;
+        case DragTarget::left_edge:
+            box.setLeft(qBound(0.0, box.left() + delta.x(), box.right() - min_width));
+            break;
+        default:
+            break;
+        }
+        return box;
+    }
+
+    void move_shape(const QPointF &position) {
+        auto &stroke = strokes_[*selected_];
+        const auto &drag = *shape_drag_;
+        const auto shift = position - *press_position_;
+        const auto area = content();
+        const QPointF delta(shift.x() * image_.width() / area.width(), shift.y() * image_.height() / area.height());
+        if (delta.isNull()) {
+            stroke.points = drag.before.points;
+        } else if (drag.target == DragTarget::control_point) {
+            move_control_point(stroke, drag, delta);
+        } else if (drag.target == DragTarget::arrow_body) {
+            const auto bounds = shape_path(drag.before).boundingRect();
+            const QPointF offset(
+                qBound(qMin(0.0, -bounds.left()), delta.x(), qMax(0.0, image_.width() - 1.0 - bounds.right())),
+                qBound(qMin(0.0, -bounds.top()), delta.y(), qMax(0.0, image_.height() - 1.0 - bounds.bottom())));
+            stroke.points = {drag.before.points.front() + offset, drag.before.points.back() + offset};
+        } else {
+            const QRectF box(drag.before.points.front(), drag.before.points.back());
+            const auto resized = resize_rectangle_edge(box, drag.target, delta);
+            stroke.points = {resized.topLeft(), resized.bottomRight()};
         }
         update();
     }
@@ -674,11 +751,16 @@ private:
             if (stroke.tool == Tool::pen) {
                 continue;
             }
+            const auto path = shape_path(stroke);
+            const auto radius = (stroke.width + margin) / 2.0;
+            if (!path.controlPointRect().adjusted(-radius, -radius, radius, radius).contains(point)) {
+                continue;
+            }
             QPainterPathStroker hit;
-            hit.setWidth(stroke.width + margin);
+            hit.setWidth(radius * 2.0);
             hit.setCapStyle(Qt::RoundCap);
             hit.setJoinStyle(Qt::RoundJoin);
-            if (hit.createStroke(shape_path(stroke)).contains(point)) {
+            if (hit.createStroke(path).contains(point)) {
                 return index;
             }
         }
@@ -721,26 +803,29 @@ private:
         if (event->button() != Qt::LeftButton) {
             return;
         }
-        const int handle = handle_at(event->position());
-        if (handle >= 0) {
-            press_position_ = event->position();
-            handle_drag_ = HandleDrag{strokes_[*selected_], handle};
-            setCursor(Qt::ClosedHandCursor);
-        } else if (content().contains(event->position())) {
-            press_position_ = event->position();
-            if (const auto hit = shape_at(*press_position_)) {
-                select(hit);
-            }
+        const auto position = event->position();
+        const int handle = handle_at(position);
+        if (handle < 0 && !content().contains(position)) {
+            return;
+        }
+        press_position_ = position;
+        if (const auto hit = handle >= 0 ? selected_ : shape_at(position)) {
+            select(hit);
+            const auto &stroke = strokes_[*hit];
+            const int control = handle_at(position);
+            const auto target = control >= 0 ? DragTarget::control_point : body_drag_target(stroke, position);
+            shape_drag_ = ShapeDrag{stroke, target, control};
+            setCursor(drag_cursor(target, true));
         }
         refresh_controls();
     }
     void mouseMoveEvent(QMouseEvent *event) override {
         if (!press_position_) {
-            setCursor(handle_at(event->position()) >= 0 ? Qt::SizeAllCursor : Qt::CrossCursor);
+            update_hover_cursor(event->position());
             return;
         }
-        if (handle_drag_) {
-            move_handle(event->position());
+        if (shape_drag_) {
+            move_shape(event->position());
             return;
         }
         if (!drawing_) {
@@ -764,14 +849,14 @@ private:
         if (event->button() != Qt::LeftButton || !press_position_) {
             return;
         }
-        if (handle_drag_) {
-            move_handle(event->position());
-            if (strokes_[*selected_].points != handle_drag_->before.points) {
-                record_edit(*selected_, std::move(handle_drag_->before));
+        if (shape_drag_) {
+            move_shape(event->position());
+            if (strokes_[*selected_].points != shape_drag_->before.points) {
+                record_edit(*selected_, std::move(shape_drag_->before));
             }
-            handle_drag_.reset();
+            shape_drag_.reset();
             press_position_.reset();
-            setCursor(handle_at(event->position()) >= 0 ? Qt::SizeAllCursor : Qt::CrossCursor);
+            update_hover_cursor(event->position());
             refresh_controls();
             return;
         }
@@ -809,7 +894,7 @@ private:
     void wheelEvent(QWheelEvent *event) override {
         const int angle = event->angleDelta().y();
         const double steps = angle != 0 ? angle / 120.0 : event->pixelDelta().y() / 40.0;
-        if (steps == 0.0 || handle_drag_) {
+        if (steps == 0.0 || shape_drag_) {
             event->ignore();
             return;
         }
@@ -844,7 +929,7 @@ private:
     std::size_t applied_edits_ = 0;
     std::optional<std::size_t> selected_;
     std::optional<QPointF> press_position_;
-    std::optional<HandleDrag> handle_drag_;
+    std::optional<ShapeDrag> shape_drag_;
     Tool tool_ = Tool::pen;
     QColor color_{"#e14346"};
     int width_ = default_line_width;
