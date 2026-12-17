@@ -379,7 +379,6 @@ std::string OcrProviderYamlStore::load(OcrProviderKind kind, const std::string &
     }
 
     const auto local = destination(part);
-    const auto path = directory_ / "ocr.providers.yaml";
     try {
         if (std::filesystem::exists(local)) {
             const auto root = load_config_map(local);
@@ -388,11 +387,28 @@ std::string OcrProviderYamlStore::load(OcrProviderKind kind, const std::string &
                 return YAML::Dump(node) + '\n';
             }
         }
+    } catch (const YAML::Exception &error) {
+        throw invalid_yaml(local, error);
+    }
+    if (auto defaults = load_default_provider(kind, name)) {
+        return std::move(*defaults);
+    }
+    throw std::invalid_argument("OCR provider not found: " + name);
+}
+
+std::optional<std::string> OcrProviderYamlStore::load_default_provider(OcrProviderKind kind, const std::string &name) const {
+    const bool service = kind == OcrProviderKind::ocr_service;
+    const auto &category = service ? ocr_services : multimodal;
+    const auto path = directory_ / "ocr.providers.yaml";
+    try {
         const auto root = load_config_map(path);
         const auto legacy = service ? "tencent_ocr" : legacy_multimodal_section(root);
         const auto node = find_entry(root, category, name, legacy, path);
-        if (!node || !node.IsMap()) {
-            throw std::invalid_argument("OCR provider not found: " + name);
+        if (!node) {
+            return std::nullopt;
+        }
+        if (!node.IsMap()) {
+            throw std::invalid_argument("expected an OCR provider mapping: " + name);
         }
         auto result = YAML::Clone(node);
         if (!root[category.key]) {
@@ -405,6 +421,36 @@ std::string OcrProviderYamlStore::load(OcrProviderKind kind, const std::string &
             }
         }
         return YAML::Dump(result) + '\n';
+    } catch (const YAML::Exception &error) {
+        throw invalid_yaml(path, error);
+    }
+}
+
+void OcrProviderYamlStore::reset_provider(OcrProviderKind kind, const std::string &name) const {
+    if (!load_default_provider(kind, name)) {
+        throw std::invalid_argument("no default OCR provider configuration: " + name);
+    }
+    const auto path = destination(OcrYamlPart::provider);
+    if (!std::filesystem::exists(path)) {
+        return;
+    }
+    const bool service = kind == OcrProviderKind::ocr_service;
+    const auto &category = service ? ocr_services : multimodal;
+    try {
+        auto root = load_config_map(path);
+        auto group = config_section(root, category.key, path);
+        bool removed = group && group.remove(name);
+        if (name == category.legacy_instance) {
+            removed |= root.remove(service ? "tencent_ocr" : "multimodal_ocr");
+            if (!service) {
+                removed |= root.remove("deepseek_ocr");
+            }
+        }
+        if (removed) {
+            YAML::Emitter yaml;
+            yaml << root;
+            write_yaml(path, yaml);
+        }
     } catch (const YAML::Exception &error) {
         throw invalid_yaml(path, error);
     }

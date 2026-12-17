@@ -900,6 +900,38 @@ void test_result_viewer() {
     throw std::runtime_error("OCR result window did not open");
 }
 
+void test_ocr_config_migration() {
+    const QTemporaryDir directory;
+    expect(directory.isValid(), "cannot isolate OCR config migration");
+    const QDir root(directory.path());
+    expect(root.mkpath("config") && root.mkpath("app/config"), "cannot create migration directories");
+    const auto write = [&](const QString &name, const QByteArray &data) {
+        QFile file(root.filePath(name));
+        expect(file.open(QIODevice::WriteOnly) && file.write(data) == data.size(), "cannot write config migration fixture");
+    };
+    const auto read = [&](const QString &name) {
+        QFile file(root.filePath(name));
+        expect(file.open(QIODevice::ReadOnly), "cannot read migrated config");
+        return file.readAll();
+    };
+    write("config/ocr.yaml", "previous credentials\n");
+    write("config/ocr.user.yaml", "previous user settings\n");
+    write("config/ocr.providers.local.yaml", "previous provider settings\n");
+    write("app/config/ocr.yaml", "bundled defaults\n");
+    write("app/config/ocr.user.yaml", "current user settings\n");
+
+    const auto app = root.filePath("app");
+    expect(DesktopSettings::migrate_ocr_config(app).isEmpty(), "could not migrate existing OCR settings");
+    expect(read("app/config/ocr.yaml") == "bundled defaults\n" &&
+           read("app/config/ocr.dev.yaml") == "previous credentials\n" &&
+           read("app/config/ocr.user.yaml") == "current user settings\n" &&
+           read("app/config/ocr.providers.local.yaml") == "previous provider settings\n",
+           "migration did not preserve previous and current settings");
+    expect(QFile::remove(root.filePath("app/config/ocr.providers.local.yaml")), "could not remove the migrated override");
+    expect(DesktopSettings::migrate_ocr_config(app).isEmpty() && !root.exists("app/config/ocr.providers.local.yaml"),
+           "migration restored an override after it was removed");
+}
+
 void test_ocr_settings() {
     const QTemporaryDir directory;
     expect(directory.isValid(), "cannot create OCR settings fixtures");
@@ -918,8 +950,11 @@ void test_ocr_settings() {
     saved.remove("ocr/recognizer");
     saved.remove("ocr/dictionary");
     saved.setValue("ocr/models", directory.path());
+    saved.setValue("ocr/config", directory.filePath("old-config"));
     auto settings = DesktopSettings::load();
     expect(settings.detector == directory.filePath("PP-OCRv5_server_det_infer.onnx"), "legacy model directory did not migrate");
+    const auto app_config = QDir(QCoreApplication::applicationDirPath()).filePath("config");
+    expect(settings.config == app_config, "a saved path overrode the application config directory");
     settings.config = directory.path();
     DesktopJobs jobs;
     DesktopSettingsDialog dialog(settings, jobs);
@@ -936,6 +971,8 @@ void test_ocr_settings() {
     const auto reloaded = DesktopSettings::load();
     expect(reloaded.detector == detector->text() && reloaded.recognizer == recognizer->text() &&
            reloaded.dictionary == dictionary->text(), "OCR file choices did not persist independently");
+    expect(reloaded.config == app_config && saved.value("ocr/config") == directory.filePath("old-config"),
+           "saving settings persisted a custom OCR config directory");
 
     auto *source = dialog.findChild<QComboBox *>("ocrSource");
     auto *cloud_type = dialog.findChild<QComboBox *>("ocrCloudType");
@@ -944,6 +981,9 @@ void test_ocr_settings() {
     expect(source && cloud_type && provider && local_detection, "missing OCR service controls");
     expect(!cloud_type->isVisible(), "local OCR showed the cloud service type");
     source->setCurrentIndex(1);
+    for (auto *label : dialog.findChildren<QLabel *>()) {
+        expect(label->text() != QStringLiteral("配置目录"), "settings still offer a config directory field");
+    }
     expect(cloud_type->isVisible() && provider->count() == 1 && provider->currentText() == "Cloud OCR" &&
            dialog.preferences().backend == DesktopOcrBackend::cloud_ocr, "cloud OCR list showed other service types");
     expect(!detector->isVisible() && !recognizer->isVisible() && !dictionary->isVisible(), "cloud OCR showed unused model fields");
@@ -980,7 +1020,9 @@ void test_ocr_settings() {
     edit("editOcrProvider", "vision.example.test", "protocol: chat_completions\nbase_url: https://vision.example.test\nmodel: updated\n");
     edit("editOcrCredentials", "api_key:", "api_key: 'test-vision-key'\ntimeout_seconds: 20\n");
     dialog.preferences().save();
-    DesktopSettingsDialog reopened(DesktopSettings::load(), jobs);
+    auto reopened_settings = DesktopSettings::load();
+    reopened_settings.config = directory.path();
+    DesktopSettingsDialog reopened(reopened_settings, jobs);
     expect(reopened.findChild<QComboBox *>("ocrCloudType")->currentIndex() == 1 &&
            reopened.preferences().provider == "vision", "reopening settings did not restore the cloud service type");
     cloud_type->setCurrentIndex(0);
@@ -1004,6 +1046,46 @@ void test_ocr_settings() {
     }
     expect(invalid_rejected && load_ocr_config(path).ocr_services.at("sample").secret_id == "test-id",
            "invalid YAML settings overwrote working credentials");
+
+    edit("editOcrProvider", "ocr.example.test", "protocol: tencent_ocr\nhost: local.example.test\n"
+                                                   "action: GeneralAccurateOCR\napi_version: '2018-11-19'\n");
+    cloud_type->setCurrentIndex(1);
+    const auto reset_provider = [&](bool save) {
+        bool restored = false;
+        QTimer::singleShot(0, &dialog, [&] {
+            auto *window = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!window) return;
+            auto *editor = window->findChild<QPlainTextEdit *>();
+            auto *buttons = window->findChild<QDialogButtonBox *>();
+            if (editor && buttons && editor->toPlainText().contains("model: updated")) {
+                for (auto *button : buttons->buttons()) {
+                    if (buttons->buttonRole(button) == QDialogButtonBox::ResetRole) {
+                        button->click();
+                        restored = editor->toPlainText().contains("model: vision");
+                        break;
+                    }
+                }
+                if (restored && save) {
+                    buttons->button(QDialogButtonBox::Save)->click();
+                }
+            }
+            if (window->isVisible()) window->reject();
+        });
+        dialog.findChild<QPushButton *>("editOcrProvider")->click();
+        expect(restored, "reset did not restore the shipped YAML in the editor");
+    };
+    reset_provider(false);
+    expect(load_ocr_providers_config(path).multimodal.at("vision").model == "updated",
+           "cancelling the editor persisted a provider reset");
+    reset_provider(true);
+    const auto reset_providers = load_ocr_providers_config(path);
+    expect(reset_providers.multimodal.at("vision").model == "vision" && provider->currentText() == "Vision OCR" &&
+           reset_providers.ocr_services.at("sample").host == "local.example.test",
+           "the saved reset did not restore just the selected supplier");
+    QFile overrides(directory.filePath("ocr.providers.local.yaml"));
+    expect(overrides.open(QIODevice::ReadOnly) && !overrides.readAll().contains("vision:"),
+           "reset copied the default into the overrides instead of removing the override");
+    expect(load_ocr_config(path).multimodal.at("vision").api_key == "test-vision-key", "provider reset changed API credentials");
 }
 
 void test_capture_shortcut() {
@@ -1212,6 +1294,7 @@ int main(int argc, char **argv) try {
     test_pinned_image_controls();
     test_pinned_image_glow();
     test_service_status();
+    test_ocr_config_migration();
     test_ocr_settings();
     test_capture_shortcut();
     test_result_viewer();

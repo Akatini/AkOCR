@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 
 #include "ocr_config.h"
 
@@ -25,7 +26,9 @@ public:
     explicit OcrProviderYamlStore(std::filesystem::path directory);
     std::filesystem::path destination(OcrYamlPart part) const;
     std::string load(OcrProviderKind kind, const std::string &name, OcrYamlPart part) const;
+    std::optional<std::string> load_default_provider(OcrProviderKind kind, const std::string &name) const;
     void save(OcrProviderKind kind, const std::string &name, OcrYamlPart part, const std::string &text) const;
+    void reset_provider(OcrProviderKind kind, const std::string &name) const;
 
 private:
     std::filesystem::path directory_;

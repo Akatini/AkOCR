@@ -1,4 +1,5 @@
 #include "desktop_app.h"
+#include "desktop_settings.h"
 
 #include <QtCore/qt_windows.h>
 #include <QApplication>
@@ -22,6 +23,9 @@ int main(int argc, char *argv[]) {
     if (!instance || !QSystemTrayIcon::isSystemTrayAvailable()) {
         QMessageBox::warning(nullptr, QObject::tr("ak_ocr"), QObject::tr("无法启动桌面托盘。"));
         return 1;
+    }
+    if (const auto failed = DesktopSettings::migrate_ocr_config(app.applicationDirPath()); !failed.isEmpty()) {
+        QMessageBox::warning(nullptr, QObject::tr("OCR 配置"), QObject::tr("无法迁移旧配置到 %1").arg(failed));
     }
     DesktopApp desktop;
     const auto args = app.arguments();

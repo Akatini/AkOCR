@@ -2,20 +2,58 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QSettings>
+
+QString DesktopSettings::migrate_ocr_config(const QString &application_directory) {
+    QSettings saved;
+    const QDir executable(application_directory);
+    const QDir destination(executable.filePath("config"));
+    if (saved.value("ocr/config_migrated").toString() == destination.absolutePath()) {
+        return {};
+    }
+
+    auto parent = executable;
+    parent.cdUp();
+    const auto legacy_path = saved.value("ocr/config").toString().trimmed();
+    const QDir source(legacy_path.isEmpty() ? parent.filePath("config") : legacy_path);
+    if (source != destination) {
+        const auto copy = [&](const QString &from, const QString &to) {
+            const auto target = destination.filePath(to);
+            if (QFileInfo(source.filePath(from)).isFile() && !QFileInfo::exists(target) &&
+                (!QDir().mkpath(destination.absolutePath()) || !QFile::copy(source.filePath(from), target))) {
+                return QDir::toNativeSeparators(target);
+            }
+            return QString{};
+        };
+        for (const auto *file : {"ocr.dev.yaml", "ocr.user.yaml", "ocr.providers.local.yaml"}) {
+            if (const auto failed = copy(QLatin1String(file), QLatin1String(file)); !failed.isEmpty()) {
+                return failed;
+            }
+        }
+        // Some installs placed their own credentials in ocr.yaml before local overrides were added.
+        QFile previous(source.filePath("ocr.yaml"));
+        QFile defaults(destination.filePath("ocr.yaml"));
+        if (previous.open(QIODevice::ReadOnly) &&
+            (!defaults.open(QIODevice::ReadOnly) || previous.readAll() != defaults.readAll())) {
+            if (const auto failed = copy("ocr.yaml", "ocr.dev.yaml"); !failed.isEmpty()) {
+                return failed;
+            }
+        }
+    }
+    saved.setValue("ocr/config_migrated", destination.absolutePath());
+    return {};
+}
 
 DesktopSettings DesktopSettings::load() {
     const QSettings saved;
     const QDir executable(QCoreApplication::applicationDirPath());
     auto model_directory = executable;
-    auto config_directory = executable;
     if (!model_directory.exists("assets/models")) {
         model_directory.cdUp();
     }
     const QDir legacy_models(saved.value("ocr/models", model_directory.filePath("assets/models")).toString());
-    if (!config_directory.exists("config/ocr.yaml")) {
-        config_directory.cdUp();
-    }
     const auto backend = saved.value("ocr/backend", 0).toInt();
     const auto device = saved.value("ocr/device", static_cast<int>(OcrExecutionProvider::automatic)).toInt();
     auto provider = saved.value("ocr/provider").toString();
@@ -38,7 +76,7 @@ DesktopSettings DesktopSettings::load() {
         saved.value("ocr/detector", legacy_models.filePath("PP-OCRv5_server_det_infer.onnx")).toString(),
         saved.value("ocr/recognizer", legacy_models.filePath("PP-OCRv5_server_rec_infer.onnx")).toString(),
         saved.value("ocr/dictionary", legacy_models.filePath("ppocrv5_dict.txt")).toString(),
-        saved.value("ocr/config", config_directory.filePath("config")).toString(),
+        executable.filePath("config"),
         saved.value("ocr/supplier", provider).toString(),
         saved.value("translation/language", QStringLiteral("简体中文")).toString(),
         CaptureShortcut::from_string(saved.value("capture/hotkey", "Ctrl+Alt+A").toString()),
@@ -61,7 +99,6 @@ void DesktopSettings::save() const {
     target.setValue("ocr/detector", detector);
     target.setValue("ocr/recognizer", recognizer);
     target.setValue("ocr/dictionary", dictionary);
-    target.setValue("ocr/config", config);
     target.setValue("ocr/supplier", provider);
     target.setValue("translation/language", language);
     target.setValue("capture/hotkey", hotkey.to_string());

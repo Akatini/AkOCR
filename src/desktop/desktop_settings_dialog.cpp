@@ -145,7 +145,7 @@ PathField add_path(QFormLayout &form, const QString &label, const QString &value
 } // namespace
 
 DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences, DesktopJobs &jobs)
-    : jobs_(jobs), client_(new QNetworkAccessManager(this)), tabs_(new QTabWidget(this)) {
+    : jobs_(jobs), config_directory_(preferences.config), client_(new QNetworkAccessManager(this)), tabs_(new QTabWidget(this)) {
     setWindowTitle(tr("ak_ocr 设置"));
     resize(610, 410);
     auto *layout = new QVBoxLayout(this);
@@ -289,8 +289,6 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
     cloud_type_->setCurrentIndex(cloud_type_->findData(static_cast<int>(provider_kind(preferences.backend))));
     form.addRow(tr("服务类型"), cloud_type_);
 
-    const auto config = add_path(form, tr("配置目录"), preferences.config);
-    config_ = config.edit;
     provider_ = new QComboBox;
     provider_->setObjectName("ocrProvider");
     provider_->setPlaceholderText(tr("选择供应商"));
@@ -324,13 +322,12 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
     model_status->setWordWrap(true);
     form.addRow(model_status);
 
-    const auto update_rows = [this, &form, config, detector, recognizer, dictionary, model_status] {
+    const auto update_rows = [this, &form, detector, recognizer, dictionary, model_status] {
         const bool local = backend_->currentIndex() == 0;
         const bool cloud_model = !local && cloud_kind() == OcrProviderKind::multimodal;
         const bool uses_detector = local || (cloud_model && local_detection_->isChecked());
         form.setRowVisible(device_, local);
         form.setRowVisible(cloud_type_, !local);
-        form.setRowVisible(config.row, !local);
         form.setRowVisible(provider_, !local);
         form.setRowVisible(edit_provider_, !local);
         form.setRowVisible(edit_credentials_, !local);
@@ -349,18 +346,6 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
         form.setRowVisible(model_status, !missing.isEmpty());
         form.setRowVisible(provider_status_, !local && !provider_status_->text().isEmpty());
     };
-    auto *reload = new QTimer(this);
-    reload->setSingleShot(true);
-    reload->setInterval(180);
-    connect(config_, &QLineEdit::textChanged, this, [this, reload] {
-        edit_provider_->setEnabled(false);
-        edit_credentials_->setEnabled(false);
-        reload->start();
-    });
-    connect(reload, &QTimer::timeout, this, [this, update_rows] {
-        refresh_providers(provider_->currentData().toString());
-        update_rows();
-    });
     connect(backend_, &QComboBox::currentIndexChanged, this, [this, update_rows](int index) {
         if (index == 1) {
             refresh_providers(provider_->currentData().toString());
@@ -399,11 +384,7 @@ void DesktopSettingsDialog::refresh_providers(const QString &selected) {
     const QSignalBlocker blocked(provider_);
     provider_->clear();
     try {
-        if (config_->text().trimmed().isEmpty()) {
-            provider_status_->setText(tr("请选择云服务配置目录。"));
-            return;
-        }
-        const auto config = load_ocr_providers_config(std::filesystem::path(config_->text().trimmed().toStdWString()));
+        const auto config = load_ocr_providers_config(std::filesystem::path(config_directory_.toStdWString()));
         int selection = -1;
         const auto add_providers = [&](const auto &providers) {
             for (const auto &[name, entry] : providers) {
@@ -436,15 +417,29 @@ void DesktopSettingsDialog::refresh_providers(const QString &selected) {
 
 void DesktopSettingsDialog::edit_cloud_yaml(OcrYamlPart part) {
     const auto name = provider_->currentData().toString();
+    const auto id = name.toStdString();
     const auto kind = cloud_kind();
-    const OcrProviderYamlStore store(std::filesystem::path(config_->text().trimmed().toStdWString()));
-    const auto title = part == OcrYamlPart::provider ? tr("供应商配置") : tr("API 密钥");
+    const OcrProviderYamlStore store(std::filesystem::path(config_directory_.toStdWString()));
+    const bool provider_config = part == OcrYamlPart::provider;
+    const auto title = provider_config ? tr("供应商配置") : tr("API 密钥");
     try {
+        QString defaults;
+        if (provider_config) {
+            if (const auto yaml = store.load_default_provider(kind, id)) {
+                defaults = QString::fromStdString(*yaml);
+            }
+        }
         YamlEditorDialog editor(tr("%1 · %2").arg(provider_->currentText(), title),
                                 tr("保存到 %1").arg(QString::fromStdWString(store.destination(part).wstring())),
-                                QString::fromStdString(store.load(kind, name.toStdString(), part)),
-                                [&](const QString &text) { store.save(kind, name.toStdString(), part, text.toStdString()); }, this);
-        if (editor.exec() == QDialog::Accepted && part == OcrYamlPart::provider) {
+                                QString::fromStdString(store.load(kind, id, part)),
+                                [&](const QString &text) {
+            if (!defaults.isEmpty() && text == defaults) {
+                store.reset_provider(kind, id);
+            } else {
+                store.save(kind, id, part, text.toStdString());
+            }
+        }, this, defaults);
+        if (editor.exec() == QDialog::Accepted && provider_config) {
             refresh_providers(name);
         }
     } catch (const std::exception &error) {
@@ -461,7 +456,7 @@ DesktopSettings DesktopSettingsDialog::preferences() const {
     }
     return {backend, static_cast<OcrExecutionProvider>(device_->currentIndex()),
             detector_->text().trimmed(), recognizer_->text().trimmed(), dictionary_->text().trimmed(),
-            config_->text().trimmed(), provider_->currentData().toString(),
+            config_directory_, provider_->currentData().toString(),
             language_->currentText().trimmed(), hotkey_->shortcut(), translation(), pin_image_glow_->isChecked()};
 }
 

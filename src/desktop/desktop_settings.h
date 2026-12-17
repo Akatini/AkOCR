@@ -33,6 +33,7 @@ struct DesktopSettings {
     DesktopTranslationSettings translation;
     bool pin_image_glow = true;
 
+    static QString migrate_ocr_config(const QString &application_directory);
     static DesktopSettings load();
     void save() const;
 };

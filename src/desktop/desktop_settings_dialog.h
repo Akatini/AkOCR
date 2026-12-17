@@ -43,6 +43,7 @@ private:
     void set_status(ServiceStatus status, const QString &text);
 
     DesktopJobs &jobs_;
+    const QString config_directory_;
     QNetworkAccessManager *client_;
     QTimer probe_timer_;
     int probe_generation_ = 0;
@@ -53,7 +54,6 @@ private:
     QLineEdit *detector_;
     QLineEdit *recognizer_;
     QLineEdit *dictionary_;
-    QLineEdit *config_;
     QComboBox *cloud_type_;
     QComboBox *provider_;
     QCheckBox *local_detection_;

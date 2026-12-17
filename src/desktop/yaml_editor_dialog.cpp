@@ -44,7 +44,7 @@ private:
 } // namespace
 
 YamlEditorDialog::YamlEditorDialog(const QString &title, const QString &destination, const QString &text,
-                                   std::function<void(const QString &)> save, QWidget *parent)
+                                   std::function<void(const QString &)> save, QWidget *parent, const QString &defaults)
     : QDialog(parent) {
     setWindowTitle(title);
     resize(570, 380);
@@ -73,6 +73,15 @@ YamlEditorDialog::YamlEditorDialog(const QString &title, const QString &destinat
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
     buttons->button(QDialogButtonBox::Save)->setText(tr("保存"));
     buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
+    if (!defaults.isEmpty()) {
+        auto *reset = buttons->addButton(tr("重置为默认"), QDialogButtonBox::ResetRole);
+        reset->setToolTip(tr("恢复随软件提供的配置，保存后生效。"));
+        connect(reset, &QPushButton::clicked, this, [editor, error, defaults] {
+            editor->setPlainText(defaults);
+            error->hide();
+            editor->setFocus();
+        });
+    }
     layout->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(buttons, &QDialogButtonBox::accepted, this, [this, editor, error, save = std::move(save)] {
