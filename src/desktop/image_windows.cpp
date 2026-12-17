@@ -274,6 +274,85 @@ void ImagePreview::set_image(QImage image) {
     update();
 }
 
+void ImagePreview::link_view(ImagePreview &other) {
+    Q_ASSERT(&other != this);
+    if (linked_) {
+        linked_->linked_.clear();
+        linked_->update();
+    }
+    if (other.linked_) {
+        other.linked_->linked_.clear();
+        other.linked_->update();
+    }
+    linked_ = &other;
+    other.linked_ = this;
+    other.zoom_ = zoom_;
+    other.center_ = center_;
+    other.update();
+    update();
+}
+
+void ImagePreview::reset_view() {
+    set_view(1.0, {0.5, 0.5});
+}
+
+bool ImagePreview::event(QEvent *event) {
+    const auto type = event->type();
+    if (linked_ && (type == QEvent::Resize || type == QEvent::Show || type == QEvent::Hide)) {
+        linked_->update();
+    }
+    return QWidget::event(event);
+}
+
+QRectF ImagePreview::viewport_rect() const {
+    auto area = size();
+    if (linked_ && linked_->isVisible()) {
+        area = area.boundedTo(linked_->size());
+    }
+    QRectF viewport{QPointF(), QSizeF(area)};
+    viewport.moveCenter(QRectF(rect()).center());
+    return viewport;
+}
+
+QSizeF ImagePreview::image_size(double zoom) const {
+    if (image_.isNull()) {
+        return {};
+    }
+    const auto viewport = viewport_rect();
+    const double fit = qMin(1.0, qMin(viewport.width() / image_.width(), viewport.height() / image_.height()));
+    return QSizeF(image_.size()) * (fit * zoom);
+}
+
+QPointF ImagePreview::bounded_center(const QPointF &center, const QSizeF &size) const {
+    const auto viewport = viewport_rect();
+    const auto bounded = [](double coordinate, double view_extent, double image_extent) {
+        if (image_extent <= view_extent) {
+            return 0.5;
+        }
+        const double margin = view_extent / (2.0 * image_extent);
+        return qBound(margin, coordinate, 1.0 - margin);
+    };
+    return {bounded(center.x(), viewport.width(), size.width()), bounded(center.y(), viewport.height(), size.height())};
+}
+
+QRectF ImagePreview::image_rect() const {
+    const auto size = image_size(zoom_);
+    const auto center = bounded_center(center_, size);
+    const QPointF origin = viewport_rect().center() - QPointF(center.x() * size.width(), center.y() * size.height());
+    return {origin, size};
+}
+
+void ImagePreview::set_view(double zoom, const QPointF &center) {
+    zoom_ = zoom;
+    center_ = bounded_center(center, image_size(zoom));
+    if (linked_) {
+        linked_->zoom_ = zoom_;
+        linked_->center_ = center_;
+        linked_->update();
+    }
+    update();
+}
+
 void ImagePreview::paintEvent(QPaintEvent *) {
     QPainter painter(this);
     painter.fillRect(rect(), QColor("#eef3f9"));
@@ -282,12 +361,61 @@ void ImagePreview::paintEvent(QPaintEvent *) {
         painter.drawText(rect(), Qt::AlignCenter, tr("请选择图片"));
         return;
     }
-    auto size = image_.size();
-    if (size.width() > width() || size.height() > height()) {
-        size.scale(rect().size(), Qt::KeepAspectRatio);
-    }
+    painter.setClipRect(viewport_rect());
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
-    painter.drawImage(QRect(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size), image_);
+    painter.drawImage(image_rect(), image_);
+}
+
+void ImagePreview::wheelEvent(QWheelEvent *event) {
+    const int pixels = event->pixelDelta().y();
+    const double steps = pixels != 0 ? pixels / 40.0 : event->angleDelta().y() / 120.0;
+    const auto current = image_rect();
+    if (current.isEmpty() || steps == 0.0) {
+        event->ignore();
+        return;
+    }
+    event->accept();
+    const double zoom = qBound(1.0, zoom_ * std::pow(1.2, steps), 16.0);
+    if (zoom == zoom_) {
+        return;
+    }
+    const auto cursor = event->position();
+    const double x = qBound(0.0, (cursor.x() - current.left()) / current.width(), 1.0);
+    const double y = qBound(0.0, (cursor.y() - current.top()) / current.height(), 1.0);
+    const auto offset = cursor - viewport_rect().center();
+    const auto size = image_size(zoom);
+    set_view(zoom, {x - offset.x() / size.width(), y - offset.y() / size.height()});
+}
+
+void ImagePreview::mousePressEvent(QMouseEvent *event) {
+    const auto area = image_rect();
+    const auto viewport = viewport_rect();
+    if (event->button() == Qt::LeftButton && area.contains(event->position()) && viewport.contains(event->position()) &&
+        (area.width() > viewport.width() || area.height() > viewport.height())) {
+        dragging_ = true;
+        drag_position_ = event->position();
+        setCursor(Qt::ClosedHandCursor);
+    }
+}
+
+void ImagePreview::mouseMoveEvent(QMouseEvent *event) {
+    if (!dragging_ || !event->buttons().testFlag(Qt::LeftButton)) {
+        return;
+    }
+    const auto size = image_size(zoom_);
+    if (!size.isEmpty()) {
+        const auto delta = event->position() - drag_position_;
+        const auto center = bounded_center(center_, size) - QPointF(delta.x() / size.width(), delta.y() / size.height());
+        set_view(zoom_, center);
+    }
+    drag_position_ = event->position();
+}
+
+void ImagePreview::mouseReleaseEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton && dragging_) {
+        dragging_ = false;
+        unsetCursor();
+    }
 }
 
 bool save_desktop_image(QWidget &parent, const QImage &image) {

@@ -1,18 +1,38 @@
 #pragma once
 
 #include <QImage>
+#include <QPointer>
 #include <QWidget>
 
 class ImagePreview final : public QWidget {
+    Q_OBJECT
+
 public:
     explicit ImagePreview(const QImage &image = {}, QWidget *parent = nullptr);
     const QImage &image() const noexcept { return image_; }
     void set_image(QImage image);
+    void link_view(ImagePreview &other);
+    void reset_view();
+    QRectF image_rect() const;
 
 private:
+    bool event(QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    QRectF viewport_rect() const;
+    QSizeF image_size(double zoom) const;
+    QPointF bounded_center(const QPointF &center, const QSizeF &image_size) const;
+    void set_view(double zoom, const QPointF &center);
 
     QImage image_;
+    QPointer<ImagePreview> linked_;
+    double zoom_ = 1.0;
+    QPointF center_{0.5, 0.5};
+    QPointF drag_position_;
+    bool dragging_ = false;
 };
 
 bool save_desktop_image(QWidget &parent, const QImage &image);
