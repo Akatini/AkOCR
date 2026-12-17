@@ -16,6 +16,8 @@
 #include <QScreen>
 #include <QScrollBar>
 #include <QSettings>
+#include <QSplitter>
+#include <QTabBar>
 #include <QSyntaxHighlighter>
 #include <QTabWidget>
 #include <QTcpServer>
@@ -134,7 +136,7 @@ void test_capture() {
 void test_image_selection() {
     const QTemporaryDir directory;
     const auto filename = directory.filePath("capture.png");
-    QImage image(200, 100, QImage::Format_RGB32);
+    QImage image(1024, 1024, QImage::Format_RGB32);
     image.fill(Qt::white);
     expect(directory.isValid() && image.save(filename), "cannot create toolbar test image");
     DesktopApp desktop;
@@ -187,6 +189,66 @@ void test_image_selection() {
     auto *result = window->findChild<QPlainTextEdit *>();
     expect(recognize->isEnabled() && result && result->toPlainText().contains("missing-detector.onnx"),
            "recognition failure did not appear inside the image selection window");
+
+    QImage translated(image.size(), QImage::Format_RGB32);
+    translated.fill(Qt::red);
+    window->show_result(QStringLiteral("翻译结果"), "translated text", translated, 0);
+    auto *navigation = window->findChild<QTabBar *>();
+    auto *splitter = window->findChild<QSplitter *>();
+    const auto previews = window->findChildren<ImagePreview *>();
+    expect(navigation && splitter && previews.size() == 2, "translated image could not be compared with the original");
+    auto *original = qobject_cast<ImagePreview *>(splitter->widget(0));
+    auto *comparison = splitter->widget(1)->findChild<ImagePreview *>();
+    expect(original && comparison, "original and translated canvases are missing");
+    splitter->setSizes({530, 290});
+    QApplication::processEvents();
+    expect(navigation->mapToGlobal(QPoint(0, navigation->height())).y() <= original->mapToGlobal(QPoint()).y() &&
+           original->mapToGlobal(QPoint()).y() == comparison->mapToGlobal(QPoint()).y() &&
+           original->height() == comparison->height(), "result controls reduced or misaligned the comparison canvas");
+
+    const auto sample = [](const ImagePreview &preview, const QPointF &point) {
+        const auto area = preview.image_rect();
+        return QPointF((point.x() - area.left()) / area.width(), (point.y() - area.top()) / area.height());
+    };
+    const auto same_region = [&] {
+        return original->image_rect().size() == comparison->image_rect().size() &&
+            (sample(*original, QRectF(original->rect()).center()) -
+             sample(*comparison, QRectF(comparison->rect()).center())).manhattanLength() < 1e-6;
+    };
+    const auto anchor = original->rect().center() + QPoint(20, 9);
+    const auto before = sample(*original, anchor);
+    const auto initial_width = comparison->image_rect().width();
+    QWheelEvent zoom(anchor, original->mapToGlobal(anchor), QPoint(), QPoint(0, 360), Qt::NoButton,
+                     Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(original, &zoom);
+    expect(comparison->image_rect().width() > initial_width && same_region() &&
+           (sample(*original, anchor) - before).manhattanLength() < 1e-6, "mouse-anchored zoom did not update both previews");
+
+    const auto center = comparison->rect().center();
+    const auto panned = center - QPoint(34, 25);
+    const auto before_pan = sample(*comparison, center);
+    QMouseEvent press(QEvent::MouseButtonPress, center, comparison->mapToGlobal(center), Qt::LeftButton,
+                      Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent move(QEvent::MouseMove, panned, comparison->mapToGlobal(panned), Qt::NoButton,
+                     Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, panned, comparison->mapToGlobal(panned), Qt::LeftButton,
+                        Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(comparison, &press);
+    QApplication::sendEvent(comparison, &move);
+    QApplication::sendEvent(comparison, &release);
+    expect(same_region() && sample(*comparison, center) != before_pan, "panning the comparison did not move the original");
+    navigation->setCurrentIndex(1);
+    expect(same_region() && comparison->image().pixelColor(0, 0) == QColor(Qt::white), "switching to the original reset the comparison");
+    navigation->setCurrentIndex(2);
+    expect(!comparison->isVisible(), "transcript selection did not replace the right image");
+    navigation->setCurrentIndex(0);
+    expect(comparison->isVisible() && same_region() && comparison->image().pixelColor(0, 0) == QColor(Qt::red),
+           "returning to the translated image did not restore the comparison");
+    QWheelEvent zoom_out(center, comparison->mapToGlobal(center), QPoint(), QPoint(0, -360), Qt::NoButton,
+                         Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(comparison, &zoom_out);
+    expect(qAbs(original->image_rect().width() - initial_width) < 1e-6 && same_region(),
+           "zooming out on the translated image did not restore both previews");
     window->close();
     select->trigger();
     expect(window->isVisible() && recognize->isEnabled(), "reopening image selection did not restore the workspace");

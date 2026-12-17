@@ -2,8 +2,11 @@
 
 #include <QWidget>
 
+#include "result_window.h"
+
 class ImagePreview;
 class QImage;
+class QHBoxLayout;
 class QLabel;
 class QPushButton;
 class QSplitter;
@@ -34,6 +37,9 @@ private:
     QWidget *actions_;
     QSplitter *splitter_;
     QWidget *result_;
+    QHBoxLayout *header_;
+    QHBoxLayout *status_row_;
     QVBoxLayout *result_layout_;
+    ResultView result_view_;
     bool processing_ = false;
 };

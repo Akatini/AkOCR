@@ -2,7 +2,6 @@
 
 #include "desktop_jobs.h"
 #include "image_windows.h"
-#include "result_window.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -27,7 +26,7 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     layout->setContentsMargins(16, 16, 16, 16);
     layout->setSpacing(12);
 
-    auto *header = new QHBoxLayout;
+    header_ = new QHBoxLayout;
     choose_ = new QPushButton(style()->standardIcon(QStyle::SP_DialogOpenButton), tr("选择图片…"), this);
     choose_->setShortcut(QKeySequence::Open);
     connect(choose_, &QPushButton::clicked, this, &ImageSelectionWindow::choose_file);
@@ -35,9 +34,9 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     filename_->setTextFormat(Qt::PlainText);
     filename_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     filename_->setWordWrap(true);
-    header->addWidget(choose_);
-    header->addWidget(filename_, 1);
-    layout->addLayout(header);
+    header_->addWidget(choose_);
+    header_->addWidget(filename_, 1);
+    layout->addLayout(header_);
 
     splitter_ = new QSplitter(Qt::Horizontal, this);
     splitter_->setChildrenCollapsible(false);
@@ -58,7 +57,9 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     status_->setWordWrap(true);
     status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     status_->hide();
-    layout->addWidget(status_);
+    status_row_ = new QHBoxLayout;
+    status_row_->addWidget(status_, 1);
+    layout->addLayout(status_row_);
 
     actions_ = new QWidget(this);
     auto *toolbar = new QHBoxLayout(actions_);
@@ -106,8 +107,9 @@ void ImageSelectionWindow::load_image(const QString &path) {
     }
     filename_->setText(tr("%1  ·  %2 × %3").arg(QFileInfo(path).fileName()).arg(image.width()).arg(image.height()));
     filename_->setToolTip(QFileInfo(path).absoluteFilePath());
-    preview_->set_image(std::move(image));
     clear_result();
+    preview_->set_image(std::move(image));
+    preview_->reset_view();
     status_->hide();
     actions_->setEnabled(true);
 }
@@ -129,22 +131,30 @@ void ImageSelectionWindow::show_busy() {
 
 void ImageSelectionWindow::show_result(const QString &title, const QString &text, const QImage &translated, qsizetype skipped) {
     const bool first_result = result_->isHidden();
+    const auto previous_sizes = splitter_->sizes();
     clear_result();
     set_processing(false);
-    status_->setText(title);
+    result_view_ = create_result_view(*this, text, preview_->image(), translated, skipped, preview_);
+    status_->setText(result_view_.notice.isEmpty() ? title : title + "  ·  " + result_view_.notice);
     status_->show();
-    result_layout_->addWidget(create_result_view(*result_, text, preview_->image(), translated, skipped));
+    if (result_view_.navigation) {
+        header_->addWidget(result_view_.navigation);
+    }
+    status_row_->addWidget(result_view_.actions);
+    result_layout_->addWidget(result_view_.content);
     result_->show();
     if (first_result) {
         const int half = splitter_->width() / 2;
         splitter_->setSizes({half, half});
+    } else {
+        splitter_->setSizes(previous_sizes);
     }
 }
 
 void ImageSelectionWindow::clear_result() {
-    if (auto *item = result_layout_->takeAt(0)) {
-        delete item->widget();
-        delete item;
-    }
+    delete result_view_.actions;
+    delete result_view_.navigation;
+    delete result_view_.content;
+    result_view_ = {};
     result_->hide();
 }
