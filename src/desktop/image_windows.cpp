@@ -1523,6 +1523,13 @@ QWidget *open_capture_annotation(QWidget &overlay, const QRect &selection, const
     editor->setGeometry(overlay.rect());
     const auto widgets = create_annotation_widgets(*editor, image, AnnotationMode::capture, std::move(finished));
     widgets.canvas->setGeometry(selection);
+    // Draw the selection border over the canvas so every side stays visible while editing.
+    auto *border = new QWidget(editor);
+    border->setObjectName("captureAnnotationBorder");
+    border->setAttribute(Qt::WA_TransparentForMouseEvents);
+    border->setAttribute(Qt::WA_StyledBackground);
+    border->setStyleSheet("QWidget#captureAnnotationBorder { background: transparent; border: 2px solid #58a5ff; }");
+    border->setGeometry(selection);
     position_capture_toolbar(*widgets.toolbar, QRect(overlay.mapToGlobal(selection.topLeft()), selection.size()));
     widgets.toolbar->raise();
     editor->show();

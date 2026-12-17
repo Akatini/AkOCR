@@ -42,10 +42,10 @@ void CaptureOverlay::paintEvent(QPaintEvent *) {
     painter.setClipRegion(shade);
     painter.fillRect(rect(), QColor(10, 16, 24, 112));
     painter.setClipping(false);
-    if (!selection_.isEmpty()) {
+    if (!selection_.isEmpty() && !annotation_) {
         painter.setPen(QPen(QColor("#58a5ff"), 2));
         painter.drawRect(selection_.adjusted(0, 0, -1, -1));
-        if (drag_ != Drag::select && !annotation_) {
+        if (drag_ != Drag::select) {
             painter.setPen(QColor("#2876ce"));
             painter.setBrush(Qt::white);
             for (const QPoint corner : {selection_.topLeft(), selection_.topRight(),

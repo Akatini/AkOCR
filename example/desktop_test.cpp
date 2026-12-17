@@ -195,6 +195,17 @@ void test_capture_annotation() {
     auto *editor = begin_annotation();
     auto *canvas = editor->findChild<QWidget *>("annotationCanvas");
     expect(canvas && canvas->geometry() == QRect(120, 85, 130, 80), "annotation canvas moved away from the selection");
+    const auto selection = canvas->geometry();
+    const auto overlay_frame = overlay.grab();
+    const auto overlay_pixels = overlay_frame.toImage();
+    const auto center = selection.center();
+    const QPoint edge_samples[] = {{center.x(), selection.top() + 1}, {center.x(), selection.bottom() - 1},
+                                   {selection.left() + 1, center.y()}, {selection.right() - 1, center.y()}};
+    for (const auto &point : edge_samples) {
+        expect(overlay_pixels.pixelColor(point * overlay_frame.devicePixelRatio()) == QColor("#58a5ff"),
+               "the annotation canvas covered one side of the blue selection border");
+        expect(overlay.childAt(point) == canvas, "the blue selection border blocked drawing near the edge");
+    }
     auto *toolbar = editor->findChild<QWidget *>("captureAnnotationToolbar");
     expect(toolbar && toolbar->isVisible(), "inline annotation has no visible toolbar");
     const auto rendered_toolbar = toolbar->grab();
@@ -230,8 +241,8 @@ void test_capture_annotation() {
     expect(panel->isVisible() && overlay.isVisible() && !editor->isVisible(), "confirming annotation did not restore the capture toolbar");
     const QColor ink("#e14346");
     const auto marked = panel->image();
-    expect(marked.size() == QSize(260, 160) && marked.pixelColor(60, 44) == ink,
-           "the toolbar did not get the committed annotation at the correct source pixel");
+    expect(marked.size() == QSize(260, 160) && marked.pixelColor(60, 44) == ink && marked.pixelColor(0, 0) == Qt::white,
+           "the toolbar did not get the annotation at the correct source pixel or included the preview border");
 
     editor = begin_annotation();
     canvas = editor->findChild<QWidget *>("annotationCanvas");
