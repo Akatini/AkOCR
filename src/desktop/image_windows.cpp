@@ -445,11 +445,16 @@ private:
     QShortcut *close_shortcut_;
 };
 
-enum class Tool { pen, rectangle, arrow };
+enum class Tool { pen, rectangle, arrow, eraser };
 
 constexpr int minimum_line_width = 1;
 constexpr int maximum_line_width = 64;
 constexpr int default_line_width = 3;
+constexpr int default_eraser_width = 18;
+
+bool is_freehand(Tool tool) {
+    return tool == Tool::pen || tool == Tool::eraser;
+}
 
 struct Stroke {
     Tool tool;
@@ -471,13 +476,19 @@ struct AnnotationControls {
     bool selected;
     bool can_undo;
     bool can_redo;
+    bool erasing;
 };
 
 QPainterPath shape_path(const Stroke &stroke) {
     const auto first = stroke.points.front();
     const auto last = stroke.points.back();
     QPainterPath path;
-    if (stroke.tool == Tool::rectangle) {
+    if (stroke.tool == Tool::eraser) {
+        path.moveTo(first);
+        for (qsizetype index = 1; index < stroke.points.size(); ++index) {
+            path.lineTo(stroke.points[index]);
+        }
+    } else if (stroke.tool == Tool::rectangle) {
         path.addRect(QRectF(first, last).normalized());
     } else {
         path.moveTo(first);
@@ -494,14 +505,22 @@ QPainterPath shape_path(const Stroke &stroke) {
 }
 
 void draw_stroke(QPainter &painter, const Stroke &stroke) {
-    painter.setPen(QPen(stroke.color, stroke.width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    const bool erasing = stroke.tool == Tool::eraser;
+    if (erasing) {
+        painter.save();
+        painter.setCompositionMode(QPainter::CompositionMode_DestinationOut);
+    }
+    painter.setPen(QPen(erasing ? QColor(Qt::black) : stroke.color, stroke.width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     painter.setBrush(Qt::NoBrush);
-    if (stroke.tool != Tool::pen) {
+    if (!is_freehand(stroke.tool)) {
         painter.drawPath(shape_path(stroke));
     } else if (stroke.points.size() == 1) {
         painter.drawPoint(stroke.points.front());
     } else {
         painter.drawPolyline(stroke.points.constData(), stroke.points.size());
+    }
+    if (erasing) {
+        painter.restore();
     }
 }
 
@@ -522,6 +541,8 @@ public:
         if (!shape_drag_) {
             select(std::nullopt);
         }
+        wheel_steps_ = 0.0;
+        refresh_controls();
     }
     void set_color(QColor color) { color_ = color; }
     QColor color() const { return color_; }
@@ -530,9 +551,10 @@ public:
             refresh_controls();
             return;
         }
+        auto &brush_width = tool_ == Tool::eraser ? eraser_width_ : width_;
         if (drawing_) {
             strokes_.back().width = width;
-            width_ = width;
+            brush_width = width;
         } else if (selected_) {
             auto &stroke = strokes_[*selected_];
             if (width != stroke.width) {
@@ -541,7 +563,7 @@ public:
                 record_edit(*selected_, std::move(before));
             }
         } else {
-            width_ = width;
+            brush_width = width;
         }
         refresh_controls();
         update_canvas();
@@ -553,7 +575,7 @@ public:
         const auto &action = history_[--applied_edits_];
         if (action.before) {
             strokes_[action.index] = *action.before;
-            selected_ = action.index;
+            selected_ = tool_ == Tool::eraser ? std::nullopt : std::optional<std::size_t>{action.index};
         } else {
             strokes_.pop_back();
             if (selected_ == action.index) {
@@ -574,7 +596,8 @@ public:
         } else {
             strokes_.push_back(action.after);
         }
-        selected_ = action.after.tool == Tool::pen ? std::nullopt : std::optional<std::size_t>{action.index};
+        selected_ = tool_ == Tool::eraser || is_freehand(action.after.tool)
+            ? std::nullopt : std::optional<std::size_t>{action.index};
         wheel_steps_ = 0.0;
         refresh_controls();
         update_canvas();
@@ -583,10 +606,7 @@ public:
         auto output = image_.convertToFormat(QImage::Format_ARGB32_Premultiplied);
         output.setDevicePixelRatio(1);
         QPainter painter(&output);
-        painter.setRenderHint(QPainter::Antialiasing);
-        for (const auto &stroke : strokes_) {
-            draw_stroke(painter, stroke);
-        }
+        draw_annotations(painter, output.rect(), false);
         painter.end();
         output.setDevicePixelRatio(image_.devicePixelRatio());
         return output;
@@ -617,12 +637,16 @@ private:
         if (drawing_) {
             return strokes_.back().width;
         }
-        return selected_ ? strokes_[*selected_].width : width_;
+        if (selected_) {
+            return strokes_[*selected_].width;
+        }
+        return tool_ == Tool::eraser ? eraser_width_ : width_;
     }
 
     void refresh_controls() const {
         show_controls_({current_width(), selected_.has_value(),
-                        !press_position_ && applied_edits_ > 0, !press_position_ && applied_edits_ < history_.size()});
+                        !press_position_ && applied_edits_ > 0, !press_position_ && applied_edits_ < history_.size(),
+                        tool_ == Tool::eraser});
     }
 
     void update_canvas() {
@@ -714,7 +738,9 @@ private:
     }
 
     void update_hover_cursor(const QPointF &position) {
-        if (handle_at(position) >= 0) {
+        if (tool_ == Tool::eraser) {
+            setCursor(Qt::CrossCursor);
+        } else if (handle_at(position) >= 0) {
             setCursor(drag_cursor(DragTarget::control_point, false));
         } else if (const auto hit = shape_at(position)) {
             setCursor(drag_cursor(body_drag_target(strokes_[*hit], position), false));
@@ -796,8 +822,16 @@ private:
             if (stroke.tool == Tool::pen) {
                 continue;
             }
+            const bool erasing = stroke.tool == Tool::eraser;
+            const auto radius = (stroke.width + (erasing ? 0.0 : margin)) / 2.0;
+            if (erasing && stroke.points.size() == 1) {
+                const auto offset = point - stroke.points.front();
+                if (QPointF::dotProduct(offset, offset) <= radius * radius) {
+                    return std::nullopt;
+                }
+                continue;
+            }
             const auto path = shape_path(stroke);
-            const auto radius = (stroke.width + margin) / 2.0;
             if (!path.controlPointRect().adjusted(-radius, -radius, radius, radius).contains(point)) {
                 continue;
             }
@@ -806,25 +840,21 @@ private:
             hit.setCapStyle(Qt::RoundCap);
             hit.setJoinStyle(Qt::RoundJoin);
             if (hit.createStroke(path).contains(point)) {
-                return index;
+                return erasing ? std::nullopt : std::optional<std::size_t>{index};
             }
         }
         return std::nullopt;
     }
 
-public:
-    void draw(QPainter &painter) const {
-        painter.fillRect(rect(), QColor("#eaf0f7"));
-        painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
-        const auto area = content();
-        painter.drawImage(area, image_);
+    void paint_strokes(QPainter &painter, const QRectF &area, bool show_selection) const {
         painter.save();
-        painter.setClipRect(area);
+        painter.setClipRect(area, Qt::IntersectClip);
+        painter.setRenderHint(QPainter::Antialiasing);
         painter.translate(area.topLeft());
         painter.scale(area.width() / image_.width(), area.height() / image_.height());
         for (std::size_t index = 0; index < strokes_.size(); ++index) {
             const auto &stroke = strokes_[index];
-            if (selected_ == index) {
+            if (show_selection && selected_ == index) {
                 painter.setPen(QPen(QColor(96, 173, 255, 180), stroke.width + 5.0 * image_pixels_per_view_pixel(),
                                     Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
                 painter.setBrush(Qt::NoBrush);
@@ -833,6 +863,35 @@ public:
             draw_stroke(painter, stroke);
         }
         painter.restore();
+    }
+
+    void draw_annotations(QPainter &painter, const QRectF &area, bool show_selection) const {
+        const bool has_eraser = std::any_of(strokes_.begin(), strokes_.end(), [](const Stroke &stroke) {
+            return stroke.tool == Tool::eraser;
+        });
+        if (!has_eraser) {
+            paint_strokes(painter, area, show_selection);
+            return;
+        }
+
+        // Erase only the annotation layer, then composite it onto the original image.
+        const auto ratio = painter.device()->devicePixelRatioF();
+        QImage layer((area.size() * ratio).toSize(), QImage::Format_ARGB32_Premultiplied);
+        layer.setDevicePixelRatio(ratio);
+        layer.fill(Qt::transparent);
+        QPainter layer_painter(&layer);
+        paint_strokes(layer_painter, QRectF(QPointF(), area.size()), show_selection);
+        layer_painter.end();
+        painter.drawImage(area.topLeft(), layer);
+    }
+
+public:
+    void draw(QPainter &painter) const {
+        painter.fillRect(rect(), QColor("#eaf0f7"));
+        painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        const auto area = content();
+        painter.drawImage(area, image_);
+        draw_annotations(painter, area, true);
         if (selected_) {
             const auto &stroke = strokes_[*selected_];
             const auto points = control_points(stroke);
@@ -861,6 +920,11 @@ private:
             return;
         }
         press_position_ = position;
+        if (tool_ == Tool::eraser) {
+            begin_stroke();
+            update_canvas();
+            return;
+        }
         if (const auto hit = handle >= 0 ? selected_ : shape_at(position)) {
             select(hit);
             const auto &stroke = strokes_[*hit];
@@ -889,7 +953,7 @@ private:
         const auto point = to_image(event->position());
         auto &stroke = strokes_.back();
         if (stroke.points.back() != point) {
-            if (stroke.tool == Tool::pen || stroke.points.size() == 1) {
+            if (is_freehand(stroke.tool) || stroke.points.size() == 1) {
                 stroke.points.push_back(point);
             } else {
                 stroke.points.back() = point;
@@ -935,7 +999,7 @@ private:
             }
             const auto index = strokes_.size() - 1;
             record_edit(index);
-            if (stroke.tool != Tool::pen) {
+            if (!is_freehand(stroke.tool)) {
                 select(index);
             }
         }
@@ -950,7 +1014,7 @@ private:
             event->ignore();
             return;
         }
-        if (!press_position_) {
+        if (!press_position_ && tool_ != Tool::eraser) {
             if (const auto hovered = shape_at(event->position())) {
                 select(hovered);
             }
@@ -968,8 +1032,9 @@ private:
     void begin_stroke() {
         selected_.reset();
         wheel_steps_ = 0.0;
+        const int width = current_width();
         drawing_ = true;
-        strokes_.push_back({tool_, color_, width_, {to_image(*press_position_)}});
+        strokes_.push_back({tool_, color_, width, {to_image(*press_position_)}});
         refresh_controls();
     }
 
@@ -986,6 +1051,7 @@ private:
     Tool tool_ = Tool::pen;
     QColor color_{"#e14346"};
     int width_ = default_line_width;
+    int eraser_width_ = default_eraser_width;
     double wheel_steps_ = 0.0;
     bool drawing_ = false;
 };
@@ -1208,22 +1274,29 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
     width->setAccessibleName(QObject::tr("线宽"));
     auto *width_value = new QLabel(toolbar);
     width_value->setMinimumWidth(width_value->fontMetrics().horizontalAdvance("64 px"));
+    auto *width_label = new QLabel(QObject::tr("线宽"), toolbar);
+    width_label->setBuddy(width);
+    auto *color_button = new QPushButton(QObject::tr("颜色"), toolbar);
     auto *undo = new QPushButton(QObject::tr("撤销"), toolbar);
     auto *redo = new QPushButton(QObject::tr("重做"), toolbar);
     undo->setToolTip(QObject::tr("撤销（Ctrl+Z）"));
     redo->setToolTip(QObject::tr("重做（Ctrl+Y）"));
-    auto *canvas = new AnnotationCanvas(image, editor, inline_editor, [width, width_value, undo, redo](AnnotationControls controls) {
+    auto *canvas = new AnnotationCanvas(image, editor, inline_editor,
+                                       [width, width_value, width_label, color_button, undo, redo](AnnotationControls controls) {
         const QSignalBlocker blocked(width);
         width->setValue(controls.width);
         width_value->setText(QObject::tr("%1 px").arg(controls.width));
-        width->setToolTip(controls.selected ? QObject::tr("调整选中图形的线宽") : QObject::tr("调整绘制线宽，也可在画布上滚动"));
+        width_label->setText(controls.erasing ? QObject::tr("大小") : QObject::tr("线宽"));
+        width->setToolTip(controls.erasing ? QObject::tr("调整橡皮擦大小，也可在画布上滚动") :
+                          controls.selected ? QObject::tr("调整选中图形的线宽") : QObject::tr("调整绘制线宽，也可在画布上滚动"));
+        color_button->setEnabled(!controls.erasing);
         undo->setEnabled(controls.can_undo);
         redo->setEnabled(controls.can_redo);
     }, std::move(redraw));
     canvas->setObjectName("annotationCanvas");
     QObject::connect(width, &QSlider::valueChanged, canvas, &AnnotationCanvas::set_width);
     auto *tools = new QComboBox(toolbar);
-    tools->addItems({QObject::tr("画笔"), QObject::tr("矩形"), QObject::tr("箭头")});
+    tools->addItems({QObject::tr("画笔"), QObject::tr("矩形"), QObject::tr("箭头"), QObject::tr("橡皮擦")});
     QObject::connect(tools, &QComboBox::currentIndexChanged, canvas, [canvas](int index) {
         canvas->set_tool(static_cast<Tool>(index));
     });
@@ -1233,14 +1306,13 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
         QObject::connect(control, &QPushButton::clicked, &editor, action);
         layout->addWidget(control);
     };
-    button(QObject::tr("颜色"), [canvas] {
+    QObject::connect(color_button, &QPushButton::clicked, canvas, [canvas] {
         const auto color = QColorDialog::getColor(canvas->color(), canvas);
         if (color.isValid()) {
             canvas->set_color(color);
         }
     });
-    auto *width_label = new QLabel(QObject::tr("线宽"), toolbar);
-    width_label->setBuddy(width);
+    layout->addWidget(color_button);
     layout->addWidget(width_label);
     layout->addWidget(width);
     layout->addWidget(width_value);
@@ -1276,12 +1348,13 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
 
 void PinnedImage::begin_annotation() {
     settle_current_zoom();
+    const auto original_frame = contentsRect().translated(pos());
     auto *editor = new QWidget(this);
     editor->setAttribute(Qt::WA_DeleteOnClose);
     editor->setAttribute(Qt::WA_NoMousePropagation);
     editor->setFocusPolicy(Qt::StrongFocus);
     editor->setGeometry(contentsRect());
-    const auto widgets = create_annotation_widgets(*editor, image_, AnnotationMode::pin, [this](QImage result) {
+    const auto widgets = create_annotation_widgets(*editor, image_, AnnotationMode::pin, [this, original_frame](QImage result) {
         annotation_ = nullptr;
         annotation_canvas_ = nullptr;
         if (!result.isNull()) {
@@ -1290,19 +1363,35 @@ void PinnedImage::begin_annotation() {
         close_shortcut_->setEnabled(true);
         setCursor(Qt::OpenHandCursor);
         activateWindow();
-        refresh_frame();
+        place_frame(original_frame, glow_bounds(original_frame));
     }, [this] { refresh_frame(); });
     annotation_ = editor;
     annotation_canvas_ = widgets.canvas;
     close_shortcut_->setEnabled(false);
     setCursor(Qt::ArrowCursor);
+    const auto space = screen()->availableGeometry();
+    auto image_frame = original_frame;
+    position_capture_toolbar(*widgets.toolbar, glow_bounds(image_frame));
+    if (widgets.toolbar->geometry().intersects(glow_bounds(image_frame))) {
+        // Leave a row for the toolbar when the pin fills most of the screen.
+        const int margin = glow_enabled_ ? glow_width : 0;
+        const int gap = 12;
+        const auto room = space.adjusted(margin, margin, -margin, -margin - gap - widgets.toolbar->height());
+        if (room.isValid()) {
+            const auto size = image_frame.size().boundedTo(image_frame.size().scaled(room.size(), Qt::KeepAspectRatio))
+                .expandedTo(QSize(1, 1));
+            image_frame = QRect(QPoint(qBound(room.left(), image_frame.left(), room.right() - size.width() + 1),
+                                       qBound(room.top(), image_frame.top(), room.bottom() - size.height() + 1)), size);
+            position_capture_toolbar(*widgets.toolbar, glow_bounds(image_frame));
+        }
+    }
+    editor->resize(image_frame.size());
     widgets.canvas->setGeometry(editor->rect());
-    position_capture_toolbar(*widgets.toolbar, QRect(mapToGlobal(contentsRect().topLeft()), contentsRect().size()));
     widgets.toolbar->setAttribute(Qt::WA_ShowWithoutActivating);
     editor->show();
     widgets.toolbar->show();
     editor->setFocus();
-    refresh_frame();
+    place_frame(image_frame, glow_bounds(image_frame));
 }
 
 void PinnedImage::draw_annotation(QPainter &painter, const QRect &content) const {

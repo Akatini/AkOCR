@@ -514,6 +514,8 @@ void test_annotation_width() {
     parent.show();
     QImage image(480, 360, QImage::Format_RGB32);
     image.fill(Qt::white);
+    const QColor background("#76c5bb");
+    image.setPixelColor(240, 54, background);
     QImage output;
     open_annotation_window(image, &parent, [&](QImage result) { output = std::move(result); });
     auto *editor = QApplication::activeModalWidget();
@@ -576,6 +578,18 @@ void test_annotation_width() {
     draw(blank, blank);
     expect(slider->value() == 3, "clicking an empty area did not restore the current brush width");
 
+    tools->setCurrentText(QStringLiteral("橡皮擦"));
+    expect(slider->value() > 3, "the eraser did not use its own width");
+    slider->setValue(30);
+    const auto before_erasing = canvas->grab().toImage();
+    drag_widget(*canvas, point(0.5, 0.1), point(0.5, 0.82));
+    const auto after_erasing = canvas->grab().toImage();
+    expect(before_erasing != after_erasing, "the eraser did not change the canvas");
+    panel_button(*editor, QStringLiteral("撤销"))->click();
+    expect(canvas->grab().toImage() == before_erasing, "undo did not restore the erased strokes");
+    panel_button(*editor, QStringLiteral("重做"))->click();
+    expect(canvas->grab().toImage() == after_erasing, "redo did not erase the strokes again");
+
     panel_button(*editor, QStringLiteral("完成标注"))->click();
     expect(output.size() == image.size(), "annotation did not produce output");
     const auto expect_width = [&](double row, int width) {
@@ -592,6 +606,9 @@ void test_annotation_width() {
     expect_width(0.15, 11);
     expect_width(0.30, 12);
     expect_width(0.75, 9);
+    expect(output.pixelColor(240, 54) == background && output.pixelColor(240, 108) == QColor(Qt::white) &&
+           output.pixelColor(240, 198) == QColor(Qt::white) && output.pixelColor(240, 270) == QColor(Qt::white),
+           "export did not erase the pen, rectangle and arrow while preserving the original pixels");
     expect(output.pixelColor(qRound(image.width() * 0.86), qRound(image.height() * 0.88)) == QColor(Qt::white),
            "clearing a selection left an unwanted brush mark");
 }
@@ -860,7 +877,7 @@ void test_pinned_image_controls(bool verify_screen = false) {
 }
 
 void test_pinned_image_annotation(bool verify_screen = false) {
-    QImage image(240, 150, QImage::Format_RGB32);
+    QImage image(240, 180, QImage::Format_RGB32);
     image.fill(Qt::white);
     auto pin = open_pin(image);
     const auto initial_size = pin->contentsRect().size();
@@ -892,7 +909,8 @@ void test_pinned_image_annotation(bool verify_screen = false) {
             }
             if (menu->isVisible()) menu->close();
         });
-        QMouseEvent press(QEvent::MouseButtonPress, content.center(), pin->mapToGlobal(content.center()),
+        const auto menu_pos = pin->contentsRect().center();
+        QMouseEvent press(QEvent::MouseButtonPress, menu_pos, pin->mapToGlobal(menu_pos),
                           Qt::RightButton, Qt::RightButton, Qt::NoModifier);
         QApplication::sendEvent(pin.get(), &press);
     };
@@ -902,6 +920,7 @@ void test_pinned_image_annotation(bool verify_screen = false) {
     auto *toolbar = pin->findChild<QWidget *>("pinAnnotationToolbar");
     expect(canvas && toolbar && canvas->isVisible() && toolbar->isVisible() && canvas->window() == pin.get(),
            "annotation did not open on the pin itself");
+    expect(!toolbar->frameGeometry().intersects(pin->frameGeometry()), "the annotation toolbar covered the pin or its glow");
     expect(canvas->size() == content.size() && canvas->mapToGlobal(QPoint()) == pin->mapToGlobal(content.topLeft()),
            "the inline annotation canvas did not line up with the enlarged pin");
 
@@ -942,6 +961,14 @@ void test_pinned_image_annotation(bool verify_screen = false) {
     check_pixel(Qt::white);
     panel_button(*toolbar, QStringLiteral("重做"))->click();
     check_pixel(ink);
+    auto *tools = toolbar->findChild<QComboBox *>();
+    expect(tools, "the pin has no annotation tools");
+    tools->setCurrentText(QStringLiteral("橡皮擦"));
+    const QPoint eraser_point(sample - content.topLeft());
+    drag_widget(*canvas, eraser_point, eraser_point);
+    check_pixel(Qt::white);
+    panel_button(*toolbar, QStringLiteral("撤销"))->click();
+    check_pixel(ink);
     panel_button(*toolbar, QStringLiteral("完成标注"))->click();
     expect(pin->isVisible() && !toolbar->isVisible() && pin->geometry() == pin_bounds, "finishing changed or closed the pin");
     check_pixel(ink);
@@ -965,6 +992,20 @@ void test_pinned_image_annotation(bool verify_screen = false) {
     drag_widget(*pin, sample, sample + offset);
     expect(pin->geometry() == pin_bounds.translated(offset), "the pin did not return to drag mode");
     check_pixel(ink);
+
+    const QPoint zoom_center = pin->contentsRect().center();
+    QWheelEvent enlarge(zoom_center, pin->mapToGlobal(zoom_center), QPoint(), QPoint(0, 12000), Qt::NoButton,
+                        Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(pin.get(), &enlarge);
+    wait(500);
+    const auto expanded = pin->geometry();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    open_menu(QStringLiteral("标注"));
+    toolbar = pin->findChild<QWidget *>("pinAnnotationToolbar");
+    expect(toolbar && toolbar->isVisible() && !toolbar->frameGeometry().intersects(pin->frameGeometry()),
+           "the annotation toolbar overlapped the expanded pin");
+    panel_button(*toolbar, QStringLiteral("取消"))->click();
+    expect(pin->geometry() == expanded, "the pin did not restore its bounds after leaving annotation");
 }
 
 void test_pinned_image_glow() {
