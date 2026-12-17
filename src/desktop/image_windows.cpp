@@ -179,11 +179,12 @@ private:
     }
 
     bool nativeEvent(const QByteArray &type, void *message, qintptr *result) override {
-        if (suppress_native_redraw_ && type == "windows_generic_MSG") {
+        if (syncing_frame_geometry_ && type == "windows_generic_MSG") {
             const auto *event = static_cast<MSG *>(message);
             if (event->message == WM_WINDOWPOSCHANGING) {
                 auto *position = reinterpret_cast<WINDOWPOS *>(event->lParam);
-                position->flags |= SWP_NOREDRAW | SWP_NOCOPYBITS;
+                // The layered update has already applied the window position and size.
+                position->flags |= SWP_NOMOVE | SWP_NOSIZE | SWP_NOREDRAW;
             }
         }
         return QWidget::nativeEvent(type, message, result);
@@ -236,7 +237,11 @@ private:
 
     void mouseMoveEvent(QMouseEvent *event) override {
         if (event->buttons().testFlag(Qt::LeftButton)) {
-            move(event->globalPosition().toPoint() - drag_offset_);
+            const auto position = event->globalPosition().toPoint() - drag_offset_;
+            if (position != pos()) {
+                // Move the layered image with its current size and pixels.
+                place_frame(contentsRect().translated(position), QRect(position, size()));
+            }
         }
     }
 
@@ -340,7 +345,7 @@ private:
             qWarning("Cannot present a layered pin frame (Win32 error %lu)", GetLastError());
             return false;
         }
-        const QScopedValueRollback redraw(suppress_native_redraw_, true);
+        const QScopedValueRollback syncing(syncing_frame_geometry_, true);
         set_frame_geometry(content, bounds);
         return true;
     }
@@ -390,7 +395,7 @@ private:
 
     QImage image_;
     bool glow_enabled_;
-    bool suppress_native_redraw_ = false;
+    bool syncing_frame_geometry_ = false;
     LayeredFrameBuffer frame_buffer_;
     QSizeF initial_image_size_;
     double minimum_zoom_ = 1.0;

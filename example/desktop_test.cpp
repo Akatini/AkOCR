@@ -56,16 +56,17 @@ void expect(bool condition, const char *message) {
     }
 }
 
-void drag_selection(CaptureOverlay &overlay, const QPoint &from, const QPoint &to) {
-    QMouseEvent press(QEvent::MouseButtonPress, from, overlay.mapToGlobal(from), Qt::LeftButton,
+void drag_widget(QWidget &widget, const QPoint &from, const QPoint &to) {
+    const auto destination = widget.mapToGlobal(to);
+    QMouseEvent press(QEvent::MouseButtonPress, from, widget.mapToGlobal(from), Qt::LeftButton,
                       Qt::LeftButton, Qt::NoModifier);
-    QMouseEvent move(QEvent::MouseMove, to, overlay.mapToGlobal(to), Qt::NoButton,
+    QMouseEvent move(QEvent::MouseMove, to, destination, Qt::NoButton,
                      Qt::LeftButton, Qt::NoModifier);
-    QMouseEvent release(QEvent::MouseButtonRelease, to, overlay.mapToGlobal(to), Qt::LeftButton,
+    QApplication::sendEvent(&widget, &press);
+    QApplication::sendEvent(&widget, &move);
+    QMouseEvent release(QEvent::MouseButtonRelease, widget.mapFromGlobal(destination), destination, Qt::LeftButton,
                         Qt::NoButton, Qt::NoModifier);
-    QApplication::sendEvent(&overlay, &press);
-    QApplication::sendEvent(&overlay, &move);
-    QApplication::sendEvent(&overlay, &release);
+    QApplication::sendEvent(&widget, &release);
 }
 
 QPushButton *panel_button(QWidget &panel, const QString &label) {
@@ -101,7 +102,7 @@ void test_capture() {
     overlay.setAttribute(Qt::WA_DeleteOnClose, false);
     overlay.resize(640, 360);
     overlay.show();
-    drag_selection(overlay, {120, 85}, {249, 164});
+    drag_widget(overlay, {120, 85}, {249, 164});
     auto *panel = overlay.findChild<CapturePanel *>();
     expect(overlay.isVisible() && panel && panel->isVisible(), "selection closed on mouse release");
     expect(panel->image().size() == QSize(260, 160), "selection did not map from logical to physical pixels");
@@ -117,7 +118,7 @@ void test_capture() {
         {{92, 64}, {730, 420}, {1100, 596}}
     };
     for (const auto &step : steps) {
-        drag_selection(overlay, step.from, step.to);
+        drag_widget(overlay, step.from, step.to);
         expect(panel->isVisible() && panel->image().size() == step.pixels, "corner drag did not update the crop");
     }
     QImage submitted;
@@ -354,7 +355,7 @@ void test_image_selection() {
         capture.resize(screenshot.size());
         capture.show();
         capture.activateWindow();
-        drag_selection(capture, {10, 20}, {89, 59});
+        drag_widget(capture, {10, 20}, {89, 59});
         QApplication::processEvents();
         QKeyEvent copy(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
         QApplication::sendEvent(&capture, &copy);
@@ -577,9 +578,10 @@ std::unique_ptr<QWidget> open_pin(const QImage &image) {
     throw std::runtime_error("pinned image did not open");
 }
 
-void test_pinned_image_controls() {
+void test_pinned_image_controls(bool verify_screen = false) {
+    const QColor image_color(248, 70, 155);
     QImage image(150, 100, QImage::Format_RGB32);
-    image.fill(Qt::white);
+    image.fill(image_color);
     auto window = open_pin(image);
     const auto native_geometry_error = [&]() -> QString {
         if (QApplication::platformName() != "windows") {
@@ -610,7 +612,7 @@ void test_pinned_image_controls() {
     const auto initial = window->contentsRect();
     const auto padding = initial.topLeft();
     const auto focus = initial.topLeft() + QPoint(initial.width() / 4, initial.height() / 2);
-    const auto mouse = window->mapToGlobal(focus);
+    auto mouse = window->mapToGlobal(focus);
     const auto scroll = [&](int delta) {
         QWheelEvent wheel(window->mapFromGlobal(mouse), mouse, QPoint(), QPoint(0, delta), Qt::NoButton,
                           Qt::NoModifier, Qt::NoScrollPhase, false);
@@ -672,6 +674,35 @@ void test_pinned_image_controls() {
                               qRound(focus_offset.y() * double(enlarged.height()) / initial.height()));
     expect((window->mapToGlobal(padding + scaled_focus) - mouse).manhattanLength() <= 2,
            "zoom moved the image point under the mouse");
+
+    const auto check_screen = [&] {
+        if (!verify_screen || QApplication::platformName() != "windows") {
+            return;
+        }
+        // Let the compositor display the latest frame before sampling the desktop.
+        QEventLoop loop;
+        QTimer::singleShot(50, &loop, &QEventLoop::quit);
+        loop.exec();
+        auto *screen = window->screen();
+        const auto region = window->contentsRect().translated(window->pos() - screen->geometry().topLeft());
+        const auto frame = screen->grabWindow(0, region.x(), region.y(), region.width(), region.height()).toImage();
+        expect(!frame.isNull(), "cannot capture the pin on the desktop");
+        for (const auto &sample : {QPointF(0.1, 0.1), QPointF(0.9, 0.1), QPointF(0.1, 0.9), QPointF(0.9, 0.9)}) {
+            expect(frame.pixelColor(qRound(sample.x() * frame.width()), qRound(sample.y() * frame.height())) == image_color,
+                   "the compositor clipped part of the enlarged pin");
+        }
+    };
+    check_screen();
+    for (const auto &movement : {QPoint(37, 23), QPoint(-18, 14)}) {
+        const auto before_drag = window->geometry();
+        drag_widget(*window, enlarged.center(), enlarged.center() + movement);
+        expect(window->geometry() == before_drag.translated(movement) && window->contentsRect() == enlarged,
+               "dragging an enlarged pin changed its size or moved it away from the mouse");
+        const auto drag_error = native_geometry_error();
+        expect(drag_error.isEmpty(), qPrintable(drag_error));
+        check_screen();
+        mouse += movement;
+    }
 
     const auto enlarged_canvas = window->geometry();
     scroll(-480);
@@ -988,8 +1019,8 @@ int main(int argc, char **argv) try {
     QTextStream out(stdout);
     const auto args = app.arguments();
     if (args.size() == 2 && args[1] == "--pin-zoom") {
-        test_pinned_image_controls();
-        out << "PASS: pin zoom geometry and transparent repaint on " << app.platformName() << '\n';
+        test_pinned_image_controls(true);
+        out << "PASS: pin zoom, dragging and transparent repaint on " << app.platformName() << '\n';
         return 0;
     }
     test_capture();
