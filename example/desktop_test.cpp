@@ -137,6 +137,80 @@ void test_capture() {
     expect(!overlay.isVisible(), "Escape did not dismiss the selection and toolbar");
 }
 
+void test_capture_annotation() {
+    QImage screenshot(1280, 720, QImage::Format_RGB32);
+    screenshot.setDevicePixelRatio(2);
+    screenshot.fill(Qt::white);
+    CaptureOverlay overlay(*QApplication::primaryScreen(), screenshot);
+    overlay.setAttribute(Qt::WA_DeleteOnClose, false);
+    overlay.resize(640, 360);
+    overlay.show();
+    drag_widget(overlay, {120, 85}, {249, 164});
+    auto *panel = overlay.findChild<CapturePanel *>();
+    expect(panel && panel->isVisible(), "the capture toolbar is missing");
+    const auto begin_annotation = [&]() -> QWidget * {
+        panel_button(*panel, QStringLiteral("标注"))->click();
+        const auto editors = overlay.findChildren<QWidget *>("captureAnnotation");
+        for (auto *editor : editors) {
+            if (editor->isVisible()) {
+                expect(!editor->isWindow() && !panel->isVisible(), "annotation left the capture overlay");
+                return editor;
+            }
+        }
+        throw std::runtime_error("inline capture annotation did not open");
+    };
+    auto *editor = begin_annotation();
+    auto *canvas = editor->findChild<QWidget *>("annotationCanvas");
+    expect(canvas && canvas->geometry() == QRect(120, 85, 130, 80), "annotation canvas moved away from the selection");
+    for (const auto *button : editor->findChildren<QPushButton *>()) {
+        expect(button->text() != QStringLiteral("保存"), "inline annotation offered a file save");
+    }
+    auto *width = editor->findChild<QSlider *>("annotationWidth");
+    expect(width != nullptr, "inline annotation has no line width control");
+    width->setValue(8);
+    drag_widget(*canvas, {15, 22}, {70, 22});
+    auto *undo = panel_button(*editor, QStringLiteral("撤销"));
+    expect(undo->isEnabled(), "inline annotation did not record the stroke");
+    undo->click();
+    auto *redo = panel_button(*editor, QStringLiteral("重做"));
+    expect(redo->isEnabled(), "inline annotation could not restore the stroke");
+    redo->click();
+    panel_button(*editor, QStringLiteral("完成标注"))->click();
+    expect(panel->isVisible() && overlay.isVisible() && !editor->isVisible(), "confirming annotation did not restore the capture toolbar");
+    const QColor ink("#e14346");
+    const auto marked = panel->image();
+    expect(marked.size() == QSize(260, 160) && marked.pixelColor(60, 44) == ink,
+           "the toolbar did not get the committed annotation at the correct source pixel");
+
+    editor = begin_annotation();
+    canvas = editor->findChild<QWidget *>("annotationCanvas");
+    expect(canvas != nullptr, "the annotation canvas did not reopen");
+    drag_widget(*canvas, {15, 50}, {70, 50});
+    panel_button(*editor, QStringLiteral("取消"))->click();
+    expect(panel->isVisible() && panel->image() == marked, "cancelling an annotation changed the captured image");
+
+    drag_widget(overlay, {120, 85}, {110, 75});
+    const auto cropped = panel->image();
+    const QPoint sample(80, 64);
+    expect(cropped.size() == QSize(280, 180) && cropped.pixelColor(sample) == ink,
+           "resizing the selection removed or stretched the annotation");
+    panel_button(*panel, QStringLiteral("贴图"))->click();
+    expect(!overlay.isVisible(), "pinning an annotation did not dismiss the capture overlay");
+    for (auto *window : QApplication::topLevelWidgets()) {
+        if (window->isVisible() && window->windowTitle() == QStringLiteral("ak_ocr 贴图")) {
+            const auto frame = window->grab();
+            const auto content = window->contentsRect();
+            const QPointF pin_sample = content.topLeft() + QPointF(double(sample.x()) * content.width() / cropped.width(),
+                                                                  double(sample.y()) * content.height() / cropped.height());
+            const auto color = frame.toImage().pixelColor((pin_sample * frame.devicePixelRatio()).toPoint());
+            window->close();
+            expect(color == ink, "the pinned image omitted the committed annotation");
+            return;
+        }
+    }
+    throw std::runtime_error("the annotated capture did not open as a pin");
+}
+
 void test_image_selection() {
     const QTemporaryDir directory;
     const auto filename = directory.filePath("capture.png");
@@ -1024,6 +1098,7 @@ int main(int argc, char **argv) try {
         return 0;
     }
     test_capture();
+    test_capture_annotation();
     test_image_selection();
     test_annotation_width();
     test_annotation_handles();

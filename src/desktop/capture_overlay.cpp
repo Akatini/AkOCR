@@ -1,6 +1,7 @@
 #include "capture_overlay.h"
 
 #include "capture_panel.h"
+#include "image_windows.h"
 
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -32,6 +33,10 @@ CaptureOverlay::CaptureOverlay(QScreen &screen, QImage screenshot)
 void CaptureOverlay::paintEvent(QPaintEvent *) {
     QPainter painter(this);
     painter.drawImage(rect(), screenshot_);
+    if (!annotated_screenshot_.isNull()) {
+        painter.setClipRect(selection_);
+        painter.drawImage(rect(), annotated_screenshot_);
+    }
     QRegion shade(rect());
     shade -= selection_;
     painter.setClipRegion(shade);
@@ -40,7 +45,7 @@ void CaptureOverlay::paintEvent(QPaintEvent *) {
     if (!selection_.isEmpty()) {
         painter.setPen(QPen(QColor("#58a5ff"), 2));
         painter.drawRect(selection_.adjusted(0, 0, -1, -1));
-        if (drag_ != Drag::select) {
+        if (drag_ != Drag::select && !annotation_) {
             painter.setPen(QColor("#2876ce"));
             painter.setBrush(Qt::white);
             for (const QPoint corner : {selection_.topLeft(), selection_.topRight(),
@@ -104,9 +109,12 @@ void CaptureOverlay::mouseReleaseEvent(QMouseEvent *event) {
     }
     const auto position = event->position().toPoint();
     update_selection(position);
+    const bool new_selection = drag_ == Drag::select;
     drag_ = Drag::none;
     if (selection_.width() < minimum_size || selection_.height() < minimum_size) {
         selection_ = previous_selection_;
+    } else if (new_selection) {
+        annotated_screenshot_ = {};
     }
     if (!selection_.isEmpty()) {
         show_selection_actions();
@@ -161,19 +169,25 @@ void CaptureOverlay::update_selection(const QPoint &position) {
                        QPoint(qMax(anchor_.x(), end.x()), qMax(anchor_.y(), end.y())));
 }
 
-void CaptureOverlay::show_selection_actions() {
+QRect CaptureOverlay::selection_pixels() const {
     const double sx = static_cast<double>(screenshot_.width()) / width();
     const double sy = static_cast<double>(screenshot_.height()) / height();
     const int left = qRound(selection_.left() * sx);
     const int top = qRound(selection_.top() * sy);
     const int right = qRound((selection_.right() + 1) * sx);
     const int bottom = qRound((selection_.bottom() + 1) * sy);
-    auto image = screenshot_.copy(left, top, right - left, bottom - top);
+    return QRect(left, top, right - left, bottom - top);
+}
+
+void CaptureOverlay::show_selection_actions() {
+    const auto &source = annotated_screenshot_.isNull() ? screenshot_ : annotated_screenshot_;
+    auto image = source.copy(selection_pixels());
     image.setDevicePixelRatio(1);
     const QRect desktop_area(mapToGlobal(selection_.topLeft()), selection_.size());
     if (!panel_) {
         panel_ = new CapturePanel(std::move(image), desktop_area, this);
         connect(panel_, &CapturePanel::dismissed, this, &QWidget::close);
+        connect(panel_, &CapturePanel::annotation_requested, this, &CaptureOverlay::annotate_selection);
         connect(panel_, &CapturePanel::task_requested, this, [this](DesktopTask task) {
             emit task_requested(task, panel_->image());
         });
@@ -181,4 +195,27 @@ void CaptureOverlay::show_selection_actions() {
         panel_->set_capture(std::move(image), desktop_area);
     }
     panel_->show();
+}
+
+void CaptureOverlay::annotate_selection() {
+    if (annotation_ || panel_->image().isNull()) {
+        return;
+    }
+    panel_->hide();
+    annotation_ = open_capture_annotation(*this, selection_, panel_->image(), [this](QImage image) {
+        annotation_ = nullptr;
+        if (!image.isNull()) {
+            if (annotated_screenshot_.isNull()) {
+                annotated_screenshot_ = screenshot_;
+                annotated_screenshot_.setDevicePixelRatio(1);
+            }
+            QPainter painter(&annotated_screenshot_);
+            painter.setCompositionMode(QPainter::CompositionMode_Source);
+            painter.drawImage(selection_pixels().topLeft(), image);
+        }
+        show_selection_actions();
+        setFocus();
+        update();
+    });
+    update();
 }

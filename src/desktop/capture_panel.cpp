@@ -34,7 +34,7 @@ CapturePanel::CapturePanel(QImage image, const QRect &area, QWidget *parent)
         return control;
     };
     connect(button(tr("复制"), tr("复制到剪贴板  Ctrl+C")), &QPushButton::clicked, this, &CapturePanel::copy);
-    connect(button(tr("标注"), tr("画笔、矩形和箭头")), &QPushButton::clicked, this, &CapturePanel::edit);
+    connect(button(tr("标注"), tr("画笔、矩形和箭头")), &QPushButton::clicked, this, &CapturePanel::annotation_requested);
     connect(button(tr("贴图"), tr("将截图保持在窗口最上层")), &QPushButton::clicked, this, &CapturePanel::pin);
     connect(button(tr("识别"), tr("识别图片中的文字")), &QPushButton::clicked, this,
             [this] { emit task_requested(DesktopTask::recognize); });
@@ -59,10 +59,13 @@ void CapturePanel::set_capture(QImage image, const QRect &area) {
     image_ = std::move(image);
     area_ = area;
     size_label_->setText(QStringLiteral("%1 × %2").arg(image_.width()).arg(image_.height()));
-    adjustSize();
+    position_capture_toolbar(*this, area_);
+}
 
-    const auto *parent = parentWidget();
-    const auto *screen = parent ? parent->screen() : QGuiApplication::screenAt(area_.center());
+void position_capture_toolbar(QWidget &toolbar, const QRect &area) {
+    toolbar.adjustSize();
+    const auto *parent = toolbar.parentWidget();
+    const auto *screen = parent ? parent->screen() : QGuiApplication::screenAt(area.center());
     auto space = (screen ? screen : QGuiApplication::primaryScreen())->availableGeometry();
     if (parent) {
         const QRect parent_area(parent->mapToGlobal(QPoint()), parent->size());
@@ -70,20 +73,21 @@ void CapturePanel::set_capture(QImage image, const QRect &area) {
         space = available.isEmpty() ? parent_area : available;
     }
     constexpr int gap = 12;
-    const int lowest_y = qMax(space.top(), space.bottom() - height() + 1);
-    const int below = area_.bottom() + 1 + gap;
-    const int above = area_.top() - height() - gap;
+    const int lowest_y = qMax(space.top(), space.bottom() - toolbar.height() + 1);
+    const int below = area.bottom() + 1 + gap;
+    const int above = area.top() - toolbar.height() - gap;
     int y = below;
     if (below > lowest_y) {
         if (above >= space.top()) {
             y = above;
         } else {
-            y = qMin(lowest_y, area_.bottom() + 1 - height() - gap);
+            y = qMin(lowest_y, area.bottom() + 1 - toolbar.height() - gap);
         }
     }
-    const int x = qBound(space.left(), area_.right() + 1 - width(), qMax(space.left(), space.right() - width() + 1));
+    const int x = qBound(space.left(), area.right() + 1 - toolbar.width(),
+                         qMax(space.left(), space.right() - toolbar.width() + 1));
     const QPoint position(x, qBound(space.top(), y, lowest_y));
-    move(parent ? parent->mapFromGlobal(position) : position);
+    toolbar.move(parent ? parent->mapFromGlobal(position) : position);
 }
 
 void CapturePanel::closeEvent(QCloseEvent *event) {
@@ -104,11 +108,6 @@ void CapturePanel::save() {
 
 void CapturePanel::copy() {
     QApplication::clipboard()->setImage(image_);
-    close();
-}
-
-void CapturePanel::edit() {
-    open_annotation_window(image_);
     close();
 }
 

@@ -1,5 +1,6 @@
 #include "image_windows.h"
 
+#include "capture_panel.h"
 #include "desktop_settings.h"
 
 #include <QtCore/qt_windows.h>
@@ -472,8 +473,9 @@ void draw_stroke(QPainter &painter, const Stroke &stroke) {
 
 class AnnotationCanvas final : public QWidget {
 public:
-    AnnotationCanvas(const QImage &image, std::function<void(AnnotationControls)> show_controls)
-        : image_(image), show_controls_(std::move(show_controls)) {
+    AnnotationCanvas(const QImage &image, QWidget &parent, bool fill_canvas,
+                     std::function<void(AnnotationControls)> show_controls)
+        : QWidget(&parent), image_(image), show_controls_(std::move(show_controls)), fill_canvas_(fill_canvas) {
         setCursor(Qt::CrossCursor);
         setMouseTracking(true);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -592,6 +594,9 @@ private:
     }
 
     QRectF content() const {
+        if (fill_canvas_) {
+            return rect();
+        }
         const auto size = image_.size().scaled(rect().size(), Qt::KeepAspectRatio);
         return QRectF(QPointF((width() - size.width()) / 2.0, (height() - size.height()) / 2.0), size);
     }
@@ -833,6 +838,7 @@ private:
 
     QImage image_;
     std::function<void(AnnotationControls)> show_controls_;
+    bool fill_canvas_;
     std::vector<Stroke> strokes_;
     std::vector<HistoryAction> history_;
     std::size_t applied_edits_ = 0;
@@ -1032,28 +1038,31 @@ void set_pinned_image_glow(bool enabled) {
     }
 }
 
-void open_annotation_window(const QImage &image, QWidget *parent, std::function<void(QImage)> complete) {
-    auto *window = new QWidget(parent, Qt::Window);
-    window->setAttribute(Qt::WA_DeleteOnClose);
-    if (parent) {
-        window->setWindowModality(Qt::WindowModal);
-    }
-    window->setWindowTitle(complete ? QObject::tr("ak_ocr 图片标注") : QObject::tr("ak_ocr 截图标注"));
-    auto *layout = new QVBoxLayout(window);
-    auto *toolbar = new QHBoxLayout;
-    auto *width = new QSlider(Qt::Horizontal, window);
+namespace {
+
+struct AnnotationWidgets {
+    QWidget *toolbar;
+    AnnotationCanvas *canvas;
+};
+
+AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image, bool in_selection,
+                                           std::function<void(QImage)> finished) {
+    auto *toolbar = new QWidget(&editor);
+    auto *layout = new QHBoxLayout(toolbar);
+    layout->setContentsMargins(in_selection ? QMargins(7, 6, 7, 6) : QMargins());
+    auto *width = new QSlider(Qt::Horizontal, toolbar);
     width->setObjectName("annotationWidth");
     width->setRange(minimum_line_width, maximum_line_width);
     width->setPageStep(5);
     width->setFixedWidth(110);
     width->setAccessibleName(QObject::tr("线宽"));
-    auto *width_value = new QLabel(window);
+    auto *width_value = new QLabel(toolbar);
     width_value->setMinimumWidth(width_value->fontMetrics().horizontalAdvance("64 px"));
-    auto *undo = new QPushButton(QObject::tr("撤销"), window);
-    auto *redo = new QPushButton(QObject::tr("重做"), window);
+    auto *undo = new QPushButton(QObject::tr("撤销"), toolbar);
+    auto *redo = new QPushButton(QObject::tr("重做"), toolbar);
     undo->setToolTip(QObject::tr("撤销（Ctrl+Z）"));
     redo->setToolTip(QObject::tr("重做（Ctrl+Y）"));
-    auto *canvas = new AnnotationCanvas(image, [width, width_value, undo, redo](AnnotationControls controls) {
+    auto *canvas = new AnnotationCanvas(image, editor, in_selection, [width, width_value, undo, redo](AnnotationControls controls) {
         const QSignalBlocker blocked(width);
         width->setValue(controls.width);
         width_value->setText(QObject::tr("%1 px").arg(controls.width));
@@ -1063,16 +1072,16 @@ void open_annotation_window(const QImage &image, QWidget *parent, std::function<
     });
     canvas->setObjectName("annotationCanvas");
     QObject::connect(width, &QSlider::valueChanged, canvas, &AnnotationCanvas::set_width);
-    auto *tools = new QComboBox(window);
+    auto *tools = new QComboBox(toolbar);
     tools->addItems({QObject::tr("画笔"), QObject::tr("矩形"), QObject::tr("箭头")});
     QObject::connect(tools, &QComboBox::currentIndexChanged, canvas, [canvas](int index) {
         canvas->set_tool(static_cast<Tool>(index));
     });
-    toolbar->addWidget(tools);
+    layout->addWidget(tools);
     const auto button = [&](const QString &label, auto action) {
-        auto *control = new QPushButton(label, window);
-        QObject::connect(control, &QPushButton::clicked, window, action);
-        toolbar->addWidget(control);
+        auto *control = new QPushButton(label, toolbar);
+        QObject::connect(control, &QPushButton::clicked, &editor, action);
+        layout->addWidget(control);
     };
     button(QObject::tr("颜色"), [canvas] {
         const auto color = QColorDialog::getColor(canvas->color(), canvas);
@@ -1080,30 +1089,71 @@ void open_annotation_window(const QImage &image, QWidget *parent, std::function<
             canvas->set_color(color);
         }
     });
-    auto *width_label = new QLabel(QObject::tr("线宽"), window);
+    auto *width_label = new QLabel(QObject::tr("线宽"), toolbar);
     width_label->setBuddy(width);
-    toolbar->addWidget(width_label);
-    toolbar->addWidget(width);
-    toolbar->addWidget(width_value);
-    toolbar->addWidget(undo);
-    toolbar->addWidget(redo);
+    layout->addWidget(width_label);
+    layout->addWidget(width);
+    layout->addWidget(width_value);
+    layout->addWidget(undo);
+    layout->addWidget(redo);
     QObject::connect(undo, &QPushButton::clicked, canvas, &AnnotationCanvas::undo);
     QObject::connect(redo, &QPushButton::clicked, canvas, &AnnotationCanvas::redo);
-    toolbar->addStretch();
-    button(QObject::tr("复制"), [canvas] { QApplication::clipboard()->setImage(canvas->rendered()); });
-    if (complete) {
-        button(QObject::tr("完成标注"), [window, canvas, complete = std::move(complete)] {
-            complete(canvas->rendered());
-            window->close();
-        });
+    const auto finish = [&editor, finished = std::move(finished)](QImage result) {
+        editor.close();
+        finished(std::move(result));
+    };
+    const auto cancel = [finish] { finish({}); };
+    if (in_selection) {
+        button(QObject::tr("取消"), cancel);
     } else {
-        button(QObject::tr("保存"), [window, canvas] { save_desktop_image(*window, canvas->rendered()); });
+        layout->addStretch();
+        button(QObject::tr("复制"), [canvas] { QApplication::clipboard()->setImage(canvas->rendered()); });
     }
-    new QShortcut(QKeySequence::Undo, window, [canvas] { canvas->undo(); });
-    new QShortcut(QKeySequence(QKeyCombination(Qt::ControlModifier, Qt::Key_Y)), window, [canvas] { canvas->redo(); });
-    new QShortcut(QKeySequence(Qt::Key_Escape), window, [window] { window->close(); });
-    layout->addLayout(toolbar);
-    layout->addWidget(canvas, 1);
+    button(QObject::tr("完成标注"), [canvas, finish] { finish(canvas->rendered()); });
+    new QShortcut(QKeySequence::Undo, &editor, [canvas] { canvas->undo(); }, Qt::WidgetWithChildrenShortcut);
+    new QShortcut(QKeySequence(QKeyCombination(Qt::ControlModifier, Qt::Key_Y)), &editor,
+                  [canvas] { canvas->redo(); }, Qt::WidgetWithChildrenShortcut);
+    new QShortcut(QKeySequence(Qt::Key_Escape), &editor, cancel, Qt::WidgetWithChildrenShortcut);
+    return {toolbar, canvas};
+}
+
+} // namespace
+
+void open_annotation_window(const QImage &image, QWidget *parent, std::function<void(QImage)> complete) {
+    auto *window = new QWidget(parent, Qt::Window);
+    window->setAttribute(Qt::WA_DeleteOnClose);
+    if (parent) {
+        window->setWindowModality(Qt::WindowModal);
+    }
+    window->setWindowTitle(QObject::tr("ak_ocr 图片标注"));
+    const auto widgets = create_annotation_widgets(*window, image, false, [complete = std::move(complete)](QImage result) {
+        if (!result.isNull()) {
+            complete(std::move(result));
+        }
+    });
+    auto *layout = new QVBoxLayout(window);
+    layout->addWidget(widgets.toolbar);
+    layout->addWidget(widgets.canvas, 1);
     window->resize(qBound(420, image.width() + 20, 980), qBound(280, image.height() + 58, 690));
     window->show();
+}
+
+QWidget *open_capture_annotation(QWidget &overlay, const QRect &selection, const QImage &image,
+                                 std::function<void(QImage)> finished) {
+    auto *editor = new QWidget(&overlay);
+    editor->setObjectName("captureAnnotation");
+    editor->setAttribute(Qt::WA_DeleteOnClose);
+    editor->setAttribute(Qt::WA_NoMousePropagation);
+    editor->setFocusPolicy(Qt::StrongFocus);
+    editor->setGeometry(overlay.rect());
+    const auto widgets = create_annotation_widgets(*editor, image, true, std::move(finished));
+    widgets.canvas->setGeometry(selection);
+    widgets.toolbar->setObjectName("captureAnnotationToolbar");
+    widgets.toolbar->setAttribute(Qt::WA_StyledBackground);
+    widgets.toolbar->setStyleSheet("QWidget#captureAnnotationToolbar { background: #f8faff; border: 1px solid #cddbf0; }");
+    position_capture_toolbar(*widgets.toolbar, QRect(overlay.mapToGlobal(selection.topLeft()), selection.size()));
+    widgets.toolbar->raise();
+    editor->show();
+    editor->setFocus();
+    return editor;
 }

@@ -27,9 +27,12 @@ private:
     QPoint corner_at(const QPoint &position) const;
     void update_cursor(const QPoint &position);
     void update_selection(const QPoint &position);
+    QRect selection_pixels() const;
     void show_selection_actions();
+    void annotate_selection();
 
     QImage screenshot_;
+    QImage annotated_screenshot_;
     QRect selection_;
     QRect previous_selection_;
     QPoint anchor_;
@@ -37,4 +40,5 @@ private:
     QPoint grab_offset_;
     Drag drag_ = Drag::none;
     CapturePanel *panel_ = nullptr;
+    QWidget *annotation_ = nullptr;
 };

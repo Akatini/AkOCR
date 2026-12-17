@@ -15,6 +15,7 @@ public:
     void set_capture(QImage image, const QRect &area);
 
 signals:
+    void annotation_requested();
     void task_requested(DesktopTask task);
     void dismissed();
 
@@ -22,10 +23,11 @@ private:
     void closeEvent(QCloseEvent *event) override;
     void save();
     void copy();
-    void edit();
     void pin();
 
     QImage image_;
     QRect area_;
     QLabel *size_label_;
 };
+
+void position_capture_toolbar(QWidget &toolbar, const QRect &area);
