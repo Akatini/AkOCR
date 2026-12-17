@@ -3,6 +3,7 @@
 #include "capture_panel.h"
 #include "desktop_settings.h"
 
+#include <QtMath>
 #include <QtCore/qt_windows.h>
 #include <QApplication>
 #include <QClipboard>
@@ -530,7 +531,6 @@ public:
                      std::function<void(AnnotationControls)> show_controls, std::function<void()> redraw)
         : QWidget(&parent), image_(image), show_controls_(std::move(show_controls)), redraw_(std::move(redraw)),
           fill_canvas_(fill_canvas) {
-        setCursor(Qt::CrossCursor);
         setMouseTracking(true);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         refresh_controls();
@@ -543,8 +543,12 @@ public:
         }
         wheel_steps_ = 0.0;
         refresh_controls();
+        refresh_pointer();
     }
-    void set_color(QColor color) { color_ = color; }
+    void set_color(QColor color) {
+        color_ = color;
+        refresh_pointer();
+    }
     QColor color() const { return color_; }
     void set_width(int width) {
         if (shape_drag_) {
@@ -566,6 +570,7 @@ public:
             brush_width = width;
         }
         refresh_controls();
+        refresh_pointer();
         update_canvas();
     }
     void undo() {
@@ -584,6 +589,7 @@ public:
         }
         wheel_steps_ = 0.0;
         refresh_controls();
+        refresh_pointer();
         update_canvas();
     }
     void redo() {
@@ -600,6 +606,7 @@ public:
             ? std::nullopt : std::optional<std::size_t>{action.index};
         wheel_steps_ = 0.0;
         refresh_controls();
+        refresh_pointer();
         update_canvas();
     }
     QImage rendered() const {
@@ -625,6 +632,13 @@ private:
         Stroke before;
         DragTarget target;
         int control = -1;
+    };
+
+    struct BrushCursor {
+        double diameter = 0.0;
+        double ratio = 0.0;
+        QColor fill;
+        QCursor icon;
     };
 
     void record_edit(std::size_t index, std::optional<Stroke> before = std::nullopt) {
@@ -737,15 +751,68 @@ private:
         return Qt::CrossCursor;
     }
 
+    void set_drawing_cursor() {
+        if (!is_freehand(tool_)) {
+            setCursor(Qt::CrossCursor);
+            return;
+        }
+        const bool erasing = tool_ == Tool::eraser;
+        const int brush_width = erasing ? eraser_width_ : width_;
+        const auto ratio = devicePixelRatioF();
+        const auto viewport = content();
+        const auto limit = qMax(2.0, qMax(viewport.width(), viewport.height()));
+        const auto diameter = qBound(2.0, brush_width / image_pixels_per_view_pixel(), limit);
+        const auto fill = erasing ? QColor() : color_;
+        if (brush_cursor_.diameter != diameter || brush_cursor_.ratio != ratio || brush_cursor_.fill != fill) {
+            const int center = qCeil((diameter / 2.0 + 2.0) * ratio);
+            QPixmap pixmap(QSize(center * 2 + 1, center * 2 + 1));
+            pixmap.setDevicePixelRatio(ratio);
+            pixmap.fill(Qt::transparent);
+            const auto origin = center / ratio;
+            const QRectF circle(origin - diameter / 2.0, origin - diameter / 2.0, diameter, diameter);
+            {
+                QPainter painter(&pixmap);
+                painter.setRenderHint(QPainter::Antialiasing);
+                painter.setPen(QPen(QColor("#222222"), 2.0));
+                painter.setBrush(erasing ? QBrush(Qt::NoBrush) : QBrush(fill));
+                painter.drawEllipse(circle);
+                painter.setPen(QPen(Qt::white, 0.8));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawEllipse(circle);
+            }
+            brush_cursor_ = {diameter, ratio, fill, QCursor(pixmap)};
+        }
+        if (cursor() != brush_cursor_.icon) {
+            setCursor(brush_cursor_.icon);
+        }
+    }
+
     void update_hover_cursor(const QPointF &position) {
-        if (tool_ == Tool::eraser) {
-            setCursor(Qt::CrossCursor);
-        } else if (handle_at(position) >= 0) {
+        if (handle_at(position) >= 0) {
             setCursor(drag_cursor(DragTarget::control_point, false));
-        } else if (const auto hit = shape_at(position)) {
-            setCursor(drag_cursor(body_drag_target(strokes_[*hit], position), false));
+            return;
+        }
+        if (!content().contains(position)) {
+            setCursor(Qt::ArrowCursor);
+            return;
+        }
+        if (tool_ != Tool::eraser) {
+            if (const auto hit = shape_at(position)) {
+                setCursor(drag_cursor(body_drag_target(strokes_[*hit], position), false));
+                return;
+            }
+        }
+        set_drawing_cursor();
+    }
+
+    void refresh_pointer() {
+        if (shape_drag_) {
+            return;
+        }
+        if (pointer_position_ && !press_position_) {
+            update_hover_cursor(*pointer_position_);
         } else {
-            setCursor(Qt::CrossCursor);
+            set_drawing_cursor();
         }
     }
 
@@ -905,6 +972,19 @@ public:
     }
 
 private:
+    void resizeEvent(QResizeEvent *) override {
+        refresh_pointer();
+    }
+
+    void enterEvent(QEnterEvent *event) override {
+        pointer_position_ = event->position();
+        refresh_pointer();
+    }
+
+    void leaveEvent(QEvent *) override {
+        pointer_position_.reset();
+    }
+
     void paintEvent(QPaintEvent *) override {
         QPainter painter(this);
         draw(painter);
@@ -915,6 +995,7 @@ private:
             return;
         }
         const auto position = event->position();
+        pointer_position_ = position;
         const int handle = handle_at(position);
         if (handle < 0 && !content().contains(position)) {
             return;
@@ -936,6 +1017,7 @@ private:
         refresh_controls();
     }
     void mouseMoveEvent(QMouseEvent *event) override {
+        pointer_position_ = event->position();
         if (!press_position_) {
             update_hover_cursor(event->position());
             return;
@@ -965,6 +1047,7 @@ private:
         if (event->button() != Qt::LeftButton || !press_position_) {
             return;
         }
+        pointer_position_ = event->position();
         if (shape_drag_) {
             move_shape(event->position());
             if (strokes_[*selected_].points != shape_drag_->before.points) {
@@ -983,6 +1066,7 @@ private:
         if (!std::exchange(drawing_, false)) {
             select(shape_at(event->position()));
             refresh_controls();
+            refresh_pointer();
             return;
         }
         auto &stroke = strokes_.back();
@@ -1004,10 +1088,12 @@ private:
             }
         }
         refresh_controls();
+        refresh_pointer();
         update_canvas();
     }
 
     void wheelEvent(QWheelEvent *event) override {
+        pointer_position_ = event->position();
         const int angle = event->angleDelta().y();
         const double steps = angle != 0 ? angle / 120.0 : event->pixelDelta().y() / 40.0;
         if (steps == 0.0 || shape_drag_) {
@@ -1036,6 +1122,7 @@ private:
         drawing_ = true;
         strokes_.push_back({tool_, color_, width, {to_image(*press_position_)}});
         refresh_controls();
+        refresh_pointer();
     }
 
     QImage image_;
@@ -1054,6 +1141,8 @@ private:
     int eraser_width_ = default_eraser_width;
     double wheel_steps_ = 0.0;
     bool drawing_ = false;
+    std::optional<QPointF> pointer_position_;
+    BrushCursor brush_cursor_;
 };
 
 } // namespace

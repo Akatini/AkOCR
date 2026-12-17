@@ -3,6 +3,7 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QCursor>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QEventLoop>
@@ -543,8 +544,31 @@ void test_annotation_width() {
         QApplication::sendEvent(canvas, &wheel);
     };
 
+    const auto cursor_diameter = [&](const QColor &center_color) {
+        const auto cursor = canvas->cursor();
+        expect(cursor.shape() == Qt::BitmapCursor, "the brush was not shown as a custom cursor");
+        const auto pixmap = cursor.pixmap();
+        const auto pixels = pixmap.toImage();
+        const auto center = pixels.rect().center();
+        const auto hotspot = QPointF(cursor.hotSpot()) * pixmap.devicePixelRatio();
+        expect((hotspot - center).manhattanLength() <= 2.0, "the brush cursor was not centered on the pointer");
+        expect(pixels.pixelColor(center) == center_color, "the brush cursor center did not match its tool");
+        int left = 0;
+        while (left < center.x() && pixels.pixelColor(left, center.y()).alpha() == 0) {
+            ++left;
+        }
+        return (2 * (center.x() - left) + 1) / pixmap.devicePixelRatio();
+    };
+
     scroll(point(0.15, 0.15), 120);
     expect(slider->value() == 4, "wheel did not change the pen width");
+    const QColor pen_color("#e14346");
+    slider->setValue(11);
+    const auto small_pen = cursor_diameter(pen_color);
+    slider->setValue(22);
+    const auto large_pen = cursor_diameter(pen_color);
+    expect(qAbs(large_pen - small_pen - 11 * area.width() / image.width()) <= 2.0,
+           "the pen cursor did not follow the visible brush width");
     slider->setValue(11);
     draw(point(0.15, 0.15), point(0.65, 0.15));
 
@@ -580,6 +604,12 @@ void test_annotation_width() {
 
     tools->setCurrentText(QStringLiteral("橡皮擦"));
     expect(slider->value() > 3, "the eraser did not use its own width");
+    slider->setValue(30);
+    const auto eraser_diameter = cursor_diameter(Qt::transparent);
+    scroll(blank, 1200);
+    expect(slider->value() == 40 &&
+           qAbs(cursor_diameter(Qt::transparent) - eraser_diameter - 10 * area.width() / image.width()) <= 2.0,
+           "the eraser ring did not resize with the wheel");
     slider->setValue(30);
     const auto before_erasing = canvas->grab().toImage();
     drag_widget(*canvas, point(0.5, 0.1), point(0.5, 0.82));
