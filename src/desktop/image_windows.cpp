@@ -21,6 +21,7 @@
 #include <QWidget>
 
 #include <cmath>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -263,6 +264,31 @@ private:
 };
 
 } // namespace
+
+ImagePreview::ImagePreview(const QImage &image, QWidget *parent) : QWidget(parent), image_(image) {
+    setAccessibleName(tr("图片预览"));
+}
+
+void ImagePreview::set_image(QImage image) {
+    image_ = std::move(image);
+    update();
+}
+
+void ImagePreview::paintEvent(QPaintEvent *) {
+    QPainter painter(this);
+    painter.fillRect(rect(), QColor("#eef3f9"));
+    if (image_.isNull()) {
+        painter.setPen(QColor("#536b85"));
+        painter.drawText(rect(), Qt::AlignCenter, tr("请选择图片"));
+        return;
+    }
+    auto size = image_.size();
+    if (size.width() > width() || size.height() > height()) {
+        size.scale(rect().size(), Qt::KeepAspectRatio);
+    }
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.drawImage(QRect(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size), image_);
+}
 
 bool save_desktop_image(QWidget &parent, const QImage &image) {
     QFileDialog dialog(&parent, QObject::tr("保存图片"), {}, QObject::tr("PNG 图像 (*.png)"));
