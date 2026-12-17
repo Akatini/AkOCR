@@ -436,6 +436,9 @@ void test_annotation_width() {
     slider->setValue(18);
     panel_button(*editor, QStringLiteral("撤销"))->click();
     expect(slider->value() == 12, "undo did not restore the rectangle's previous width");
+    panel_button(*editor, QStringLiteral("重做"))->click();
+    expect(slider->value() == 18, "redo did not reapply the rectangle's width change");
+    panel_button(*editor, QStringLiteral("撤销"))->click();
     draw(arrow_line, arrow_line);
     expect(slider->value() == 3, "clicking an existing arrow did not restore its own width");
     scroll(arrow_line, 720);
@@ -465,6 +468,102 @@ void test_annotation_width() {
     expect_width(0.75, 9);
     expect(output.pixelColor(qRound(image.width() * 0.86), qRound(image.height() * 0.88)) == QColor(Qt::white),
            "clearing a selection left an unwanted brush mark");
+}
+
+void test_annotation_handles() {
+    QWidget parent;
+    parent.show();
+    QImage image(480, 360, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    QImage exported;
+    open_annotation_window(image, &parent, [&](QImage result) { exported = std::move(result); });
+    auto *editor = QApplication::activeModalWidget();
+    auto *canvas = editor ? editor->findChild<QWidget *>("annotationCanvas") : nullptr;
+    auto *tools = editor ? editor->findChild<QComboBox *>() : nullptr;
+    expect(canvas && tools, "cannot open the shape editor");
+    editor->activateWindow();
+    QApplication::processEvents();
+    auto *redo = panel_button(*editor, QStringLiteral("重做"));
+
+    const auto fitted = image.size().scaled(canvas->size(), Qt::KeepAspectRatio);
+    const QRectF area(QPointF((canvas->width() - fitted.width()) / 2.0, (canvas->height() - fitted.height()) / 2.0), fitted);
+    const auto point = [&](double x, double y) {
+        return (area.topLeft() + QPointF(x * area.width(), y * area.height())).toPoint();
+    };
+    const auto drag = [&](const QPoint &start, const QPoint &end) {
+        QMouseEvent press(QEvent::MouseButtonPress, start, canvas->mapToGlobal(start), Qt::LeftButton,
+                          Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent move(QEvent::MouseMove, end, canvas->mapToGlobal(end), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, end, canvas->mapToGlobal(end), Qt::LeftButton,
+                            Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(canvas, &press);
+        QApplication::sendEvent(canvas, &move);
+        QApplication::sendEvent(canvas, &release);
+    };
+    const auto press_key = [&](Qt::Key key) {
+        QKeyEvent event(QEvent::KeyPress, key, Qt::ControlModifier);
+        QApplication::sendEvent(canvas, &event);
+    };
+    const auto frame = [&] { return canvas->grab().toImage(); };
+
+    tools->setCurrentText(QStringLiteral("箭头"));
+    const auto start = point(0.18, 0.26);
+    const auto end = point(0.58, 0.26);
+    drag(start, end);
+    const auto initial_arrow = frame();
+    drag(end, point(0.68, 0.14));
+    const auto rotated_arrow = frame();
+    expect(rotated_arrow != initial_arrow, "dragging the arrow head did not change its direction");
+    drag(start, point(0.16, 0.40));
+    const auto moved_arrow = frame();
+    expect(moved_arrow != rotated_arrow, "dragging the arrow tail did not change the arrow");
+    press_key(Qt::Key_Z);
+    expect(frame() == rotated_arrow, "Ctrl+Z did not undo the arrow tail edit");
+    press_key(Qt::Key_Z);
+    expect(frame() == initial_arrow, "Ctrl+Z did not undo the arrow head edit");
+    press_key(Qt::Key_Y);
+    press_key(Qt::Key_Y);
+    expect(frame() == moved_arrow, "Ctrl+Y did not restore both endpoint edits");
+
+    tools->setCurrentText(QStringLiteral("矩形"));
+    const auto arrow_only = frame();
+    drag(point(0.30, 0.58), point(0.63, 0.82));
+    const auto initial_rectangle = frame();
+    const auto corner = point(0.63, 0.58);
+    drag(corner, point(0.78, 0.48));
+    const auto resized_rectangle = frame();
+    expect(resized_rectangle != initial_rectangle, "dragging the rectangle corner did not resize it");
+    press_key(Qt::Key_Z);
+    expect(frame() == initial_rectangle, "undo did not restore the original rectangle");
+    press_key(Qt::Key_Z);
+    expect(frame() == arrow_only, "undo did not remove the just-created rectangle");
+    press_key(Qt::Key_Y);
+    expect(frame() == initial_rectangle, "redo did not restore the rectangle creation");
+    press_key(Qt::Key_Y);
+    expect(frame() == resized_rectangle, "redo did not restore the rectangle corner edit");
+    press_key(Qt::Key_Z);
+    drag(corner, point(0.73, 0.51));
+    expect(!redo->isEnabled(), "editing a control point after undo did not clear redo history");
+
+    panel_button(*editor, QStringLiteral("完成标注"))->click();
+    expect(exported.size() == image.size(), "the edited shapes were not exported");
+    const auto has_stroke = [&](double x, double y) {
+        const QPoint sample(qRound(x * image.width()), qRound(y * image.height()));
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                if (exported.pixelColor(sample + QPoint(dx, dy)).green() < 200) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    expect(has_stroke(0.16, 0.40) && has_stroke(0.68, 0.14) && !has_stroke(0.58, 0.26),
+           "export did not reflect the two adjusted arrow endpoints");
+    expect(has_stroke(0.30, 0.82) && has_stroke(0.73, 0.51) && !has_stroke(0.63, 0.58),
+           "export did not reflect the adjusted rectangle and its fixed opposite corner");
+    expect(exported.pixelColor(qRound(image.width() * 0.73) + 3, qRound(image.height() * 0.51) - 3) == QColor(Qt::white),
+           "rectangle control points leaked into the exported image");
 }
 
 std::unique_ptr<QWidget> open_pin(const QImage &image) {
@@ -814,6 +913,7 @@ int main(int argc, char **argv) try {
     test_capture();
     test_image_selection();
     test_annotation_width();
+    test_annotation_handles();
     test_pinned_image_controls();
     test_pinned_image_glow();
     test_service_status();
