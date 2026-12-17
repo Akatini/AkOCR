@@ -37,7 +37,7 @@ namespace {
 class PinnedImage final : public QWidget {
 public:
     PinnedImage(const QImage &image, QPoint position, bool glow)
-        : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint), image_(image) {
+        : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint), image_(image), glow_enabled_(glow) {
         setAttribute(Qt::WA_DeleteOnClose);
         setAttribute(Qt::WA_TranslucentBackground);
         setWindowTitle(tr("ak_ocr 贴图"));
@@ -68,16 +68,13 @@ public:
     }
 
     void set_glow(bool enabled) {
-        const int margin = enabled ? glow_width : 0;
-        const auto content = contentsRect();
-        if (margin == content.left()) {
+        if (enabled == glow_enabled_) {
             return;
         }
-        const auto position = pos() + content.topLeft() - QPoint(margin, margin);
-        setContentsMargins(margin, margin, margin, margin);
-        resize(content.size() + QSize(2 * margin, 2 * margin));
-        move(position);
-        update();
+        const auto image_frame = contentsRect().translated(pos());
+        glow_enabled_ = enabled;
+        const auto bounds = glow_bounds(image_frame);
+        place_frame(image_frame, zoom_timer_.isActive() ? geometry().united(bounds) : bounds);
     }
 
 private:
@@ -85,10 +82,13 @@ private:
 
     void paintEvent(QPaintEvent *) override {
         QPainter painter(this);
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.fillRect(rect(), Qt::transparent);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
         const auto content = contentsRect();
-        if (content.left() > 0) {
+        if (glow_enabled_) {
             painter.save();
-            painter.setClipRegion(QRegion(rect()).subtracted(QRegion(content)));
+            painter.setClipRegion(QRegion(glow_bounds(content)).subtracted(QRegion(content)));
             painter.setRenderHint(QPainter::Antialiasing);
             painter.setPen(Qt::NoPen);
             for (int distance = glow_width; distance > 0; --distance) {
@@ -105,8 +105,12 @@ private:
 
     void mousePressEvent(QMouseEvent *event) override {
         if (event->button() == Qt::LeftButton) {
-            zoom_timer_.stop();
-            target_zoom_ = zoom_;
+            if (zoom_timer_.isActive()) {
+                zoom_timer_.stop();
+                target_zoom_ = zoom_;
+                const auto image_frame = contentsRect().translated(pos());
+                place_frame(image_frame, glow_bounds(image_frame));
+            }
             drag_offset_ = event->globalPosition().toPoint() - pos();
             setCursor(Qt::ClosedHandCursor);
         } else if (event->button() == Qt::RightButton) {
@@ -167,27 +171,53 @@ private:
         return {anchor_fraction_.x() * size.width(), anchor_fraction_.y() * size.height()};
     }
 
+    QRect image_frame_for(double zoom) const {
+        const auto size = (initial_image_size_ * zoom).toSize().expandedTo(QSize(1, 1));
+        return {(anchor_position_ - scaled_anchor(size)).toPoint(), size};
+    }
+
+    QRect glow_bounds(const QRect &image_frame) const {
+        const int margin = glow_enabled_ ? glow_width : 0;
+        return image_frame.adjusted(-margin, -margin, margin, margin);
+    }
+
+    void place_frame(const QRect &image_frame, const QRect &bounds) {
+        const auto local = image_frame.translated(-bounds.topLeft());
+        setContentsMargins(local.left(), local.top(), bounds.width() - local.right() - 1, bounds.height() - local.bottom() - 1);
+        if (bounds != geometry()) {
+            setGeometry(bounds);
+        }
+        update();
+    }
+
     void advance_zoom() {
         const auto elapsed = frame_clock_.restart();
         constexpr double response_ms = 35.0;
         const auto remaining = target_zoom_ - zoom_;
         const auto longest_side = qMax(initial_image_size_.width(), initial_image_size_.height());
-        if (qAbs(remaining) * longest_side < 0.5) {
+        const bool settled = qAbs(remaining) * longest_side < 0.5;
+        if (settled) {
             zoom_ = target_zoom_;
             zoom_timer_.stop();
         } else {
             zoom_ += remaining * (1.0 - std::exp(-elapsed / response_ms));
         }
-        const auto content = contentsRect();
-        const auto image_size = (initial_image_size_ * zoom_).toSize().expandedTo(QSize(1, 1));
-        const auto position = (anchor_position_ - scaled_anchor(image_size) - content.topLeft()).toPoint();
-        const QRect frame(position, image_size + size() - content.size());
-        if (frame != geometry()) {
-            setGeometry(frame);
+        const auto image_frame = image_frame_for(zoom_);
+        auto bounds = geometry();
+        if (settled) {
+            bounds = glow_bounds(image_frame);
+        } else if (!bounds.contains(glow_bounds(image_frame_for(target_zoom_)))) {
+            // Leave room for another scroll step so the image can animate inside one native surface.
+            const auto reserve = qMin(maximum_zoom_, target_zoom_ * 1.2);
+            bounds = bounds.united(glow_bounds(image_frame_for(reserve)));
+        }
+        if (bounds != geometry() || image_frame != contentsRect().translated(pos())) {
+            place_frame(image_frame, bounds);
         }
     }
 
     QImage image_;
+    bool glow_enabled_;
     QSizeF initial_image_size_;
     double minimum_zoom_ = 1.0;
     double maximum_zoom_ = 1.0;

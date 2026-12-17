@@ -581,6 +581,7 @@ void test_pinned_image_controls() {
     image.fill(Qt::white);
     auto window = open_pin(image);
     const auto initial = window->contentsRect();
+    const auto padding = initial.topLeft();
     const auto focus = initial.topLeft() + QPoint(initial.width() / 4, initial.height() / 2);
     const auto mouse = window->mapToGlobal(focus);
     const auto scroll = [&](int delta) {
@@ -588,25 +589,44 @@ void test_pinned_image_controls() {
                           Qt::NoModifier, Qt::NoScrollPhase, false);
         QApplication::sendEvent(window.get(), &wheel);
     };
-    const auto wait_for_size = [&](const QSize &target) {
+    const auto wait_for_size = [&](const QSize &target, const QRect *stable_canvas = nullptr) {
         const auto from = window->contentsRect().size();
         bool saw_intermediate = false;
-        if (from != target) {
+        bool canvas_stayed_fixed = true;
+        bool previous_pixels_cleared = false;
+        const auto settled = [&] {
+            return window->contentsRect().size() == target && window->rect().adjusted(padding.x(), padding.y(),
+                         -padding.x(), -padding.y()) == window->contentsRect();
+        };
+        if (!settled()) {
             QEventLoop loop;
             QTimer poll;
             QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
-                const auto size = window->contentsRect().size();
-                if (size == target) {
+                if (settled()) {
                     loop.quit();
-                } else if (size != from) {
+                } else if (window->contentsRect().size() != from) {
                     saw_intermediate = true;
+                    if (stable_canvas) {
+                        canvas_stayed_fixed &= window->geometry() == *stable_canvas;
+                        const auto old_pixel = QRect(padding, from).bottomRight() - QPoint(1, 1);
+                        if (!previous_pixels_cleared && !window->contentsRect()
+                            .adjusted(-padding.x(), -padding.y(), padding.x(), padding.y()).contains(old_pixel)) {
+                            const auto frame = window->grab();
+                            const auto sample = (QPointF(old_pixel) * frame.devicePixelRatio()).toPoint();
+                            previous_pixels_cleared = frame.toImage().pixelColor(sample).alpha() == 0;
+                        }
+                    }
                 }
             });
             poll.start(5);
             QTimer::singleShot(1200, &loop, &QEventLoop::quit);
             loop.exec();
         }
-        expect(window->contentsRect().size() == target, "pin zoom did not settle at the requested size");
+        expect(settled(), "pin zoom did not settle at the requested size");
+        if (stable_canvas) {
+            expect(canvas_stayed_fixed && previous_pixels_cleared,
+                   "zooming out moved the native canvas or left content from the previous frame");
+        }
         return saw_intermediate;
     };
 
@@ -615,7 +635,6 @@ void test_pinned_image_controls() {
     expect(window->contentsRect() == initial, "wheel events resized the pin immediately");
     expect(wait_for_size((QSizeF(initial.size()) * 1.44).toSize()), "pin zoom skipped all intermediate sizes");
     const auto enlarged = window->contentsRect();
-    const auto padding = initial.topLeft();
     expect(enlarged.topLeft() == padding, "zooming changed the glow width");
     const auto focus_offset = focus - padding;
     const QPoint scaled_focus(qRound(focus_offset.x() * double(enlarged.width()) / initial.width()),
@@ -623,8 +642,9 @@ void test_pinned_image_controls() {
     expect((window->mapToGlobal(padding + scaled_focus) - mouse).manhattanLength() <= 2,
            "zoom moved the image point under the mouse");
 
+    const auto enlarged_canvas = window->geometry();
     scroll(-240);
-    wait_for_size(initial.size());
+    expect(wait_for_size(initial.size(), &enlarged_canvas), "zooming out skipped the intermediate frames");
     scroll(-12000);
     const double minimum = qMin(1.0, 24.0 / qMax(initial.width(), initial.height()));
     wait_for_size((QSizeF(initial.size()) * minimum).toSize().expandedTo(QSize(1, 1)));
