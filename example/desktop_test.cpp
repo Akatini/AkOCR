@@ -312,11 +312,14 @@ void test_ocr_settings() {
            reloaded.dictionary == dictionary->text(), "OCR file choices did not persist independently");
 
     auto *source = dialog.findChild<QComboBox *>("ocrSource");
+    auto *cloud_type = dialog.findChild<QComboBox *>("ocrCloudType");
     auto *provider = dialog.findChild<QComboBox *>("ocrProvider");
-    expect(source && provider, "missing OCR source or provider selector");
+    auto *local_detection = dialog.findChild<QCheckBox *>("ocrLocalDetection");
+    expect(source && cloud_type && provider && local_detection, "missing OCR service controls");
+    expect(!cloud_type->isVisible(), "local OCR showed the cloud service type");
     source->setCurrentIndex(1);
-    expect(provider->count() == 2 && provider->itemText(0) == "Cloud OCR" && provider->itemText(1) == "Vision OCR",
-           "provider list did not load from YAML");
+    expect(cloud_type->isVisible() && provider->count() == 1 && provider->currentText() == "Cloud OCR" &&
+           dialog.preferences().backend == DesktopOcrBackend::cloud_ocr, "cloud OCR list showed other service types");
     expect(!detector->isVisible() && !recognizer->isVisible() && !dictionary->isVisible(), "cloud OCR showed unused model fields");
 
     const auto edit = [&](const char *button_name, const QString &expected, const QString &replacement) {
@@ -342,10 +345,21 @@ void test_ocr_settings() {
         button->click();
         expect(edited, "editor did not load and highlight the selected supplier's YAML");
     };
-    provider->setCurrentIndex(1);
+    cloud_type->setCurrentIndex(1);
+    expect(provider->count() == 1 && provider->currentText() == "Vision OCR" && local_detection->isVisible() &&
+           dialog.preferences().backend == DesktopOcrBackend::multimodal, "multimodal list showed other service types");
+    local_detection->setChecked(true);
+    expect(detector->isVisible() && dialog.preferences().backend == DesktopOcrBackend::multimodal_with_detector,
+           "multimodal OCR did not offer local text detection");
     edit("editOcrProvider", "vision.example.test", "protocol: chat_completions\nbase_url: https://vision.example.test\nmodel: updated\n");
     edit("editOcrCredentials", "api_key:", "api_key: 'test-vision-key'\ntimeout_seconds: 20\n");
-    provider->setCurrentIndex(0);
+    dialog.preferences().save();
+    DesktopSettingsDialog reopened(DesktopSettings::load(), jobs);
+    expect(reopened.findChild<QComboBox *>("ocrCloudType")->currentIndex() == 1 &&
+           reopened.preferences().provider == "vision", "reopening settings did not restore the cloud service type");
+    cloud_type->setCurrentIndex(0);
+    expect(provider->count() == 1 && provider->currentText() == "Cloud OCR" && !local_detection->isVisible() &&
+           !detector->isVisible(), "cloud OCR retained multimodal options after switching service types");
     edit("editOcrCredentials", "legacy-id", "secret_id: 'test-id'\nsecret_key: 'test-key'\nregion: ''\ntimeout_seconds: 12\n");
     const std::filesystem::path path(directory.path().toStdWString());
     const auto providers = load_ocr_providers_config(path);

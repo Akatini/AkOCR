@@ -17,6 +17,7 @@ class QSpinBox;
 class QTabWidget;
 class QFormLayout;
 enum class OcrYamlPart;
+enum class OcrProviderKind;
 
 class DesktopSettingsDialog final : public QDialog {
     Q_OBJECT
@@ -33,7 +34,8 @@ private:
     enum class ServiceStatus { checking, ready, unavailable };
 
     void setup_ocr_page(QFormLayout &form, const DesktopSettings &preferences);
-    void refresh_providers(const QString &selected, int kind);
+    OcrProviderKind cloud_kind() const;
+    void refresh_providers(const QString &selected);
     void edit_cloud_yaml(OcrYamlPart part);
     DesktopTranslationSettings translation() const;
     void queue_probe();
@@ -52,6 +54,7 @@ private:
     QLineEdit *recognizer_;
     QLineEdit *dictionary_;
     QLineEdit *config_;
+    QComboBox *cloud_type_;
     QComboBox *provider_;
     QCheckBox *local_detection_;
     QLabel *provider_status_;

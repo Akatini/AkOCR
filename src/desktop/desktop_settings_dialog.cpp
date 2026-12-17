@@ -27,8 +27,6 @@
 
 namespace {
 
-constexpr int provider_kind_role = Qt::UserRole + 1;
-
 OcrProviderKind provider_kind(DesktopOcrBackend backend) {
     return backend == DesktopOcrBackend::multimodal || backend == DesktopOcrBackend::multimodal_with_detector
         ? OcrProviderKind::multimodal : OcrProviderKind::ocr_service;
@@ -210,6 +208,13 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
     device_->setCurrentIndex(static_cast<int>(preferences.device));
     form.addRow(tr("推理设备"), device_);
 
+    cloud_type_ = new QComboBox;
+    cloud_type_->setObjectName("ocrCloudType");
+    cloud_type_->addItem(tr("OCR 云服务商"), static_cast<int>(OcrProviderKind::ocr_service));
+    cloud_type_->addItem(tr("多模态大模型"), static_cast<int>(OcrProviderKind::multimodal));
+    cloud_type_->setCurrentIndex(cloud_type_->findData(static_cast<int>(provider_kind(preferences.backend))));
+    form.addRow(tr("服务类型"), cloud_type_);
+
     const auto config = add_path(form, tr("配置目录"), preferences.config);
     config_ = config.edit;
     provider_ = new QComboBox;
@@ -223,6 +228,7 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
     form.addRow(tr("供应商配置"), edit_provider_);
     form.addRow(tr("API 密钥"), edit_credentials_);
     local_detection_ = new QCheckBox(tr("先使用本地检测模型定位文字"));
+    local_detection_->setObjectName("ocrLocalDetection");
     local_detection_->setChecked(preferences.backend == DesktopOcrBackend::multimodal_with_detector);
     form.addRow(tr("文字定位"), local_detection_);
 
@@ -246,15 +252,15 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
 
     const auto update_rows = [this, &form, config, detector, recognizer, dictionary, model_status] {
         const bool local = backend_->currentIndex() == 0;
-        const bool cloud_model = provider_->currentIndex() >= 0 &&
-            provider_->currentData(provider_kind_role).toInt() == static_cast<int>(OcrProviderKind::multimodal);
+        const bool cloud_model = !local && cloud_kind() == OcrProviderKind::multimodal;
         const bool uses_detector = local || (cloud_model && local_detection_->isChecked());
         form.setRowVisible(device_, local);
+        form.setRowVisible(cloud_type_, !local);
         form.setRowVisible(config.row, !local);
         form.setRowVisible(provider_, !local);
         form.setRowVisible(edit_provider_, !local);
         form.setRowVisible(edit_credentials_, !local);
-        form.setRowVisible(local_detection_, !local && cloud_model);
+        form.setRowVisible(local_detection_, cloud_model);
         form.setRowVisible(detector.row, uses_detector);
         form.setRowVisible(recognizer.row, local);
         form.setRowVisible(dictionary.row, local);
@@ -278,13 +284,17 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
         reload->start();
     });
     connect(reload, &QTimer::timeout, this, [this, update_rows] {
-        refresh_providers(provider_->currentData().toString(), provider_->currentData(provider_kind_role).toInt());
+        refresh_providers(provider_->currentData().toString());
         update_rows();
     });
     connect(backend_, &QComboBox::currentIndexChanged, this, [this, update_rows](int index) {
         if (index == 1) {
-            refresh_providers(provider_->currentData().toString(), provider_->currentData(provider_kind_role).toInt());
+            refresh_providers(provider_->currentData().toString());
         }
+        update_rows();
+    });
+    connect(cloud_type_, &QComboBox::currentIndexChanged, this, [this, update_rows] {
+        refresh_providers({});
         update_rows();
     });
     connect(provider_, &QComboBox::currentIndexChanged, this, [this, update_rows](int index) {
@@ -303,12 +313,15 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
     });
     connect(edit_credentials_, &QPushButton::clicked, this, [this] { edit_cloud_yaml(OcrYamlPart::credentials); });
 
-    const int kind = preferences.backend == DesktopOcrBackend::local ? -1 : static_cast<int>(provider_kind(preferences.backend));
-    refresh_providers(preferences.provider, kind);
+    refresh_providers(preferences.backend == DesktopOcrBackend::local ? QString{} : preferences.provider);
     update_rows();
 }
 
-void DesktopSettingsDialog::refresh_providers(const QString &selected, int kind) {
+OcrProviderKind DesktopSettingsDialog::cloud_kind() const {
+    return static_cast<OcrProviderKind>(cloud_type_->currentData().toInt());
+}
+
+void DesktopSettingsDialog::refresh_providers(const QString &selected) {
     const QSignalBlocker blocked(provider_);
     provider_->clear();
     try {
@@ -318,23 +331,25 @@ void DesktopSettingsDialog::refresh_providers(const QString &selected, int kind)
         }
         const auto config = load_ocr_providers_config(std::filesystem::path(config_->text().trimmed().toStdWString()));
         int selection = -1;
-        const auto add_providers = [&](const auto &providers, OcrProviderKind category) {
+        const auto add_providers = [&](const auto &providers) {
             for (const auto &[name, entry] : providers) {
                 const auto id = QString::fromStdString(name);
                 const auto label = entry.display_name.empty() ? id : QString::fromStdString(entry.display_name);
                 const auto index = provider_->count();
                 provider_->addItem(label, id);
-                provider_->setItemData(index, static_cast<int>(category), provider_kind_role);
-                if (id == selected && (kind == -1 || kind == static_cast<int>(category))) {
+                if (id == selected) {
                     selection = index;
                 }
             }
         };
-        add_providers(config.ocr_services, OcrProviderKind::ocr_service);
-        add_providers(config.multimodal, OcrProviderKind::multimodal);
+        if (cloud_kind() == OcrProviderKind::ocr_service) {
+            add_providers(config.ocr_services);
+        } else {
+            add_providers(config.multimodal);
+        }
         provider_->setCurrentIndex(selection >= 0 ? selection : (selected.isEmpty() && provider_->count() > 0 ? 0 : -1));
         if (provider_->count() == 0) {
-            provider_status_->setText(tr("配置目录中没有供应商。"));
+            provider_status_->setText(tr("配置目录中没有此类型的服务。"));
         } else if (provider_->currentIndex() < 0) {
             provider_status_->setText(tr("请选择供应商。"));
         } else {
@@ -347,7 +362,7 @@ void DesktopSettingsDialog::refresh_providers(const QString &selected, int kind)
 
 void DesktopSettingsDialog::edit_cloud_yaml(OcrYamlPart part) {
     const auto name = provider_->currentData().toString();
-    const auto kind = static_cast<OcrProviderKind>(provider_->currentData(provider_kind_role).toInt());
+    const auto kind = cloud_kind();
     const OcrProviderYamlStore store(std::filesystem::path(config_->text().trimmed().toStdWString()));
     const auto title = part == OcrYamlPart::provider ? tr("供应商配置") : tr("API 密钥");
     try {
@@ -356,7 +371,7 @@ void DesktopSettingsDialog::edit_cloud_yaml(OcrYamlPart part) {
                                 QString::fromStdString(store.load(kind, name.toStdString(), part)),
                                 [&](const QString &text) { store.save(kind, name.toStdString(), part, text.toStdString()); }, this);
         if (editor.exec() == QDialog::Accepted && part == OcrYamlPart::provider) {
-            refresh_providers(name, static_cast<int>(kind));
+            refresh_providers(name);
         }
     } catch (const std::exception &error) {
         provider_status_->setText(tr("无法打开编辑器。%1").arg(QString::fromUtf8(error.what())));
@@ -367,8 +382,7 @@ void DesktopSettingsDialog::edit_cloud_yaml(OcrYamlPart part) {
 DesktopSettings DesktopSettingsDialog::preferences() const {
     auto backend = DesktopOcrBackend::local;
     if (backend_->currentIndex() == 1) {
-        const auto kind = static_cast<OcrProviderKind>(provider_->currentData(provider_kind_role).toInt());
-        backend = kind == OcrProviderKind::ocr_service ? DesktopOcrBackend::cloud_ocr
+        backend = cloud_kind() == OcrProviderKind::ocr_service ? DesktopOcrBackend::cloud_ocr
             : (local_detection_->isChecked() ? DesktopOcrBackend::multimodal_with_detector : DesktopOcrBackend::multimodal);
     }
     return {backend, static_cast<OcrExecutionProvider>(device_->currentIndex()),
