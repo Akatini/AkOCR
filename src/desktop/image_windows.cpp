@@ -2,6 +2,7 @@
 
 #include "desktop_settings.h"
 
+#include <QtCore/qt_windows.h>
 #include <QApplication>
 #include <QClipboard>
 #include <QColorDialog>
@@ -19,6 +20,7 @@
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScreen>
+#include <QScopedValueRollback>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -33,6 +35,59 @@
 #include <vector>
 
 namespace {
+
+class LayeredFrameBuffer {
+public:
+    LayeredFrameBuffer() = default;
+    LayeredFrameBuffer(const LayeredFrameBuffer &) = delete;
+    LayeredFrameBuffer &operator=(const LayeredFrameBuffer &) = delete;
+
+    ~LayeredFrameBuffer() {
+        if (previous_) {
+            SelectObject(dc_, previous_);
+        }
+        if (bitmap_) {
+            DeleteObject(bitmap_);
+        }
+        if (dc_) {
+            DeleteDC(dc_);
+        }
+    }
+
+    QImage create(const QSize &pixels, qreal ratio) {
+        if (!dc_) {
+            return {};
+        }
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = pixels.width();
+        info.bmiHeader.biHeight = -pixels.height();
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        void *bits = nullptr;
+        bitmap_ = CreateDIBSection(dc_, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!bitmap_) {
+            return {};
+        }
+        const auto previous = SelectObject(dc_, bitmap_);
+        if (!previous || previous == HGDI_ERROR) {
+            return {};
+        }
+        previous_ = previous;
+        QImage frame(static_cast<uchar *>(bits), pixels.width(), pixels.height(), pixels.width() * 4,
+                     QImage::Format_ARGB32_Premultiplied);
+        frame.setDevicePixelRatio(ratio);
+        return frame;
+    }
+
+    HDC dc() const noexcept { return dc_; }
+
+private:
+    HDC dc_ = CreateCompatibleDC(nullptr);
+    HBITMAP bitmap_ = nullptr;
+    HGDIOBJ previous_ = nullptr;
+};
 
 class PinnedImage final : public QWidget {
 public:
@@ -80,12 +135,26 @@ public:
 private:
     static constexpr int glow_width = 6;
 
+    bool nativeEvent(const QByteArray &type, void *message, qintptr *result) override {
+        if (suppress_native_redraw_ && type == "windows_generic_MSG") {
+            const auto *event = static_cast<MSG *>(message);
+            if (event->message == WM_WINDOWPOSCHANGING) {
+                auto *position = reinterpret_cast<WINDOWPOS *>(event->lParam);
+                position->flags |= SWP_NOREDRAW | SWP_NOCOPYBITS;
+            }
+        }
+        return QWidget::nativeEvent(type, message, result);
+    }
+
     void paintEvent(QPaintEvent *) override {
         QPainter painter(this);
         painter.setCompositionMode(QPainter::CompositionMode_Source);
         painter.fillRect(rect(), Qt::transparent);
         painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-        const auto content = contentsRect();
+        draw_frame(painter, contentsRect());
+    }
+
+    void draw_frame(QPainter &painter, const QRect &content) const {
         if (glow_enabled_) {
             painter.save();
             painter.setClipRegion(QRegion(glow_bounds(content)).subtracted(QRegion(content)));
@@ -181,11 +250,76 @@ private:
         return image_frame.adjusted(-margin, -margin, margin, margin);
     }
 
-    void place_frame(const QRect &image_frame, const QRect &bounds) {
-        const auto local = image_frame.translated(-bounds.topLeft());
-        setContentsMargins(local.left(), local.top(), bounds.width() - local.right() - 1, bounds.height() - local.bottom() - 1);
+    void set_frame_geometry(const QRect &content, const QRect &bounds) {
+        setContentsMargins(content.left(), content.top(), bounds.width() - content.right() - 1, bounds.height() - content.bottom() - 1);
         if (bounds != geometry()) {
             setGeometry(bounds);
+        }
+    }
+
+    bool present_layered_frame(const QRect &content, const QRect &bounds) {
+        const auto window = reinterpret_cast<HWND>(winId());
+        if (!(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_LAYERED)) {
+            return false;
+        }
+        const auto ratio = devicePixelRatioF();
+        if (const auto *destination = QGuiApplication::screenAt(bounds.center());
+            destination && !qFuzzyCompare(destination->devicePixelRatio(), ratio)) {
+            return false;
+        }
+        const auto pixels = (QSizeF(bounds.size()) * ratio).toSize();
+        LayeredFrameBuffer buffer;
+        auto frame = buffer.create(pixels, ratio);
+        if (frame.isNull()) {
+            return false;
+        }
+        frame.fill(Qt::transparent);
+        {
+            QPainter painter(&frame);
+            draw_frame(painter, content);
+        }
+
+        // Synchronize Qt's geometry without letting Windows copy the old client pixels.
+        {
+            const QScopedValueRollback redraw(suppress_native_redraw_, true);
+            set_frame_geometry(content, bounds);
+        }
+        RECT current{};
+        if (!GetWindowRect(window, &current)) {
+            return false;
+        }
+        const POINT destination{current.left, current.top};
+        const SIZE size{pixels.width(), pixels.height()};
+        const POINT source{0, 0};
+        const BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        // Present the new pixels and the new bounds in the same layered-window update.
+        UPDATELAYEREDWINDOWINFO update{};
+        update.cbSize = sizeof(update);
+        update.pptDst = &destination;
+        update.psize = &size;
+        update.hdcSrc = buffer.dc();
+        update.pptSrc = &source;
+        update.pblend = &blend;
+        update.dwFlags = ULW_ALPHA;
+        if (!UpdateLayeredWindowIndirect(window, &update)) {
+            qWarning("Cannot present a layered pin frame (Win32 error %lu)", GetLastError());
+            return false;
+        }
+        return true;
+    }
+
+    void place_frame(const QRect &image_frame, const QRect &bounds) {
+        const auto local = image_frame.translated(-bounds.topLeft());
+        const bool native_resize = bounds != geometry() && isVisible() && updatesEnabled() &&
+            QGuiApplication::platformName() == "windows";
+        if (native_resize) {
+            setUpdatesEnabled(false);
+        }
+        if (!native_resize || !present_layered_frame(local, bounds)) {
+            set_frame_geometry(local, bounds);
+        }
+        if (native_resize) {
+            setUpdatesEnabled(true);
         }
         update();
     }
@@ -218,6 +352,7 @@ private:
 
     QImage image_;
     bool glow_enabled_;
+    bool suppress_native_redraw_ = false;
     QSizeF initial_image_size_;
     double minimum_zoom_ = 1.0;
     double maximum_zoom_ = 1.0;

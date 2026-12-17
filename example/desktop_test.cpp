@@ -1,3 +1,4 @@
+#include <QtCore/qt_windows.h>
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
@@ -580,6 +581,24 @@ void test_pinned_image_controls() {
     QImage image(150, 100, QImage::Format_RGB32);
     image.fill(Qt::white);
     auto window = open_pin(image);
+    const auto check_native_window = [&](const char *phase) {
+        if (QApplication::platformName() != "windows") {
+            return;
+        }
+        const auto handle = reinterpret_cast<HWND>(window->winId());
+        RECT bounds{};
+        expect((GetWindowLongPtrW(handle, GWL_EXSTYLE) & WS_EX_LAYERED) && GetWindowRect(handle, &bounds),
+               "the native pin is not a layered window");
+        const auto pixels = (QSizeF(window->size()) * window->devicePixelRatioF()).toSize();
+        const QSize native_size(bounds.right - bounds.left, bounds.bottom - bounds.top);
+        if (qAbs(native_size.width() - pixels.width()) > 1 || qAbs(native_size.height() - pixels.height()) > 1) {
+            throw std::runtime_error(QString("%1: native pin is %2 × %3 px but Qt expects %4 × %5 px at scale %6")
+                .arg(phase).arg(native_size.width()).arg(native_size.height()).arg(pixels.width()).arg(pixels.height())
+                .arg(window->devicePixelRatioF()).toStdString());
+        }
+    };
+    QApplication::processEvents();
+    check_native_window("initial pin");
     const auto initial = window->contentsRect();
     const auto padding = initial.topLeft();
     const auto focus = initial.topLeft() + QPoint(initial.width() / 4, initial.height() / 2);
@@ -634,6 +653,7 @@ void test_pinned_image_controls() {
     scroll(120);
     expect(window->contentsRect() == initial, "wheel events resized the pin immediately");
     expect(wait_for_size((QSizeF(initial.size()) * 1.44).toSize()), "pin zoom skipped all intermediate sizes");
+    check_native_window("after enlarging");
     const auto enlarged = window->contentsRect();
     expect(enlarged.topLeft() == padding, "zooming changed the glow width");
     const auto focus_offset = focus - padding;
@@ -645,6 +665,7 @@ void test_pinned_image_controls() {
     const auto enlarged_canvas = window->geometry();
     scroll(-240);
     expect(wait_for_size(initial.size(), &enlarged_canvas), "zooming out skipped the intermediate frames");
+    check_native_window("after shrinking");
     scroll(-12000);
     const double minimum = qMin(1.0, 24.0 / qMax(initial.width(), initial.height()));
     wait_for_size((QSizeF(initial.size()) * minimum).toSize().expandedTo(QSize(1, 1)));
@@ -955,6 +976,12 @@ int main(int argc, char **argv) try {
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_directory.path());
     QTextStream out(stdout);
+    const auto args = app.arguments();
+    if (args.size() == 2 && args[1] == "--pin-zoom") {
+        test_pinned_image_controls();
+        out << "PASS: pin zoom geometry and transparent repaint on " << app.platformName() << '\n';
+        return 0;
+    }
     test_capture();
     test_image_selection();
     test_annotation_width();
@@ -966,7 +993,6 @@ int main(int argc, char **argv) try {
     test_result_viewer();
     out << "PASS: Qt capture, image selection, annotation, pin controls, translation status, OCR settings and text zoom\n";
 
-    const auto args = app.arguments();
     if (args.size() == 1) {
         return 0;
     }

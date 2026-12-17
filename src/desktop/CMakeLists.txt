@@ -4,7 +4,7 @@ add_library(ak_ocr_desktop_ui STATIC capture_overlay.cpp capture_panel.cpp
     yaml_editor_dialog.cpp zoomable_text_edit.cpp)
 set_target_properties(ak_ocr_desktop_ui PROPERTIES AUTOMOC ON)
 target_include_directories(ak_ocr_desktop_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(ak_ocr_desktop_ui PUBLIC Qt6::Widgets ak_ocr_lib PRIVATE Qt6::Network user32)
+target_link_libraries(ak_ocr_desktop_ui PUBLIC Qt6::Widgets ak_ocr_lib PRIVATE Qt6::Network user32 gdi32)
 add_executable(ak_ocr_desktop WIN32 main.cpp)
 target_link_libraries(ak_ocr_desktop PRIVATE ak_ocr_desktop_ui)
 add_custom_command(TARGET ak_ocr_desktop POST_BUILD
