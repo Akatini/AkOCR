@@ -1150,7 +1150,7 @@ QWidget *open_capture_annotation(QWidget &overlay, const QRect &selection, const
     widgets.canvas->setGeometry(selection);
     widgets.toolbar->setObjectName("captureAnnotationToolbar");
     widgets.toolbar->setAttribute(Qt::WA_StyledBackground);
-    widgets.toolbar->setStyleSheet("QWidget#captureAnnotationToolbar { background: #f8faff; border: 1px solid #cddbf0; }");
+    widgets.toolbar->setStyleSheet("QWidget#captureAnnotationToolbar { background: palette(window); border: 1px solid palette(mid); }");
     position_capture_toolbar(*widgets.toolbar, QRect(overlay.mapToGlobal(selection.topLeft()), selection.size()));
     widgets.toolbar->raise();
     editor->show();

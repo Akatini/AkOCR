@@ -162,6 +162,24 @@ void test_capture_annotation() {
     auto *editor = begin_annotation();
     auto *canvas = editor->findChild<QWidget *>("annotationCanvas");
     expect(canvas && canvas->geometry() == QRect(120, 85, 130, 80), "annotation canvas moved away from the selection");
+    auto *toolbar = editor->findChild<QWidget *>("captureAnnotationToolbar");
+    expect(toolbar && toolbar->isVisible(), "inline annotation has no visible toolbar");
+    const auto rendered_toolbar = toolbar->grab();
+    const auto toolbar_pixels = rendered_toolbar.toImage();
+    const auto ratio = rendered_toolbar.devicePixelRatio();
+    for (auto *label : toolbar->findChildren<QLabel *>()) {
+        const auto frame = toolbar_pixels.copy(QRect(label->pos() * ratio, (QSizeF(label->size()) * ratio).toSize()));
+        int darkest = 255;
+        int lightest = 0;
+        for (int y = 0; y < frame.height(); ++y) {
+            for (int x = 0; x < frame.width(); ++x) {
+                const int brightness = qGray(frame.pixel(x, y));
+                darkest = qMin(darkest, brightness);
+                lightest = qMax(lightest, brightness);
+            }
+        }
+        expect(lightest - darkest >= 80, "annotation toolbar text blends into its background");
+    }
     for (const auto *button : editor->findChildren<QPushButton *>()) {
         expect(button->text() != QStringLiteral("保存"), "inline annotation offered a file save");
     }
