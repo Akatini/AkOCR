@@ -1,5 +1,7 @@
 #include "image_windows.h"
 
+#include "desktop_settings.h"
+
 #include <QApplication>
 #include <QClipboard>
 #include <QColorDialog>
@@ -24,30 +26,64 @@ namespace {
 
 class PinnedImage final : public QWidget {
 public:
-    PinnedImage(const QImage &image, QPoint position)
+    PinnedImage(const QImage &image, QPoint position, bool glow)
         : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint), image_(image) {
         setAttribute(Qt::WA_DeleteOnClose);
+        setAttribute(Qt::WA_TranslucentBackground);
         setWindowTitle(tr("ak_ocr 贴图"));
         setCursor(Qt::OpenHandCursor);
         const auto *screen = QGuiApplication::screenAt(position);
         const auto area = (screen ? screen : QGuiApplication::primaryScreen())->availableGeometry();
         const auto ratio = screen ? screen->devicePixelRatio() : QGuiApplication::primaryScreen()->devicePixelRatio();
+        const int margin = glow ? glow_width : 0;
+        const QSize padding(2 * margin, 2 * margin);
+        const auto available = (area.size() - padding).expandedTo(QSize(1, 1));
         auto size = (QSizeF(image.size()) / ratio).toSize().expandedTo(QSize(1, 1));
-        if (size.width() > area.width() || size.height() > area.height()) {
-            size.scale(area.size(), Qt::KeepAspectRatio);
+        if (size.width() > available.width() || size.height() > available.height()) {
+            size = size.scaled(available, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
         }
-        resize(size);
-        move(qBound(area.left(), position.x(), area.right() - size.width() + 1),
-             qBound(area.top(), position.y(), area.bottom() - size.height() + 1));
+        setContentsMargins(margin, margin, margin, margin);
+        resize(size + padding);
+        move(qBound(area.left(), position.x() - margin, qMax(area.left(), area.right() - width() + 1)),
+             qBound(area.top(), position.y() - margin, qMax(area.top(), area.bottom() - height() + 1)));
         new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] { close(); });
         new QShortcut(QKeySequence::Copy, this, [this] { QApplication::clipboard()->setImage(image_); });
     }
 
+    void set_glow(bool enabled) {
+        const int margin = enabled ? glow_width : 0;
+        const auto content = contentsRect();
+        if (margin == content.left()) {
+            return;
+        }
+        const auto position = pos() + content.topLeft() - QPoint(margin, margin);
+        setContentsMargins(margin, margin, margin, margin);
+        resize(content.size() + QSize(2 * margin, 2 * margin));
+        move(position);
+        update();
+    }
+
 private:
+    static constexpr int glow_width = 6;
+
     void paintEvent(QPaintEvent *) override {
         QPainter painter(this);
+        const auto content = contentsRect();
+        if (content.left() > 0) {
+            painter.save();
+            painter.setClipRegion(QRegion(rect()).subtracted(QRegion(content)));
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            for (int distance = glow_width; distance > 0; --distance) {
+                const int alpha = 8 + 5 * (glow_width - distance);
+                painter.setBrush(QColor(94, 172, 255, alpha));
+                const auto layer = QRectF(content).adjusted(-distance, -distance, distance, distance);
+                painter.drawRoundedRect(layer, distance + 1, distance + 1);
+            }
+            painter.restore();
+        }
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.drawImage(rect(), image_);
+        painter.drawImage(content, image_);
     }
 
     void mousePressEvent(QMouseEvent *event) override {
@@ -206,8 +242,16 @@ bool save_desktop_image(QWidget &parent, const QImage &image) {
 
 void pin_desktop_image(const QImage &image, QPoint position) {
     if (!image.isNull()) {
-        auto *window = new PinnedImage(image, position);
+        auto *window = new PinnedImage(image, position, DesktopSettings::load().pin_image_glow);
         window->show();
+    }
+}
+
+void set_pinned_image_glow(bool enabled) {
+    for (auto *window : QApplication::topLevelWidgets()) {
+        if (auto *pin = dynamic_cast<PinnedImage *>(window)) {
+            pin->set_glow(enabled);
+        }
     }
 }
 

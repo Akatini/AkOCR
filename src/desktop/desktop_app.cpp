@@ -3,6 +3,7 @@
 #include "capture_overlay.h"
 #include "capture_panel.h"
 #include "desktop_settings_dialog.h"
+#include "image_windows.h"
 #include "result_window.h"
 
 #include <QtCore/qt_windows.h>
@@ -254,6 +255,7 @@ void DesktopApp::settings() {
             return;
         }
         preferences.save();
+        set_pinned_image_glow(preferences.pin_image_glow);
         if (start_service) {
             dialog.start_service();
         } else {

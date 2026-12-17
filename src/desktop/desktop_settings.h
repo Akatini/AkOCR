@@ -29,6 +29,7 @@ struct DesktopSettings {
     QString language;
     QKeySequence hotkey;
     DesktopTranslationSettings translation;
+    bool pin_image_glow = true;
 
     static DesktopSettings load();
     void save() const;

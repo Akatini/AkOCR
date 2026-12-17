@@ -37,7 +37,8 @@ DesktopSettings DesktopSettings::load() {
             qBound(1, saved.value("translation/existing_port", legacy_port).toInt(), 65535),
             executable_override,
             saved.value("translation/model").toString()
-        }
+        },
+        saved.value("capture/pin_image_glow", true).toBool()
     };
 }
 
@@ -50,6 +51,7 @@ void DesktopSettings::save() const {
     target.setValue("ocr/provider", provider);
     target.setValue("translation/language", language);
     target.setValue("capture/hotkey", hotkey.toString(QKeySequence::PortableText));
+    target.setValue("capture/pin_image_glow", pin_image_glow);
     target.setValue("translation/mode", translation.mode == DesktopTranslationMode::managed ? "managed" : "existing");
     target.setValue("translation/listen_port", translation.listen_port);
     target.setValue("translation/existing_port", translation.existing_port);

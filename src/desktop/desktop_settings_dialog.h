@@ -6,6 +6,7 @@
 #include "desktop_settings.h"
 
 class DesktopJobs;
+class QCheckBox;
 class QComboBox;
 class QKeySequenceEdit;
 class QLabel;
@@ -52,6 +53,7 @@ private:
     QLineEdit *server_;
     QLineEdit *model_;
     QKeySequenceEdit *hotkey_;
+    QCheckBox *pin_image_glow_;
     QPushButton *start_;
     QLabel *status_dot_;
     QLabel *status_text_;

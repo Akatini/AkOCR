@@ -3,6 +3,7 @@
 #include "desktop_jobs.h"
 #include "translation_service.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFileDialog>
@@ -154,6 +155,9 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     hotkey_ = new QKeySequenceEdit(preferences.hotkey);
     hotkey_->setMaximumSequenceLength(1);
     capture->addRow(tr("截屏快捷键"), hotkey_);
+    pin_image_glow_ = new QCheckBox(tr("显示淡蓝光边"));
+    pin_image_glow_->setChecked(preferences.pin_image_glow);
+    capture->addRow(tr("悬浮贴图"), pin_image_glow_);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
     buttons->button(QDialogButtonBox::Save)->setText(tr("保存"));
@@ -209,7 +213,7 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
 DesktopSettings DesktopSettingsDialog::preferences() const {
     return {static_cast<DesktopOcrBackend>(backend_->currentIndex()), static_cast<OcrExecutionProvider>(device_->currentIndex()),
             models_->text().trimmed(), config_->text().trimmed(), provider_->text().trimmed(),
-            language_->currentText().trimmed(), hotkey_->keySequence(), translation()};
+            language_->currentText().trimmed(), hotkey_->keySequence(), translation(), pin_image_glow_->isChecked()};
 }
 
 DesktopTranslationSettings DesktopSettingsDialog::translation() const {

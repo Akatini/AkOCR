@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QCheckBox>
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QKeyEvent>
@@ -6,6 +7,7 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QScreen>
+#include <QSettings>
 #include <QTabWidget>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -13,6 +15,7 @@
 #include <QTextStream>
 #include <QTimer>
 
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -21,6 +24,7 @@
 #include "desktop_app.h"
 #include "desktop_jobs.h"
 #include "desktop_settings_dialog.h"
+#include "image_windows.h"
 #include "translation_service.h"
 #include "translation/engine.h"
 
@@ -135,6 +139,47 @@ void test_panel() {
     expect(!panel->isVisible(), "toolbar was still visible after submitting image translation");
 }
 
+void test_pinned_image_glow() {
+    auto settings = DesktopSettings::load();
+    expect(settings.pin_image_glow, "pinned-image glow was disabled by default");
+    DesktopJobs jobs;
+    DesktopSettingsDialog dialog(settings, jobs);
+    auto *checkbox = dialog.findChild<QCheckBox *>();
+    expect(checkbox && checkbox->isChecked(), "pinned-image glow setting is missing");
+
+    const auto pin = [](const QImage &image) -> std::unique_ptr<QWidget> {
+        pin_desktop_image(image, QApplication::primaryScreen()->availableGeometry().center());
+        for (auto *window : QApplication::topLevelWidgets()) {
+            if (window->isVisible() && window->windowTitle() == QStringLiteral("ak_ocr 贴图")) {
+                return std::unique_ptr<QWidget>(window);
+            }
+        }
+        throw std::runtime_error("pinned image did not open");
+    };
+    QImage image(100, 80, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    auto window = pin(image);
+    const auto content = window->contentsRect();
+    expect(content.left() > 0, "pinned image has no margin for the glow");
+    QImage rendered(window->size(), QImage::Format_ARGB32_Premultiplied);
+    rendered.fill(Qt::transparent);
+    window->render(&rendered, QPoint(), QRegion(), QWidget::DrawChildren);
+    const auto inner_edge = rendered.pixelColor(content.left() - 1, content.center().y());
+    const auto outer_edge = rendered.pixelColor(0, content.center().y());
+    expect(inner_edge.blue() > inner_edge.red() && inner_edge.alpha() > outer_edge.alpha(), "glow did not fade outward");
+    expect(rendered.pixelColor(content.topLeft()) == QColor(Qt::white), "glow covered the image pixels");
+
+    checkbox->setChecked(false);
+    dialog.preferences().save();
+    expect(!DesktopSettings::load().pin_image_glow, "glow setting was not saved");
+    const auto image_position = window->mapToGlobal(content.topLeft());
+    set_pinned_image_glow(false);
+    expect(window->contentsRect() == window->rect() && window->size() == content.size() &&
+           window->mapToGlobal(QPoint()) == image_position, "disabling glow changed the position or size of the pinned image");
+    window.reset();
+    expect(pin(image)->contentsMargins() == QMargins(), "new pin ignored the saved glow setting");
+}
+
 bool wait_for_service_status(DesktopSettingsDialog &dialog, const QString &text, int timeout = 3500) {
     auto *label = dialog.findChild<QLabel *>("translationServiceStatus");
     expect(label != nullptr, "translation service indicator is missing");
@@ -244,11 +289,18 @@ Result run_job(DesktopJobs &jobs, const QImage &image, DesktopTask task, const D
 int main(int argc, char **argv) try {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
+    const QTemporaryDir settings_directory;
+    expect(settings_directory.isValid(), "cannot isolate desktop test settings");
+    app.setOrganizationName("Akatini");
+    app.setApplicationName("ak_ocr_desktop_test");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_directory.path());
     QTextStream out(stdout);
     test_capture();
     test_panel();
+    test_pinned_image_glow();
     test_service_status();
-    out << "PASS: Qt capture coordinates, toolbar actions and live service status\n";
+    out << "PASS: Qt capture, toolbar actions, pinned image glow and live service status\n";
 
     const auto args = app.arguments();
     if (args.size() == 1) {
