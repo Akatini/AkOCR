@@ -16,6 +16,7 @@
 #include <QScreen>
 #include <QScrollBar>
 #include <QSettings>
+#include <QSlider>
 #include <QSplitter>
 #include <QTabBar>
 #include <QSyntaxHighlighter>
@@ -296,6 +297,90 @@ void test_image_selection() {
     window->close();
     select->trigger();
     expect(window->isVisible() && recognize->isEnabled(), "reopening image selection did not restore the workspace");
+}
+
+void test_annotation_width() {
+    QWidget parent;
+    parent.show();
+    QImage image(480, 360, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    QImage output;
+    open_annotation_window(image, &parent, [&](QImage result) { output = std::move(result); });
+    auto *editor = QApplication::activeModalWidget();
+    auto *canvas = editor ? editor->findChild<QWidget *>("annotationCanvas") : nullptr;
+    auto *slider = editor ? editor->findChild<QSlider *>("annotationWidth") : nullptr;
+    auto *tools = editor ? editor->findChild<QComboBox *>() : nullptr;
+    expect(canvas && slider && tools && slider->value() == 3, "the annotation line width control is missing");
+
+    const auto fitted = image.size().scaled(canvas->size(), Qt::KeepAspectRatio);
+    const QRectF area(QPointF((canvas->width() - fitted.width()) / 2.0, (canvas->height() - fitted.height()) / 2.0), fitted);
+    const auto point = [&](double x, double y) {
+        return (area.topLeft() + QPointF(x * area.width(), y * area.height())).toPoint();
+    };
+    const auto draw = [&](const QPoint &start, const QPoint &end) {
+        QMouseEvent press(QEvent::MouseButtonPress, start, canvas->mapToGlobal(start), Qt::LeftButton,
+                          Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, end, canvas->mapToGlobal(end), Qt::LeftButton,
+                            Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(canvas, &press);
+        QApplication::sendEvent(canvas, &release);
+    };
+    const auto scroll = [&](const QPoint &where, int delta) {
+        QWheelEvent wheel(where, canvas->mapToGlobal(where), QPoint(), QPoint(0, delta), Qt::NoButton,
+                          Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(canvas, &wheel);
+    };
+
+    scroll(point(0.15, 0.15), 120);
+    expect(slider->value() == 4, "wheel did not change the pen width");
+    slider->setValue(11);
+    draw(point(0.15, 0.15), point(0.65, 0.15));
+
+    tools->setCurrentText(QStringLiteral("矩形"));
+    slider->setValue(5);
+    draw(point(0.20, 0.30), point(0.65, 0.55));
+    const auto rectangle_edge = point(0.40, 0.30);
+    scroll(rectangle_edge, 360);
+    expect(slider->value() == 8, "wheel did not resize the drawn rectangle");
+
+    tools->setCurrentText(QStringLiteral("箭头"));
+    slider->setValue(3);
+    draw(point(0.15, 0.75), point(0.85, 0.75));
+    const auto arrow_line = point(0.40, 0.75);
+    scroll(rectangle_edge, 480);
+    expect(slider->value() == 12, "wheel did not target the hovered rectangle");
+    slider->setValue(18);
+    panel_button(*editor, QStringLiteral("撤销"))->click();
+    expect(slider->value() == 12, "undo did not restore the rectangle's previous width");
+    draw(arrow_line, arrow_line);
+    expect(slider->value() == 3, "clicking an existing arrow did not restore its own width");
+    scroll(arrow_line, 720);
+    expect(slider->value() == 9, "wheel did not resize the selected arrow");
+    tools->setCurrentText(QStringLiteral("画笔"));
+    draw(arrow_line, arrow_line);
+    expect(slider->value() == 9, "the selected shape did not expose its own width in pen mode");
+    const auto blank = point(0.86, 0.88);
+    draw(blank, blank);
+    expect(slider->value() == 3, "clicking an empty area did not restore the current brush width");
+
+    panel_button(*editor, QStringLiteral("完成标注"))->click();
+    expect(output.size() == image.size(), "annotation did not produce output");
+    const auto expect_width = [&](double row, int width) {
+        const int x = qRound(image.width() * 0.40);
+        const int y = qRound(image.height() * row);
+        int colored = 0;
+        for (int offset = -22; offset <= 22; ++offset) {
+            if (output.pixelColor(x, y + offset).green() < 220) {
+                ++colored;
+            }
+        }
+        expect(qAbs(colored - width) <= 2, "annotation export did not retain its individual stroke width");
+    };
+    expect_width(0.15, 11);
+    expect_width(0.30, 12);
+    expect_width(0.75, 9);
+    expect(output.pixelColor(qRound(image.width() * 0.86), qRound(image.height() * 0.88)) == QColor(Qt::white),
+           "clearing a selection left an unwanted brush mark");
 }
 
 std::unique_ptr<QWidget> open_pin(const QImage &image) {
@@ -644,12 +729,13 @@ int main(int argc, char **argv) try {
     QTextStream out(stdout);
     test_capture();
     test_image_selection();
+    test_annotation_width();
     test_pinned_image_controls();
     test_pinned_image_glow();
     test_service_status();
     test_ocr_settings();
     test_result_viewer();
-    out << "PASS: Qt capture, image selection, pin controls, translation status, OCR settings and text zoom\n";
+    out << "PASS: Qt capture, image selection, annotation, pin controls, translation status, OCR settings and text zoom\n";
 
     const auto args = app.arguments();
     if (args.size() == 1) {

@@ -9,19 +9,24 @@
 #include <QCursor>
 #include <QFileDialog>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPathStroker>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScreen>
 #include <QShortcut>
+#include <QSignalBlocker>
+#include <QSlider>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QWidget>
 
 #include <cmath>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -154,49 +159,98 @@ private:
 
 enum class Tool { pen, rectangle, arrow };
 
+constexpr int minimum_line_width = 1;
+constexpr int maximum_line_width = 64;
+constexpr int default_line_width = 3;
+
 struct Stroke {
     Tool tool;
     QColor color;
+    int width;
     QVector<QPointF> points;
 };
 
-void draw_stroke(QPainter &painter, const Stroke &stroke) {
-    painter.setPen(QPen(stroke.color, 3.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    painter.setBrush(Qt::NoBrush);
+QPainterPath shape_path(const Stroke &stroke) {
     const auto first = stroke.points.front();
     const auto last = stroke.points.back();
-    if (stroke.tool == Tool::pen) {
-        if (stroke.points.size() == 1) {
-            painter.drawPoint(first);
-        } else {
-            painter.drawPolyline(stroke.points.constData(), stroke.points.size());
-        }
-    } else if (stroke.tool == Tool::rectangle) {
-        painter.drawRect(QRectF(first, last).normalized());
+    QPainterPath path;
+    if (stroke.tool == Tool::rectangle) {
+        path.addRect(QRectF(first, last).normalized());
     } else {
-        painter.drawLine(first, last);
+        path.moveTo(first);
+        path.lineTo(last);
         const double angle = std::atan2(last.y() - first.y(), last.x() - first.x());
+        const double length = std::hypot(last.x() - first.x(), last.y() - first.y());
+        const double head = qMin(1.0 + stroke.width * 4.0, length * 0.55);
         for (double wing : {-0.52, 0.52}) {
-            painter.drawLine(last, last - QPointF(13 * std::cos(angle + wing), 13 * std::sin(angle + wing)));
+            path.moveTo(last);
+            path.lineTo(last - QPointF(head * std::cos(angle + wing), head * std::sin(angle + wing)));
         }
+    }
+    return path;
+}
+
+void draw_stroke(QPainter &painter, const Stroke &stroke) {
+    painter.setPen(QPen(stroke.color, stroke.width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    if (stroke.tool != Tool::pen) {
+        painter.drawPath(shape_path(stroke));
+    } else if (stroke.points.size() == 1) {
+        painter.drawPoint(stroke.points.front());
+    } else {
+        painter.drawPolyline(stroke.points.constData(), stroke.points.size());
     }
 }
 
 class AnnotationCanvas final : public QWidget {
 public:
-    explicit AnnotationCanvas(const QImage &image) : image_(image) {
+    AnnotationCanvas(const QImage &image, std::function<void(int, bool)> show_width)
+        : image_(image), show_width_(std::move(show_width)) {
         setCursor(Qt::CrossCursor);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        refresh_width();
     }
 
-    void set_tool(Tool tool) noexcept { tool_ = tool; }
+    void set_tool(Tool tool) {
+        tool_ = tool;
+        select(std::nullopt);
+    }
     void set_color(QColor color) { color_ = color; }
     QColor color() const { return color_; }
-    void undo() {
-        if (!strokes_.empty() && !drawing_) {
-            strokes_.pop_back();
-            update();
+    void set_width(int width) {
+        if (drawing_) {
+            strokes_.back().width = width;
+            width_ = width;
+        } else if (selected_) {
+            auto &stroke = strokes_[*selected_];
+            if (width != stroke.width) {
+                history_.push_back({*selected_, stroke.width});
+                stroke.width = width;
+            }
+        } else {
+            width_ = width;
         }
+        refresh_width();
+        update();
+    }
+    void undo() {
+        if (history_.empty() || press_position_) {
+            return;
+        }
+        const auto action = history_.back();
+        history_.pop_back();
+        if (action.previous_width) {
+            strokes_[action.stroke].width = *action.previous_width;
+            selected_ = action.stroke;
+        } else {
+            strokes_.pop_back();
+            if (selected_ == action.stroke) {
+                selected_.reset();
+            }
+        }
+        wheel_steps_ = 0.0;
+        refresh_width();
+        update();
     }
     QImage rendered() const {
         auto output = image_.convertToFormat(QImage::Format_ARGB32_Premultiplied);
@@ -209,6 +263,29 @@ public:
     }
 
 private:
+    struct UndoAction {
+        std::size_t stroke;
+        std::optional<int> previous_width;
+    };
+
+    int current_width() const {
+        if (drawing_) {
+            return strokes_.back().width;
+        }
+        return selected_ ? strokes_[*selected_].width : width_;
+    }
+
+    void refresh_width() const { show_width_(current_width(), selected_.has_value()); }
+
+    void select(std::optional<std::size_t> index) {
+        if (selected_ != index) {
+            selected_ = index;
+            wheel_steps_ = 0.0;
+            refresh_width();
+            update();
+        }
+    }
+
     QRectF content() const {
         const auto size = image_.size().scaled(rect().size(), Qt::KeepAspectRatio);
         return QRectF(QPointF((width() - size.width()) / 2.0, (height() - size.height()) / 2.0), size);
@@ -218,6 +295,33 @@ private:
         return {qBound(0.0, (point.x() - area.x()) * image_.width() / area.width(), image_.width() - 1.0),
                 qBound(0.0, (point.y() - area.y()) * image_.height() / area.height(), image_.height() - 1.0)};
     }
+    double image_pixels_per_view_pixel() const {
+        return image_.width() / qMax(1.0, content().width());
+    }
+
+    std::optional<std::size_t> shape_at(QPointF position) const {
+        if (!content().contains(position)) {
+            return std::nullopt;
+        }
+        const auto point = to_image(position);
+        const auto margin = 10.0 * image_pixels_per_view_pixel();
+        for (std::size_t count = strokes_.size(); count > 0; --count) {
+            const auto index = count - 1;
+            const auto &stroke = strokes_[index];
+            if (stroke.tool == Tool::pen) {
+                continue;
+            }
+            QPainterPathStroker hit;
+            hit.setWidth(stroke.width + margin);
+            hit.setCapStyle(Qt::RoundCap);
+            hit.setJoinStyle(Qt::RoundJoin);
+            if (hit.createStroke(shape_path(stroke)).contains(point)) {
+                return index;
+            }
+        }
+        return std::nullopt;
+    }
+
     void paintEvent(QPaintEvent *) override {
         QPainter painter(this);
         painter.fillRect(rect(), QColor("#eaf0f7"));
@@ -227,40 +331,112 @@ private:
         painter.setClipRect(area);
         painter.translate(area.topLeft());
         painter.scale(area.width() / image_.width(), area.height() / image_.height());
-        for (const auto &stroke : strokes_) {
+        for (std::size_t index = 0; index < strokes_.size(); ++index) {
+            const auto &stroke = strokes_[index];
+            if (selected_ == index) {
+                painter.setPen(QPen(QColor(96, 173, 255, 180), stroke.width + 5.0 * image_pixels_per_view_pixel(),
+                                    Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawPath(shape_path(stroke));
+            }
             draw_stroke(painter, stroke);
         }
     }
     void mousePressEvent(QMouseEvent *event) override {
         if (event->button() == Qt::LeftButton && content().contains(event->position())) {
-            drawing_ = true;
-            strokes_.push_back({tool_, color_, {to_image(event->position())}});
-            update();
+            press_position_ = event->position();
+            if (const auto hit = shape_at(*press_position_)) {
+                select(hit);
+            }
         }
     }
     void mouseMoveEvent(QMouseEvent *event) override {
-        if (drawing_) {
-            const auto point = to_image(event->position());
-            auto &stroke = strokes_.back();
+        if (!press_position_) {
+            return;
+        }
+        if (!drawing_) {
+            if (selected_ && (event->position() - *press_position_).manhattanLength() < 3.0) {
+                return;
+            }
+            begin_stroke();
+        }
+        const auto point = to_image(event->position());
+        auto &stroke = strokes_.back();
+        if (stroke.points.back() != point) {
             if (stroke.tool == Tool::pen || stroke.points.size() == 1) {
                 stroke.points.push_back(point);
             } else {
                 stroke.points.back() = point;
             }
-            update();
         }
+        update();
     }
     void mouseReleaseEvent(QMouseEvent *event) override {
-        if (event->button() == Qt::LeftButton && drawing_) {
+        if (event->button() != Qt::LeftButton || !press_position_) {
+            return;
+        }
+        if (drawing_ || event->position() != *press_position_ || (!selected_ && tool_ == Tool::pen)) {
             mouseMoveEvent(event);
-            drawing_ = false;
+        }
+        press_position_.reset();
+        if (!std::exchange(drawing_, false)) {
+            select(shape_at(event->position()));
+            return;
+        }
+        const auto &stroke = strokes_.back();
+        if (stroke.tool != Tool::pen && stroke.points.front() == stroke.points.back()) {
+            strokes_.pop_back();
+        } else {
+            const auto index = strokes_.size() - 1;
+            history_.push_back({index, std::nullopt});
+            if (stroke.tool != Tool::pen) {
+                select(index);
+            }
+        }
+        refresh_width();
+        update();
+    }
+
+    void wheelEvent(QWheelEvent *event) override {
+        const int angle = event->angleDelta().y();
+        const double steps = angle != 0 ? angle / 120.0 : event->pixelDelta().y() / 40.0;
+        if (steps == 0.0) {
+            event->ignore();
+            return;
+        }
+        if (!press_position_) {
+            if (const auto hovered = shape_at(event->position())) {
+                select(hovered);
+            }
+        }
+        event->accept();
+        wheel_steps_ += steps;
+        const double complete = std::trunc(wheel_steps_);
+        wheel_steps_ -= complete;
+        if (complete != 0.0) {
+            const auto width = qBound(double(minimum_line_width), current_width() + complete, double(maximum_line_width));
+            set_width(static_cast<int>(width));
         }
     }
 
+    void begin_stroke() {
+        selected_.reset();
+        wheel_steps_ = 0.0;
+        drawing_ = true;
+        strokes_.push_back({tool_, color_, width_, {to_image(*press_position_)}});
+        refresh_width();
+    }
+
     QImage image_;
+    std::function<void(int, bool)> show_width_;
     std::vector<Stroke> strokes_;
+    std::vector<UndoAction> history_;
+    std::optional<std::size_t> selected_;
+    std::optional<QPointF> press_position_;
     Tool tool_ = Tool::pen;
     QColor color_{"#e14346"};
+    int width_ = default_line_width;
+    double wheel_steps_ = 0.0;
     bool drawing_ = false;
 };
 
@@ -459,8 +635,22 @@ void open_annotation_window(const QImage &image, QWidget *parent, std::function<
     window->setWindowTitle(complete ? QObject::tr("ak_ocr 图片标注") : QObject::tr("ak_ocr 截图标注"));
     auto *layout = new QVBoxLayout(window);
     auto *toolbar = new QHBoxLayout;
-    auto *canvas = new AnnotationCanvas(image);
+    auto *width = new QSlider(Qt::Horizontal, window);
+    width->setObjectName("annotationWidth");
+    width->setRange(minimum_line_width, maximum_line_width);
+    width->setPageStep(5);
+    width->setFixedWidth(110);
+    width->setAccessibleName(QObject::tr("线宽"));
+    auto *width_value = new QLabel(window);
+    width_value->setMinimumWidth(width_value->fontMetrics().horizontalAdvance("64 px"));
+    auto *canvas = new AnnotationCanvas(image, [width, width_value](int value, bool selected) {
+        const QSignalBlocker blocked(width);
+        width->setValue(value);
+        width_value->setText(QObject::tr("%1 px").arg(value));
+        width->setToolTip(selected ? QObject::tr("调整选中图形的线宽") : QObject::tr("调整绘制线宽，也可在画布上滚动"));
+    });
     canvas->setObjectName("annotationCanvas");
+    QObject::connect(width, &QSlider::valueChanged, canvas, &AnnotationCanvas::set_width);
     auto *tools = new QComboBox(window);
     tools->addItems({QObject::tr("画笔"), QObject::tr("矩形"), QObject::tr("箭头")});
     QObject::connect(tools, &QComboBox::currentIndexChanged, canvas, [canvas](int index) {
@@ -478,6 +668,11 @@ void open_annotation_window(const QImage &image, QWidget *parent, std::function<
             canvas->set_color(color);
         }
     });
+    auto *width_label = new QLabel(QObject::tr("线宽"), window);
+    width_label->setBuddy(width);
+    toolbar->addWidget(width_label);
+    toolbar->addWidget(width);
+    toolbar->addWidget(width_value);
     button(QObject::tr("撤销"), [canvas] { canvas->undo(); });
     toolbar->addStretch();
     button(QObject::tr("复制"), [canvas] { QApplication::clipboard()->setImage(canvas->rendered()); });
