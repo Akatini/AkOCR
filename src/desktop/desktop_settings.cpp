@@ -41,7 +41,7 @@ DesktopSettings DesktopSettings::load() {
         saved.value("ocr/config", config_directory.filePath("config")).toString(),
         saved.value("ocr/supplier", provider).toString(),
         saved.value("translation/language", QStringLiteral("简体中文")).toString(),
-        QKeySequence::fromString(saved.value("capture/hotkey", "Ctrl+Alt+A").toString(), QKeySequence::PortableText),
+        CaptureShortcut::from_string(saved.value("capture/hotkey", "Ctrl+Alt+A").toString()),
         {
             saved.value("translation/mode").toString() == "existing" ? DesktopTranslationMode::existing
                                                                      : DesktopTranslationMode::managed,
@@ -64,7 +64,7 @@ void DesktopSettings::save() const {
     target.setValue("ocr/config", config);
     target.setValue("ocr/supplier", provider);
     target.setValue("translation/language", language);
-    target.setValue("capture/hotkey", hotkey.toString(QKeySequence::PortableText));
+    target.setValue("capture/hotkey", hotkey.to_string());
     target.setValue("capture/pin_image_glow", pin_image_glow);
     target.setValue("translation/mode", translation.mode == DesktopTranslationMode::managed ? "managed" : "existing");
     target.setValue("translation/listen_port", translation.listen_port);

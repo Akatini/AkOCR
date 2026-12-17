@@ -12,7 +12,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
-#include <QKeySequenceEdit>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QNetworkAccessManager>
@@ -24,6 +24,78 @@
 #include <QVBoxLayout>
 
 #include <stdexcept>
+
+class CaptureShortcutEdit final : public QLineEdit {
+public:
+    explicit CaptureShortcutEdit(const CaptureShortcut &shortcut) : shortcut_(shortcut) {
+        setObjectName("captureShortcut");
+        setReadOnly(true);
+        setText(shortcut_.display_text());
+    }
+
+    CaptureShortcut shortcut() const { return shortcut_; }
+
+private:
+    static Qt::Key pressed_key(const QKeyEvent &event) {
+        const auto native = static_cast<Qt::Key>(event.nativeVirtualKey());
+        return CaptureShortcut::is_letter_or_digit(native) ? native : static_cast<Qt::Key>(event.key());
+    }
+
+    bool event(QEvent *event) override {
+        if (event->type() == QEvent::ShortcutOverride) {
+            const auto key = pressed_key(*static_cast<QKeyEvent *>(event));
+            if (CaptureShortcut::is_letter_or_digit(key) || (key >= Qt::Key_F1 && key <= Qt::Key_F12)) {
+                event->accept();
+                return true;
+            }
+        }
+        return QLineEdit::event(event);
+    }
+
+    void keyPressEvent(QKeyEvent *event) override {
+        const auto key = pressed_key(*event);
+        const CaptureShortcut pressed{QKeyCombination(event->modifiers(), key)};
+        if (!pressed.is_valid()) {
+            QLineEdit::keyPressEvent(event);
+            return;
+        }
+        event->accept();
+        if (event->isAutoRepeat()) {
+            return;
+        }
+        if (first_held_ == Qt::Key_unknown && second_held_ == Qt::Key_unknown) {
+            shortcut_ = pressed;
+            first_held_ = key;
+        } else if (first_held_ != Qt::Key_unknown && !shortcut_.has_second_key() && key != first_held_ &&
+                   pressed.first.keyboardModifiers() == shortcut_.first.keyboardModifiers()) {
+            const CaptureShortcut chord{shortcut_.first, key};
+            if (chord.is_valid()) {
+                shortcut_ = chord;
+                second_held_ = key;
+            }
+        }
+        setText(shortcut_.display_text());
+    }
+
+    void keyReleaseEvent(QKeyEvent *event) override {
+        if (!event->isAutoRepeat()) {
+            const auto key = pressed_key(*event);
+            if (key == first_held_) first_held_ = Qt::Key_unknown;
+            if (key == second_held_) second_held_ = Qt::Key_unknown;
+        }
+        QLineEdit::keyReleaseEvent(event);
+    }
+
+    void focusOutEvent(QFocusEvent *event) override {
+        first_held_ = Qt::Key_unknown;
+        second_held_ = Qt::Key_unknown;
+        QLineEdit::focusOutEvent(event);
+    }
+
+    CaptureShortcut shortcut_;
+    Qt::Key first_held_ = Qt::Key_unknown;
+    Qt::Key second_held_ = Qt::Key_unknown;
+};
 
 namespace {
 
@@ -138,9 +210,11 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     translate->addRow(service_message_);
 
     auto *capture = add_page(*tabs_, tr("截图"));
-    hotkey_ = new QKeySequenceEdit(preferences.hotkey);
-    hotkey_->setMaximumSequenceLength(1);
+    hotkey_ = new CaptureShortcutEdit(preferences.hotkey);
     capture->addRow(tr("截屏快捷键"), hotkey_);
+    auto *hotkey_hint = new QLabel(tr("点击输入框后同时按下组合键，例如 Ctrl+Alt+A 或 Ctrl+A+B。"));
+    hotkey_hint->setWordWrap(true);
+    capture->addRow(QString{}, hotkey_hint);
     pin_image_glow_ = new QCheckBox(tr("显示淡蓝光边"));
     pin_image_glow_->setChecked(preferences.pin_image_glow);
     capture->addRow(tr("悬浮贴图"), pin_image_glow_);
@@ -388,7 +462,7 @@ DesktopSettings DesktopSettingsDialog::preferences() const {
     return {backend, static_cast<OcrExecutionProvider>(device_->currentIndex()),
             detector_->text().trimmed(), recognizer_->text().trimmed(), dictionary_->text().trimmed(),
             config_->text().trimmed(), provider_->currentData().toString(),
-            language_->currentText().trimmed(), hotkey_->keySequence(), translation(), pin_image_glow_->isChecked()};
+            language_->currentText().trimmed(), hotkey_->shortcut(), translation(), pin_image_glow_->isChecked()};
 }
 
 DesktopTranslationSettings DesktopSettingsDialog::translation() const {

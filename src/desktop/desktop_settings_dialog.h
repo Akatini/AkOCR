@@ -6,9 +6,9 @@
 #include "desktop_settings.h"
 
 class DesktopJobs;
+class CaptureShortcutEdit;
 class QCheckBox;
 class QComboBox;
-class QKeySequenceEdit;
 class QLabel;
 class QLineEdit;
 class QNetworkAccessManager;
@@ -66,7 +66,7 @@ private:
     QSpinBox *existing_port_;
     QLineEdit *server_;
     QLineEdit *model_;
-    QKeySequenceEdit *hotkey_;
+    CaptureShortcutEdit *hotkey_;
     QCheckBox *pin_image_glow_;
     QPushButton *start_;
     QLabel *status_dot_;

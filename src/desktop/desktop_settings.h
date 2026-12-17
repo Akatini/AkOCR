@@ -1,8 +1,8 @@
 #pragma once
 
-#include <QKeySequence>
 #include <QString>
 
+#include "capture_shortcut.h"
 #include "ocr/engine.h"
 
 enum class DesktopOcrBackend { local, cloud_ocr, multimodal, multimodal_with_detector };
@@ -29,7 +29,7 @@ struct DesktopSettings {
     QString config;
     QString provider;
     QString language;
-    QKeySequence hotkey;
+    CaptureShortcut hotkey;
     DesktopTranslationSettings translation;
     bool pin_image_glow = true;
 

@@ -13,6 +13,7 @@
 #include <QPainter>
 #include <QScreen>
 #include <QTimer>
+#include <QWindow>
 
 namespace {
 
@@ -28,6 +29,17 @@ QIcon tray_icon() {
     painter.drawRoundedRect(QRectF(8, 9, 16, 14), 3, 3);
     painter.drawLine(QPointF(12, 16), QPointF(20, 16));
     return QIcon(pixmap);
+}
+
+// Raw Input reports both sides of Ctrl and Alt under the same virtual key.
+unsigned int chord_virtual_key(const RAWKEYBOARD &key) {
+    const bool extended = key.Flags & RI_KEY_E0;
+    switch (key.VKey) {
+    case VK_CONTROL: return extended ? VK_RCONTROL : VK_LCONTROL;
+    case VK_MENU: return extended ? VK_RMENU : VK_LMENU;
+    case VK_SHIFT: return MapVirtualKeyW(key.MakeCode, MAPVK_VSC_TO_VK_EX);
+    default: return key.VKey;
+    }
 }
 
 } // namespace
@@ -72,9 +84,8 @@ DesktopApp::DesktopApp() {
 }
 
 DesktopApp::~DesktopApp() {
-    if (active_hotkey_) {
-        UnregisterHotKey(nullptr, active_hotkey_);
-    }
+    unregister_single_hotkey();
+    unregister_chord_hotkey();
     qApp->removeNativeEventFilter(this);
     delete overlay_.data();
     delete image_selection_;
@@ -86,44 +97,77 @@ bool DesktopApp::nativeEventFilter(const QByteArray &type, void *message, qintpt
     }
     const auto &event = *static_cast<MSG *>(message);
     if (event.message == WM_HOTKEY && active_hotkey_ && event.wParam == static_cast<WPARAM>(active_hotkey_)) {
-        QTimer::singleShot(0, this, &DesktopApp::capture);
+        if (!QApplication::activeModalWidget()) {
+            QTimer::singleShot(0, this, &DesktopApp::capture);
+        }
         return true;
+    }
+    if (event.message == WM_INPUT && chord_window_ && event.hwnd == reinterpret_cast<HWND>(chord_window_->winId())) {
+        RAWINPUT input{};
+        UINT size = sizeof(input);
+        const auto copied = GetRawInputData(reinterpret_cast<HRAWINPUT>(event.lParam), RID_INPUT, &input, &size,
+                                            sizeof(RAWINPUTHEADER));
+        if (copied != UINT(-1) && copied >= sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD) &&
+            input.header.dwType == RIM_TYPEKEYBOARD) {
+            const auto &key = input.data.keyboard;
+            const bool triggered = chord_state_.update(hotkey_, chord_virtual_key(key), !(key.Flags & RI_KEY_BREAK));
+            if (triggered && !QApplication::activeModalWidget()) {
+                QTimer::singleShot(0, this, &DesktopApp::capture);
+            }
+        }
     }
     return false;
 }
 
-bool DesktopApp::set_hotkey(const QKeySequence &sequence) {
-    if (active_hotkey_ && sequence == hotkey_) {
-        return true;
-    }
-    if (sequence.count() != 1) {
-        return false;
-    }
-    const auto combination = sequence[0];
-    const auto key = combination.key();
-    const auto modifiers = combination.keyboardModifiers();
-    UINT native_modifiers = MOD_NOREPEAT;
-    if (modifiers.testFlag(Qt::ControlModifier)) native_modifiers |= MOD_CONTROL;
-    if (modifiers.testFlag(Qt::AltModifier)) native_modifiers |= MOD_ALT;
-    if (modifiers.testFlag(Qt::ShiftModifier)) native_modifiers |= MOD_SHIFT;
-    if (modifiers.testFlag(Qt::MetaModifier)) native_modifiers |= MOD_WIN;
-    UINT native_key = 0;
-    if (key >= Qt::Key_F1 && key <= Qt::Key_F12) {
-        native_key = VK_F1 + key - Qt::Key_F1;
-    } else if (native_modifiers != MOD_NOREPEAT &&
-               ((key >= Qt::Key_A && key <= Qt::Key_Z) || (key >= Qt::Key_0 && key <= Qt::Key_9))) {
-        native_key = static_cast<UINT>(key);
-    }
-    const int next = active_hotkey_ == 1 ? 2 : 1;
-    if (!native_key || !RegisterHotKey(nullptr, next, native_modifiers, native_key)) {
-        return false;
-    }
+void DesktopApp::unregister_single_hotkey() {
     if (active_hotkey_) {
         UnregisterHotKey(nullptr, active_hotkey_);
+        active_hotkey_ = 0;
     }
-    active_hotkey_ = next;
-    hotkey_ = sequence;
-    const auto label = tr("截屏  %1").arg(sequence.toString(QKeySequence::NativeText));
+}
+
+void DesktopApp::unregister_chord_hotkey() {
+    if (chord_window_) {
+        const RAWINPUTDEVICE keyboard{0x01, 0x06, RIDEV_REMOVE, nullptr};
+        RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard));
+        chord_window_.reset();
+    }
+}
+
+bool DesktopApp::set_hotkey(const CaptureShortcut &shortcut) {
+    if (!shortcut.is_valid()) {
+        return false;
+    }
+    if (shortcut.has_second_key()) {
+        if (!chord_window_) {
+            auto window = std::make_unique<QWindow>();
+            const RAWINPUTDEVICE keyboard{0x01, 0x06, RIDEV_INPUTSINK, reinterpret_cast<HWND>(window->winId())};
+            if (!RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard))) {
+                return false;
+            }
+            chord_window_ = std::move(window);
+        }
+        unregister_single_hotkey();
+        chord_state_ = {};
+    } else if (!active_hotkey_ || shortcut.first != hotkey_.first) {
+        const auto key = shortcut.first.key();
+        const auto modifiers = shortcut.first.keyboardModifiers();
+        UINT native_modifiers = MOD_NOREPEAT;
+        if (modifiers.testFlag(Qt::ControlModifier)) native_modifiers |= MOD_CONTROL;
+        if (modifiers.testFlag(Qt::AltModifier)) native_modifiers |= MOD_ALT;
+        if (modifiers.testFlag(Qt::ShiftModifier)) native_modifiers |= MOD_SHIFT;
+        if (modifiers.testFlag(Qt::MetaModifier)) native_modifiers |= MOD_WIN;
+        const UINT native_key = key >= Qt::Key_F1 && key <= Qt::Key_F12 ? VK_F1 + key - Qt::Key_F1 : key;
+        const int next = active_hotkey_ == 1 ? 2 : 1;
+        if (!RegisterHotKey(nullptr, next, native_modifiers, native_key)) {
+            return false;
+        }
+        unregister_single_hotkey();
+        unregister_chord_hotkey();
+        active_hotkey_ = next;
+    }
+    hotkey_ = shortcut;
+    const auto label = tr("截屏  %1").arg(shortcut.display_text());
     capture_action_->setText(label);
     tray_.setToolTip("ak_ocr  " + label);
     return true;
@@ -220,20 +264,26 @@ void DesktopApp::settings() {
         return;
     }
     DesktopSettingsDialog dialog(DesktopSettings::load(), jobs_);
+    // A registered shortcut can consume its final key before the recorder sees it.
+    unregister_single_hotkey();
     connect(&dialog, &DesktopSettingsDialog::save_requested, this, [this, &dialog](bool start_service) {
         const auto preferences = dialog.preferences();
         if (!set_hotkey(preferences.hotkey)) {
-            QMessageBox::warning(&dialog, tr("截屏快捷键"), tr("快捷键被占用或不受支持。请选择功能键，或带修饰键的字母和数字。"));
+            QMessageBox::warning(&dialog, tr("截屏快捷键"), tr("快捷键被占用或不受支持。可尝试 Ctrl+Alt+A、Ctrl+A+B 或功能键。"));
             dialog.focus_hotkey();
             return;
         }
         preferences.save();
         set_pinned_image_glow(preferences.pin_image_glow);
         if (start_service) {
+            unregister_single_hotkey();
             dialog.start_service();
         } else {
             dialog.accept();
         }
     });
     dialog.exec();
+    if (!active_hotkey_ && !chord_window_ && !set_hotkey(DesktopSettings::load().hotkey)) {
+        tray_.showMessage(tr("无法启用截屏快捷键"), tr("仍可通过托盘菜单开始截屏。"), QSystemTrayIcon::Warning);
+    }
 }

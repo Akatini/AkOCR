@@ -35,6 +35,7 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include "capture_overlay.h"
 #include "capture_panel.h"
@@ -1005,6 +1006,82 @@ void test_ocr_settings() {
            "invalid YAML settings overwrote working credentials");
 }
 
+void test_capture_shortcut() {
+    auto settings = DesktopSettings::load();
+    settings.hotkey = CaptureShortcut::from_string("Ctrl+A");
+    DesktopJobs jobs;
+    DesktopSettingsDialog dialog(settings, jobs);
+    dialog.show();
+    dialog.focus_hotkey();
+    auto *recorder = dialog.findChild<QLineEdit *>("captureShortcut");
+    expect(recorder && recorder->isVisible(), "the screenshot shortcut recorder is missing");
+    expect(dialog.preferences().hotkey.to_string() == "Ctrl+A", "the existing screenshot shortcut did not load");
+
+    const auto send_key = [recorder](QEvent::Type type, Qt::Key key, Qt::KeyboardModifiers modifiers, bool repeat = false) {
+        QKeyEvent event(type, key, modifiers, {}, repeat);
+        QApplication::sendEvent(recorder, &event);
+    };
+    constexpr auto ctrl_alt = Qt::ControlModifier | Qt::AltModifier;
+    send_key(QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier);
+    send_key(QEvent::KeyPress, Qt::Key_Alt, ctrl_alt);
+    send_key(QEvent::KeyPress, Qt::Key_K, ctrl_alt);
+    send_key(QEvent::KeyRelease, Qt::Key_K, ctrl_alt);
+    send_key(QEvent::KeyRelease, Qt::Key_Alt, Qt::ControlModifier);
+    expect(dialog.preferences().hotkey.to_string() == "Ctrl+Alt+K", "recording dropped one of the two modifiers");
+
+    send_key(QEvent::KeyPress, Qt::Key_A, Qt::ControlModifier);
+    send_key(QEvent::KeyPress, Qt::Key_A, Qt::ControlModifier, true);
+    send_key(QEvent::KeyPress, Qt::Key_B, Qt::ControlModifier);
+    send_key(QEvent::KeyRelease, Qt::Key_A, Qt::ControlModifier);
+    send_key(QEvent::KeyRelease, Qt::Key_B, Qt::ControlModifier);
+    const auto chord = dialog.preferences().hotkey;
+    expect(chord.is_valid() && chord.second == Qt::Key_B && recorder->text() == chord.display_text(),
+           "recording did not retain both held letters");
+    dialog.preferences().save();
+    expect(DesktopSettings::load().hotkey.display_text() == chord.display_text(), "the held key combination did not persist");
+
+    send_key(QEvent::KeyPress, Qt::Key_A, Qt::ControlModifier);
+    send_key(QEvent::KeyRelease, Qt::Key_A, Qt::ControlModifier);
+    send_key(QEvent::KeyPress, Qt::Key_B, Qt::ControlModifier);
+    send_key(QEvent::KeyRelease, Qt::Key_B, Qt::ControlModifier);
+    expect(dialog.preferences().hotkey.to_string() == "Ctrl+B", "sequential letters were incorrectly recorded as a held combination");
+
+    CaptureChordState state;
+    expect(!state.update(chord, VK_LCONTROL, true) && !state.update(chord, 'A', true) &&
+           !state.update(chord, 'A', false) && !state.update(chord, 'B', true), "non-overlapping keys triggered the shortcut");
+    expect(state.update(chord, 'A', true) && !state.update(chord, 'A', true), "reversed chord did not fire exactly once");
+    expect(!state.update(chord, 'B', false) && !state.update(chord, VK_LMENU, true) &&
+           !state.update(chord, 'B', true), "an extra modifier triggered the shortcut");
+    expect(!state.update(chord, VK_LMENU, false) && !state.update(chord, 'A', false) &&
+           state.update(chord, 'A', true), "releasing a modifier triggered the shortcut or the chord did not rearm");
+    if (QApplication::platformName() == "windows") {
+        const auto keyboard_sink = []() -> HWND {
+            UINT count = 0;
+            expect(GetRegisteredRawInputDevices(nullptr, &count, sizeof(RAWINPUTDEVICE)) != UINT(-1),
+                   "cannot query Windows raw input registrations");
+            if (!count) {
+                return nullptr;
+            }
+            std::vector<RAWINPUTDEVICE> devices(count);
+            const auto found = GetRegisteredRawInputDevices(devices.data(), &count, sizeof(RAWINPUTDEVICE));
+            expect(found != UINT(-1), "cannot list Windows raw input registrations");
+            for (const auto &device : devices) {
+                if (device.usUsagePage == 0x01 && device.usUsage == 0x06 && (device.dwFlags & RIDEV_INPUTSINK)) {
+                    return device.hwndTarget;
+                }
+            }
+            return nullptr;
+        };
+        {
+            DesktopApp desktop;
+            const auto sink = keyboard_sink();
+            expect(sink && IsWindow(sink), "Windows did not register a background window for the saved chord");
+        }
+        expect(!keyboard_sink(), "closing the desktop app left the chord registered");
+    }
+    QSettings{}.remove("capture/hotkey");
+}
+
 bool wait_for_service_status(DesktopSettingsDialog &dialog, const QString &text, int timeout = 3500) {
     auto *label = dialog.findChild<QLabel *>("translationServiceStatus");
     expect(label != nullptr, "translation service indicator is missing");
@@ -1136,8 +1213,9 @@ int main(int argc, char **argv) try {
     test_pinned_image_glow();
     test_service_status();
     test_ocr_settings();
+    test_capture_shortcut();
     test_result_viewer();
-    out << "PASS: Qt capture, image selection, annotation, pin controls, translation status, OCR settings and text zoom\n";
+    out << "PASS: Qt capture, shortcuts, image selection, annotation, pin controls, translation status, OCR settings and text zoom\n";
 
     if (args.size() == 1) {
         return 0;

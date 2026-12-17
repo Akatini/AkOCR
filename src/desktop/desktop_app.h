@@ -7,10 +7,13 @@
 #include <QPointer>
 #include <QSystemTrayIcon>
 
+#include <memory>
+
 #include "desktop_jobs.h"
 
 class CaptureOverlay;
 class ImageSelectionWindow;
+class QWindow;
 
 class DesktopApp final : public QObject, public QAbstractNativeEventFilter {
     Q_OBJECT
@@ -26,7 +29,9 @@ private:
     bool submit_image(const QImage &image, DesktopTask task, ImageSelectionWindow *selection = nullptr);
     void show_image_selection();
     void settings();
-    bool set_hotkey(const QKeySequence &sequence);
+    bool set_hotkey(const CaptureShortcut &shortcut);
+    void unregister_single_hotkey();
+    void unregister_chord_hotkey();
 
     QSystemTrayIcon tray_;
     QMenu tray_menu_;
@@ -38,5 +43,7 @@ private:
     QImage pending_image_;
     DesktopTask pending_task_ = DesktopTask::recognize;
     int active_hotkey_ = 0;
-    QKeySequence hotkey_;
+    CaptureShortcut hotkey_;
+    CaptureChordState chord_state_;
+    std::unique_ptr<QWindow> chord_window_;
 };

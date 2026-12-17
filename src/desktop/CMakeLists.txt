@@ -1,4 +1,4 @@
-add_library(ak_ocr_desktop_ui STATIC capture_overlay.cpp capture_panel.cpp
+add_library(ak_ocr_desktop_ui STATIC capture_overlay.cpp capture_panel.cpp capture_shortcut.cpp
     desktop_app.cpp desktop_jobs.cpp desktop_settings.cpp desktop_settings_dialog.cpp
     image_selection_window.cpp image_windows.cpp result_window.cpp translation_service.cpp
     yaml_editor_dialog.cpp zoomable_text_edit.cpp)
