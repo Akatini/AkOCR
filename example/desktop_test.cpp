@@ -588,21 +588,46 @@ void test_pinned_image_controls() {
                           Qt::NoModifier, Qt::NoScrollPhase, false);
         QApplication::sendEvent(window.get(), &wheel);
     };
+    const auto wait_for_size = [&](const QSize &target) {
+        const auto from = window->contentsRect().size();
+        bool saw_intermediate = false;
+        if (from != target) {
+            QEventLoop loop;
+            QTimer poll;
+            QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+                const auto size = window->contentsRect().size();
+                if (size == target) {
+                    loop.quit();
+                } else if (size != from) {
+                    saw_intermediate = true;
+                }
+            });
+            poll.start(5);
+            QTimer::singleShot(1200, &loop, &QEventLoop::quit);
+            loop.exec();
+        }
+        expect(window->contentsRect().size() == target, "pin zoom did not settle at the requested size");
+        return saw_intermediate;
+    };
 
     scroll(120);
+    scroll(120);
+    expect(window->contentsRect() == initial, "wheel events resized the pin immediately");
+    expect(wait_for_size((QSizeF(initial.size()) * 1.44).toSize()), "pin zoom skipped all intermediate sizes");
     const auto enlarged = window->contentsRect();
     const auto padding = initial.topLeft();
-    expect(enlarged.size() == (QSizeF(initial.size()) * 1.2).toSize() && enlarged.topLeft() == padding,
-           "scroll up did not enlarge the image with its original glow width");
+    expect(enlarged.topLeft() == padding, "zooming changed the glow width");
     const auto focus_offset = focus - padding;
     const QPoint scaled_focus(qRound(focus_offset.x() * double(enlarged.width()) / initial.width()),
                               qRound(focus_offset.y() * double(enlarged.height()) / initial.height()));
     expect((window->mapToGlobal(padding + scaled_focus) - mouse).manhattanLength() <= 2,
            "zoom moved the image point under the mouse");
 
-    scroll(-120);
-    expect(window->contentsRect().size() == initial.size(), "scroll down did not restore the previous size");
+    scroll(-240);
+    wait_for_size(initial.size());
     scroll(-12000);
+    const double minimum = qMin(1.0, 24.0 / qMax(initial.width(), initial.height()));
+    wait_for_size((QSizeF(initial.size()) * minimum).toSize().expandedTo(QSize(1, 1)));
     const auto smallest = window->contentsRect().size();
     expect(smallest.isValid() && smallest.width() < initial.width(), "zooming out did not keep the image usable");
     scroll(-120);

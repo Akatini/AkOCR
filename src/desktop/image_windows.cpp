@@ -7,6 +7,7 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QCursor>
+#include <QElapsedTimer>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -21,6 +22,7 @@
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QWidget>
@@ -58,6 +60,9 @@ public:
         resize(size + padding);
         move(qBound(area.left(), position.x() - margin, qMax(area.left(), area.right() - width() + 1)),
              qBound(area.top(), position.y() - margin, qMax(area.top(), area.bottom() - height() + 1)));
+        zoom_timer_.setTimerType(Qt::PreciseTimer);
+        zoom_timer_.setInterval(16);
+        connect(&zoom_timer_, &QTimer::timeout, this, &PinnedImage::advance_zoom);
         new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] { close(); });
         new QShortcut(QKeySequence::Copy, this, [this] { QApplication::clipboard()->setImage(image_); });
     }
@@ -100,6 +105,8 @@ private:
 
     void mousePressEvent(QMouseEvent *event) override {
         if (event->button() == Qt::LeftButton) {
+            zoom_timer_.stop();
+            target_zoom_ = zoom_;
             drag_offset_ = event->globalPosition().toPoint() - pos();
             setCursor(Qt::ClosedHandCursor);
         } else if (event->button() == Qt::RightButton) {
@@ -137,16 +144,47 @@ private:
         }
 
         event->accept();
-        zoom_ = qBound(minimum_zoom_, zoom_ * std::pow(1.2, steps), maximum_zoom_);
-        const auto image_size = (initial_image_size_ * zoom_).toSize().expandedTo(QSize(1, 1));
+        const double target = qBound(minimum_zoom_, target_zoom_ * std::pow(1.2, steps), maximum_zoom_);
+        if (target == target_zoom_) {
+            return;
+        }
+        if (!zoom_timer_.isActive() || last_wheel_position_ != event->globalPosition()) {
+            const auto content = contentsRect();
+            const auto cursor = event->position() - content.topLeft();
+            anchor_fraction_ = {qBound(0.0, cursor.x() / content.width(), 1.0),
+                                qBound(0.0, cursor.y() / content.height(), 1.0)};
+            anchor_position_ = pos() + content.topLeft() + scaled_anchor(content.size());
+            last_wheel_position_ = event->globalPosition();
+        }
+        target_zoom_ = target;
+        if (!zoom_timer_.isActive()) {
+            frame_clock_.start();
+            zoom_timer_.start();
+        }
+    }
+
+    QPointF scaled_anchor(const QSize &size) const {
+        return {anchor_fraction_.x() * size.width(), anchor_fraction_.y() * size.height()};
+    }
+
+    void advance_zoom() {
+        const auto elapsed = frame_clock_.restart();
+        constexpr double response_ms = 35.0;
+        const auto remaining = target_zoom_ - zoom_;
+        const auto longest_side = qMax(initial_image_size_.width(), initial_image_size_.height());
+        if (qAbs(remaining) * longest_side < 0.5) {
+            zoom_ = target_zoom_;
+            zoom_timer_.stop();
+        } else {
+            zoom_ += remaining * (1.0 - std::exp(-elapsed / response_ms));
+        }
         const auto content = contentsRect();
-        const auto shift = content.size() - image_size;
-        const auto cursor = event->position() - content.topLeft();
-        const double x = qBound(0.0, cursor.x() / content.width(), 1.0);
-        const double y = qBound(0.0, cursor.y() / content.height(), 1.0);
-        const auto position = pos() + QPointF(x * shift.width(), y * shift.height()).toPoint();
-        const auto padding = size() - content.size();
-        setGeometry(QRect(position, image_size + padding));
+        const auto image_size = (initial_image_size_ * zoom_).toSize().expandedTo(QSize(1, 1));
+        const auto position = (anchor_position_ - scaled_anchor(image_size) - content.topLeft()).toPoint();
+        const QRect frame(position, image_size + size() - content.size());
+        if (frame != geometry()) {
+            setGeometry(frame);
+        }
     }
 
     QImage image_;
@@ -154,6 +192,12 @@ private:
     double minimum_zoom_ = 1.0;
     double maximum_zoom_ = 1.0;
     double zoom_ = 1.0;
+    double target_zoom_ = 1.0;
+    QPointF anchor_fraction_;
+    QPointF anchor_position_;
+    QPointF last_wheel_position_;
+    QElapsedTimer frame_clock_;
+    QTimer zoom_timer_;
     QPoint drag_offset_;
 };
 
