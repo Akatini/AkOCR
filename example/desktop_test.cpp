@@ -14,6 +14,7 @@
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QTimer>
+#include <QWheelEvent>
 
 #include <memory>
 #include <stdexcept>
@@ -139,6 +140,56 @@ void test_panel() {
     expect(!panel->isVisible(), "toolbar was still visible after submitting image translation");
 }
 
+std::unique_ptr<QWidget> open_pin(const QImage &image) {
+    pin_desktop_image(image, QApplication::primaryScreen()->availableGeometry().center());
+    for (auto *window : QApplication::topLevelWidgets()) {
+        if (window->isVisible() && window->windowTitle() == QStringLiteral("ak_ocr 贴图")) {
+            return std::unique_ptr<QWidget>(window);
+        }
+    }
+    throw std::runtime_error("pinned image did not open");
+}
+
+void test_pinned_image_controls() {
+    QImage image(150, 100, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    auto window = open_pin(image);
+    const auto initial = window->contentsRect();
+    const auto focus = initial.topLeft() + QPoint(initial.width() / 4, initial.height() / 2);
+    const auto mouse = window->mapToGlobal(focus);
+    const auto scroll = [&](int delta) {
+        QWheelEvent wheel(window->mapFromGlobal(mouse), mouse, QPoint(), QPoint(0, delta), Qt::NoButton,
+                          Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(window.get(), &wheel);
+    };
+
+    scroll(120);
+    const auto enlarged = window->contentsRect();
+    const auto padding = initial.topLeft();
+    expect(enlarged.size() == (QSizeF(initial.size()) * 1.2).toSize() && enlarged.topLeft() == padding,
+           "scroll up did not enlarge the image with its original glow width");
+    const auto focus_offset = focus - padding;
+    const QPoint scaled_focus(qRound(focus_offset.x() * double(enlarged.width()) / initial.width()),
+                              qRound(focus_offset.y() * double(enlarged.height()) / initial.height()));
+    expect((window->mapToGlobal(padding + scaled_focus) - mouse).manhattanLength() <= 2,
+           "zoom moved the image point under the mouse");
+
+    scroll(-120);
+    expect(window->contentsRect().size() == initial.size(), "scroll down did not restore the previous size");
+    scroll(-12000);
+    const auto smallest = window->contentsRect().size();
+    expect(smallest.isValid() && smallest.width() < initial.width(), "zooming out did not keep the image usable");
+    scroll(-120);
+    expect(window->contentsRect().size() == smallest, "scrolling past the lower limit changed the image size");
+
+    window->setAttribute(Qt::WA_DeleteOnClose, false);
+    const QPoint center = window->contentsRect().center();
+    QMouseEvent double_click(QEvent::MouseButtonDblClick, center, window->mapToGlobal(center), Qt::LeftButton,
+                             Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(window.get(), &double_click);
+    expect(!window->isVisible(), "left double-click did not close the pin");
+}
+
 void test_pinned_image_glow() {
     auto settings = DesktopSettings::load();
     expect(settings.pin_image_glow, "pinned-image glow was disabled by default");
@@ -147,18 +198,9 @@ void test_pinned_image_glow() {
     auto *checkbox = dialog.findChild<QCheckBox *>();
     expect(checkbox && checkbox->isChecked(), "pinned-image glow setting is missing");
 
-    const auto pin = [](const QImage &image) -> std::unique_ptr<QWidget> {
-        pin_desktop_image(image, QApplication::primaryScreen()->availableGeometry().center());
-        for (auto *window : QApplication::topLevelWidgets()) {
-            if (window->isVisible() && window->windowTitle() == QStringLiteral("ak_ocr 贴图")) {
-                return std::unique_ptr<QWidget>(window);
-            }
-        }
-        throw std::runtime_error("pinned image did not open");
-    };
     QImage image(100, 80, QImage::Format_RGB32);
     image.fill(Qt::white);
-    auto window = pin(image);
+    auto window = open_pin(image);
     const auto content = window->contentsRect();
     expect(content.left() > 0, "pinned image has no margin for the glow");
     QImage rendered(window->size(), QImage::Format_ARGB32_Premultiplied);
@@ -177,7 +219,7 @@ void test_pinned_image_glow() {
     expect(window->contentsRect() == window->rect() && window->size() == content.size() &&
            window->mapToGlobal(QPoint()) == image_position, "disabling glow changed the position or size of the pinned image");
     window.reset();
-    expect(pin(image)->contentsMargins() == QMargins(), "new pin ignored the saved glow setting");
+    expect(open_pin(image)->contentsMargins() == QMargins(), "new pin ignored the saved glow setting");
 }
 
 bool wait_for_service_status(DesktopSettingsDialog &dialog, const QString &text, int timeout = 3500) {
@@ -298,9 +340,10 @@ int main(int argc, char **argv) try {
     QTextStream out(stdout);
     test_capture();
     test_panel();
+    test_pinned_image_controls();
     test_pinned_image_glow();
     test_service_status();
-    out << "PASS: Qt capture, toolbar actions, pinned image glow and live service status\n";
+    out << "PASS: Qt capture, toolbar actions, pinned image controls and live service status\n";
 
     const auto args = app.arguments();
     if (args.size() == 1) {

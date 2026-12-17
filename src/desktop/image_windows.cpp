@@ -17,6 +17,7 @@
 #include <QScreen>
 #include <QShortcut>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <QWidget>
 
 #include <cmath>
@@ -42,6 +43,10 @@ public:
         if (size.width() > available.width() || size.height() > available.height()) {
             size = size.scaled(available, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
         }
+        initial_image_size_ = size;
+        minimum_zoom_ = qMin(1.0, 24.0 / qMax(size.width(), size.height()));
+        maximum_zoom_ = 1.5 * qMin(available.width() / initial_image_size_.width(),
+                                    available.height() / initial_image_size_.height());
         setContentsMargins(margin, margin, margin, margin);
         resize(size + padding);
         move(qBound(area.left(), position.x() - margin, qMax(area.left(), area.right() - width() + 1)),
@@ -107,7 +112,41 @@ private:
 
     void mouseReleaseEvent(QMouseEvent *) override { setCursor(Qt::OpenHandCursor); }
 
+    void mouseDoubleClickEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton) {
+            event->accept();
+            close();
+        } else {
+            QWidget::mouseDoubleClickEvent(event);
+        }
+    }
+
+    void wheelEvent(QWheelEvent *event) override {
+        const int pixels = event->pixelDelta().y();
+        const double steps = pixels != 0 ? pixels / 40.0 : event->angleDelta().y() / 120.0;
+        if (steps == 0.0 || event->buttons().testFlag(Qt::LeftButton)) {
+            event->ignore();
+            return;
+        }
+
+        event->accept();
+        zoom_ = qBound(minimum_zoom_, zoom_ * std::pow(1.2, steps), maximum_zoom_);
+        const auto image_size = (initial_image_size_ * zoom_).toSize().expandedTo(QSize(1, 1));
+        const auto content = contentsRect();
+        const auto shift = content.size() - image_size;
+        const auto cursor = event->position() - content.topLeft();
+        const double x = qBound(0.0, cursor.x() / content.width(), 1.0);
+        const double y = qBound(0.0, cursor.y() / content.height(), 1.0);
+        const auto position = pos() + QPointF(x * shift.width(), y * shift.height()).toPoint();
+        const auto padding = size() - content.size();
+        setGeometry(QRect(position, image_size + padding));
+    }
+
     QImage image_;
+    QSizeF initial_image_size_;
+    double minimum_zoom_ = 1.0;
+    double maximum_zoom_ = 1.0;
+    double zoom_ = 1.0;
     QPoint drag_offset_;
 };
 
