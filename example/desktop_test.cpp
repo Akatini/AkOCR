@@ -900,6 +900,42 @@ void test_result_viewer() {
     throw std::runtime_error("OCR result window did not open");
 }
 
+void test_restore_settings_from_tray() {
+    DesktopApp desktop;
+    QAction *settings_action = nullptr;
+    for (auto *widget : QApplication::topLevelWidgets()) {
+        if (auto *menu = qobject_cast<QMenu *>(widget)) {
+            for (auto *action : menu->actions()) {
+                if (action->text() == QStringLiteral("设置…")) {
+                    settings_action = action;
+                }
+            }
+        }
+    }
+    expect(settings_action, "the settings action is missing from the tray menu");
+
+    bool restored = false;
+    bool activated = false;
+    QTimer::singleShot(0, &desktop, [&] {
+        auto *settings = qobject_cast<DesktopSettingsDialog *>(QApplication::activeModalWidget());
+        if (!settings) {
+            return;
+        }
+        settings->showMinimized();
+        QApplication::processEvents();
+        const bool was_minimized = settings->isMinimized();
+        settings_action->trigger();
+        QApplication::processEvents();
+        restored = was_minimized && settings->isVisible() && !settings->isMinimized() &&
+            QApplication::activeModalWidget() == settings;
+        activated = settings->isActiveWindow();
+        settings->reject();
+    });
+    settings_action->trigger();
+    expect(restored, "the tray did not restore the existing minimized settings window");
+    expect(activated, "the restored settings window did not become active");
+}
+
 void test_ocr_config_migration() {
     const QTemporaryDir directory;
     expect(directory.isValid(), "cannot isolate OCR config migration");
@@ -1294,6 +1330,7 @@ int main(int argc, char **argv) try {
     test_pinned_image_controls();
     test_pinned_image_glow();
     test_service_status();
+    test_restore_settings_from_tray();
     test_ocr_config_migration();
     test_ocr_settings();
     test_capture_shortcut();

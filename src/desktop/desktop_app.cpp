@@ -260,7 +260,12 @@ void DesktopApp::open_image(const QString &path) {
 }
 
 void DesktopApp::settings() {
-    if (QApplication::activeModalWidget()) {
+    if (auto *modal = QApplication::activeModalWidget()) {
+        if (modal->isMinimized()) {
+            modal->setWindowState(modal->windowState() & ~Qt::WindowMinimized);
+        }
+        modal->raise();
+        modal->activateWindow();
         return;
     }
     DesktopSettingsDialog dialog(DesktopSettings::load(), jobs_);
