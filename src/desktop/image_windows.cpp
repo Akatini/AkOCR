@@ -28,6 +28,7 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QWidget>
+#include <QWindow>
 
 #include <cmath>
 #include <optional>
@@ -58,24 +59,10 @@ public:
         if (!dc_) {
             return {};
         }
-        BITMAPINFO info{};
-        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        info.bmiHeader.biWidth = pixels.width();
-        info.bmiHeader.biHeight = -pixels.height();
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        info.bmiHeader.biCompression = BI_RGB;
-        void *bits = nullptr;
-        bitmap_ = CreateDIBSection(dc_, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-        if (!bitmap_) {
+        if (pixels != size_ && !resize(pixels)) {
             return {};
         }
-        const auto previous = SelectObject(dc_, bitmap_);
-        if (!previous || previous == HGDI_ERROR) {
-            return {};
-        }
-        previous_ = previous;
-        QImage frame(static_cast<uchar *>(bits), pixels.width(), pixels.height(), pixels.width() * 4,
+        QImage frame(static_cast<uchar *>(bits_), pixels.width(), pixels.height(), pixels.width() * 4,
                      QImage::Format_ARGB32_Premultiplied);
         frame.setDevicePixelRatio(ratio);
         return frame;
@@ -84,9 +71,40 @@ public:
     HDC dc() const noexcept { return dc_; }
 
 private:
+    bool resize(const QSize &pixels) {
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = pixels.width();
+        info.bmiHeader.biHeight = -pixels.height();
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        void *bits = nullptr;
+        const auto bitmap = CreateDIBSection(dc_, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!bitmap) {
+            return false;
+        }
+        const auto previous = SelectObject(dc_, bitmap);
+        if (!previous || previous == HGDI_ERROR) {
+            DeleteObject(bitmap);
+            return false;
+        }
+        if (bitmap_) {
+            DeleteObject(bitmap_);
+        } else {
+            previous_ = previous;
+        }
+        bitmap_ = bitmap;
+        bits_ = bits;
+        size_ = pixels;
+        return true;
+    }
+
     HDC dc_ = CreateCompatibleDC(nullptr);
     HBITMAP bitmap_ = nullptr;
     HGDIOBJ previous_ = nullptr;
+    void *bits_ = nullptr;
+    QSize size_;
 };
 
 class PinnedImage final : public QWidget {
@@ -134,6 +152,31 @@ public:
 
 private:
     static constexpr int glow_width = 6;
+
+    bool eventFilter(QObject *object, QEvent *event) override {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+        if (event->type() == QEvent::DevicePixelRatioChange) {
+            QTimer::singleShot(0, this, &PinnedImage::refresh_frame);
+        }
+#endif
+        return QWidget::eventFilter(object, event);
+    }
+
+    void showEvent(QShowEvent *event) override {
+        QWidget::showEvent(event);
+        if (auto *window = windowHandle(); window && QGuiApplication::platformName() == "windows") {
+            window->installEventFilter(this);
+            connect(window, &QWindow::screenChanged, this, &PinnedImage::refresh_frame,
+                    Qt::ConnectionType(Qt::QueuedConnection | Qt::UniqueConnection));
+        }
+        refresh_frame();
+    }
+
+    void refresh_frame() {
+        if (isVisible()) {
+            place_frame(contentsRect().translated(pos()), geometry());
+        }
+    }
 
     bool nativeEvent(const QByteArray &type, void *message, qintptr *result) override {
         if (suppress_native_redraw_ && type == "windows_generic_MSG") {
@@ -268,8 +311,7 @@ private:
             return false;
         }
         const auto pixels = (QSizeF(bounds.size()) * ratio).toSize();
-        LayeredFrameBuffer buffer;
-        auto frame = buffer.create(pixels, ratio);
+        auto frame = frame_buffer_.create(pixels, ratio);
         if (frame.isNull()) {
             return false;
         }
@@ -279,25 +321,18 @@ private:
             draw_frame(painter, content);
         }
 
-        // Synchronize Qt's geometry without letting Windows copy the old client pixels.
-        {
-            const QScopedValueRollback redraw(suppress_native_redraw_, true);
-            set_frame_geometry(content, bounds);
-        }
-        RECT current{};
-        if (!GetWindowRect(window, &current)) {
-            return false;
-        }
-        const POINT destination{current.left, current.top};
+        const auto screen_origin = screen()->geometry().topLeft();
+        const auto native_position = screen_origin + (bounds.topLeft() - screen_origin) * ratio;
+        const POINT destination{native_position.x(), native_position.y()};
         const SIZE size{pixels.width(), pixels.height()};
         const POINT source{0, 0};
         const BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
         // Present the new pixels and the new bounds in the same layered-window update.
         UPDATELAYEREDWINDOWINFO update{};
         update.cbSize = sizeof(update);
-        update.pptDst = &destination;
+        update.pptDst = bounds.topLeft() != geometry().topLeft() ? &destination : nullptr;
         update.psize = &size;
-        update.hdcSrc = buffer.dc();
+        update.hdcSrc = frame_buffer_.dc();
         update.pptSrc = &source;
         update.pblend = &blend;
         update.dwFlags = ULW_ALPHA;
@@ -305,20 +340,23 @@ private:
             qWarning("Cannot present a layered pin frame (Win32 error %lu)", GetLastError());
             return false;
         }
+        const QScopedValueRollback redraw(suppress_native_redraw_, true);
+        set_frame_geometry(content, bounds);
         return true;
     }
 
     void place_frame(const QRect &image_frame, const QRect &bounds) {
         const auto local = image_frame.translated(-bounds.topLeft());
-        const bool native_resize = bounds != geometry() && isVisible() && updatesEnabled() &&
-            QGuiApplication::platformName() == "windows";
-        if (native_resize) {
+        const bool native = isVisible() && QGuiApplication::platformName() == "windows";
+        if (native) {
+            // Keep Qt's backing store from submitting an older frame after the layered update.
             setUpdatesEnabled(false);
+            if (present_layered_frame(local, bounds)) {
+                return;
+            }
         }
-        if (!native_resize || !present_layered_frame(local, bounds)) {
-            set_frame_geometry(local, bounds);
-        }
-        if (native_resize) {
+        set_frame_geometry(local, bounds);
+        if (native) {
             setUpdatesEnabled(true);
         }
         update();
@@ -353,6 +391,7 @@ private:
     QImage image_;
     bool glow_enabled_;
     bool suppress_native_redraw_ = false;
+    LayeredFrameBuffer frame_buffer_;
     QSizeF initial_image_size_;
     double minimum_zoom_ = 1.0;
     double maximum_zoom_ = 1.0;

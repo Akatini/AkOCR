@@ -581,24 +581,32 @@ void test_pinned_image_controls() {
     QImage image(150, 100, QImage::Format_RGB32);
     image.fill(Qt::white);
     auto window = open_pin(image);
-    const auto check_native_window = [&](const char *phase) {
+    const auto native_geometry_error = [&]() -> QString {
         if (QApplication::platformName() != "windows") {
-            return;
+            return {};
         }
         const auto handle = reinterpret_cast<HWND>(window->winId());
         RECT bounds{};
-        expect((GetWindowLongPtrW(handle, GWL_EXSTYLE) & WS_EX_LAYERED) && GetWindowRect(handle, &bounds),
-               "the native pin is not a layered window");
-        const auto pixels = (QSizeF(window->size()) * window->devicePixelRatioF()).toSize();
+        if (!(GetWindowLongPtrW(handle, GWL_EXSTYLE) & WS_EX_LAYERED) || !GetWindowRect(handle, &bounds)) {
+            return QStringLiteral("the native pin is not a layered window");
+        }
+        const auto ratio = window->devicePixelRatioF();
+        const auto pixels = (QSizeF(window->size()) * ratio).toSize();
         const QSize native_size(bounds.right - bounds.left, bounds.bottom - bounds.top);
         if (qAbs(native_size.width() - pixels.width()) > 1 || qAbs(native_size.height() - pixels.height()) > 1) {
-            throw std::runtime_error(QString("%1: native pin is %2 × %3 px but Qt expects %4 × %5 px at scale %6")
-                .arg(phase).arg(native_size.width()).arg(native_size.height()).arg(pixels.width()).arg(pixels.height())
-                .arg(window->devicePixelRatioF()).toStdString());
+            return QString("native pin is %1 × %2 px but Qt expects %3 × %4 px at scale %5")
+                .arg(native_size.width()).arg(native_size.height()).arg(pixels.width()).arg(pixels.height()).arg(ratio);
         }
+        const auto origin = window->screen()->geometry().topLeft();
+        const auto position = origin + (window->geometry().topLeft() - origin) * ratio;
+        if (qAbs(position.x() - bounds.left) > 1 || qAbs(position.y() - bounds.top) > 1) {
+            return QStringLiteral("the native pin moved away from its Qt position while zooming");
+        }
+        return {};
     };
     QApplication::processEvents();
-    check_native_window("initial pin");
+    const auto initial_error = native_geometry_error();
+    expect(initial_error.isEmpty(), qPrintable(initial_error));
     const auto initial = window->contentsRect();
     const auto padding = initial.topLeft();
     const auto focus = initial.topLeft() + QPoint(initial.width() / 4, initial.height() / 2);
@@ -613,6 +621,7 @@ void test_pinned_image_controls() {
         bool saw_intermediate = false;
         bool canvas_stayed_fixed = true;
         bool previous_pixels_cleared = false;
+        QString geometry_error;
         const auto settled = [&] {
             return window->contentsRect().size() == target && window->rect().adjusted(padding.x(), padding.y(),
                          -padding.x(), -padding.y()) == window->contentsRect();
@@ -621,7 +630,8 @@ void test_pinned_image_controls() {
             QEventLoop loop;
             QTimer poll;
             QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
-                if (settled()) {
+                geometry_error = native_geometry_error();
+                if (!geometry_error.isEmpty() || settled()) {
                     loop.quit();
                 } else if (window->contentsRect().size() != from) {
                     saw_intermediate = true;
@@ -641,6 +651,7 @@ void test_pinned_image_controls() {
             QTimer::singleShot(1200, &loop, &QEventLoop::quit);
             loop.exec();
         }
+        expect(geometry_error.isEmpty(), qPrintable(geometry_error));
         expect(settled(), "pin zoom did not settle at the requested size");
         if (stable_canvas) {
             expect(canvas_stayed_fixed && previous_pixels_cleared,
@@ -652,8 +663,8 @@ void test_pinned_image_controls() {
     scroll(120);
     scroll(120);
     expect(window->contentsRect() == initial, "wheel events resized the pin immediately");
-    expect(wait_for_size((QSizeF(initial.size()) * 1.44).toSize()), "pin zoom skipped all intermediate sizes");
-    check_native_window("after enlarging");
+    QTimer::singleShot(45, window.get(), [&] { scroll(240); });
+    expect(wait_for_size((QSizeF(initial.size()) * 2.0736).toSize()), "pin zoom skipped all intermediate sizes");
     const auto enlarged = window->contentsRect();
     expect(enlarged.topLeft() == padding, "zooming changed the glow width");
     const auto focus_offset = focus - padding;
@@ -663,9 +674,8 @@ void test_pinned_image_controls() {
            "zoom moved the image point under the mouse");
 
     const auto enlarged_canvas = window->geometry();
-    scroll(-240);
+    scroll(-480);
     expect(wait_for_size(initial.size(), &enlarged_canvas), "zooming out skipped the intermediate frames");
-    check_native_window("after shrinking");
     scroll(-12000);
     const double minimum = qMin(1.0, 24.0 / qMax(initial.width(), initial.height()));
     wait_for_size((QSizeF(initial.size()) * minimum).toSize().expandedTo(QSize(1, 1)));
