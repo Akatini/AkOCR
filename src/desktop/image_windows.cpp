@@ -14,6 +14,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QScreen>
 #include <QShortcut>
 #include <QVBoxLayout>
@@ -418,15 +419,16 @@ void ImagePreview::mouseReleaseEvent(QMouseEvent *event) {
     }
 }
 
-bool save_desktop_image(QWidget &parent, const QImage &image) {
+bool save_desktop_image(QWidget &parent, const QImage &image, const QString &suggested_path) {
     QFileDialog dialog(&parent, QObject::tr("保存图片"), {}, QObject::tr("PNG 图像 (*.png)"));
     dialog.setAcceptMode(QFileDialog::AcceptSave);
     dialog.setDefaultSuffix("png");
-    dialog.selectFile(QObject::tr("截图.png"));
+    dialog.selectFile(suggested_path.isEmpty() ? QObject::tr("截图.png") : suggested_path);
     if (dialog.exec() != QDialog::Accepted) {
         return false;
     }
-    if (!image.save(dialog.selectedFiles().front(), "PNG")) {
+    QSaveFile file(dialog.selectedFiles().front());
+    if (!file.open(QIODevice::WriteOnly) || !image.save(&file, "PNG") || !file.commit()) {
         QMessageBox::warning(&parent, QObject::tr("保存图片"), QObject::tr("无法写入图片。"));
         return false;
     }
@@ -448,13 +450,17 @@ void set_pinned_image_glow(bool enabled) {
     }
 }
 
-void open_annotation_window(const QImage &image) {
-    auto *window = new QWidget;
+void open_annotation_window(const QImage &image, QWidget *parent, std::function<void(QImage)> complete) {
+    auto *window = new QWidget(parent, Qt::Window);
     window->setAttribute(Qt::WA_DeleteOnClose);
-    window->setWindowTitle(QObject::tr("ak_ocr 截图标注"));
+    if (parent) {
+        window->setWindowModality(Qt::WindowModal);
+    }
+    window->setWindowTitle(complete ? QObject::tr("ak_ocr 图片标注") : QObject::tr("ak_ocr 截图标注"));
     auto *layout = new QVBoxLayout(window);
     auto *toolbar = new QHBoxLayout;
     auto *canvas = new AnnotationCanvas(image);
+    canvas->setObjectName("annotationCanvas");
     auto *tools = new QComboBox(window);
     tools->addItems({QObject::tr("画笔"), QObject::tr("矩形"), QObject::tr("箭头")});
     QObject::connect(tools, &QComboBox::currentIndexChanged, canvas, [canvas](int index) {
@@ -475,7 +481,14 @@ void open_annotation_window(const QImage &image) {
     button(QObject::tr("撤销"), [canvas] { canvas->undo(); });
     toolbar->addStretch();
     button(QObject::tr("复制"), [canvas] { QApplication::clipboard()->setImage(canvas->rendered()); });
-    button(QObject::tr("保存"), [window, canvas] { save_desktop_image(*window, canvas->rendered()); });
+    if (complete) {
+        button(QObject::tr("完成标注"), [window, canvas, complete = std::move(complete)] {
+            complete(canvas->rendered());
+            window->close();
+        });
+    } else {
+        button(QObject::tr("保存"), [window, canvas] { save_desktop_image(*window, canvas->rendered()); });
+    }
     new QShortcut(QKeySequence::Undo, window, [canvas] { canvas->undo(); });
     new QShortcut(QKeySequence(Qt::Key_Escape), window, [window] { window->close(); });
     layout->addLayout(toolbar);

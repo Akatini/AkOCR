@@ -4,6 +4,8 @@
 #include <QPointer>
 #include <QWidget>
 
+#include <functional>
+
 class ImagePreview final : public QWidget {
     Q_OBJECT
 
@@ -35,7 +37,7 @@ private:
     bool dragging_ = false;
 };
 
-bool save_desktop_image(QWidget &parent, const QImage &image);
+bool save_desktop_image(QWidget &parent, const QImage &image, const QString &suggested_path = {});
 void pin_desktop_image(const QImage &image, QPoint position);
 void set_pinned_image_glow(bool enabled);
-void open_annotation_window(const QImage &image);
+void open_annotation_window(const QImage &image, QWidget *parent = nullptr, std::function<void(QImage)> complete = {});
