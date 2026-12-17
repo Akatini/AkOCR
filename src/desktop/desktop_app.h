@@ -10,7 +10,7 @@
 #include "desktop_jobs.h"
 
 class CaptureOverlay;
-class CapturePanel;
+class ImageSelectionWindow;
 
 class DesktopApp final : public QObject, public QAbstractNativeEventFilter {
     Q_OBJECT
@@ -23,9 +23,8 @@ public:
 
 private:
     bool nativeEventFilter(const QByteArray &type, void *message, qintptr *result) override;
-    void show_actions(const QImage &image, const QRect &area);
-    bool submit_image(const QImage &image, DesktopTask task);
-    void choose_image();
+    bool submit_image(const QImage &image, DesktopTask task, ImageSelectionWindow *selection = nullptr);
+    void show_image_selection();
     void settings();
     bool set_hotkey(const QKeySequence &sequence);
 
@@ -33,7 +32,8 @@ private:
     QMenu tray_menu_;
     QAction *capture_action_ = nullptr;
     QPointer<CaptureOverlay> overlay_;
-    QPointer<CapturePanel> actions_;
+    ImageSelectionWindow *image_selection_ = nullptr;
+    ImageSelectionWindow *pending_selection_ = nullptr;
     DesktopJobs jobs_;
     QImage pending_image_;
     DesktopTask pending_task_ = DesktopTask::recognize;

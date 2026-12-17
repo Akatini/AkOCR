@@ -9,6 +9,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -36,6 +37,7 @@
 #include "desktop_app.h"
 #include "desktop_jobs.h"
 #include "desktop_settings_dialog.h"
+#include "image_selection_window.h"
 #include "image_windows.h"
 #include "result_window.h"
 #include "translation_service.h"
@@ -61,7 +63,7 @@ void drag_selection(CaptureOverlay &overlay, const QPoint &from, const QPoint &t
     QApplication::sendEvent(&overlay, &release);
 }
 
-QPushButton *panel_button(CapturePanel &panel, const QString &label) {
+QPushButton *panel_button(QWidget &panel, const QString &label) {
     for (auto *button : panel.findChildren<QPushButton *>()) {
         if (button->text() == label) {
             return button;
@@ -129,27 +131,65 @@ void test_capture() {
     expect(!overlay.isVisible(), "Escape did not dismiss the selection and toolbar");
 }
 
-void test_panel() {
+void test_image_selection() {
     const QTemporaryDir directory;
     const auto filename = directory.filePath("capture.png");
     QImage image(200, 100, QImage::Format_RGB32);
     image.fill(Qt::white);
     expect(directory.isValid() && image.save(filename), "cannot create toolbar test image");
     DesktopApp desktop;
-    desktop.open_image(filename);
-    CapturePanel *panel = nullptr;
-    for (auto *window : QApplication::topLevelWidgets()) {
-        if (auto *candidate = qobject_cast<CapturePanel *>(window); candidate && candidate->isVisible()) {
-            panel = candidate;
+    QAction *select = nullptr;
+    for (auto *widget : QApplication::topLevelWidgets()) {
+        if (auto *menu = qobject_cast<QMenu *>(widget)) {
+            for (auto *action : menu->actions()) {
+                expect(!action->text().contains(QStringLiteral("剪贴板图片")), "clipboard import was still in the tray menu");
+                if (action->text() == QStringLiteral("选择图片…")) {
+                    select = action;
+                }
+            }
+        }
+    }
+    expect(select != nullptr, "image selection action is missing from the tray menu");
+    select->trigger();
+    ImageSelectionWindow *window = nullptr;
+    for (auto *widget : QApplication::topLevelWidgets()) {
+        if (auto *candidate = qobject_cast<ImageSelectionWindow *>(widget); candidate && candidate->isVisible()) {
+            window = candidate;
             break;
         }
     }
-    expect(panel != nullptr, "toolbar did not open");
+    expect(window && window->isWindow(), "image selection did not open an independent window");
+    auto *recognize = panel_button(*window, QStringLiteral("识别"));
+    expect(!recognize->isEnabled(), "recognition was available without an image");
+    QTimer::singleShot(0, window, [&] {
+        if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
+            dialog->selectFile(filename);
+            QMetaObject::invokeMethod(dialog, "accept");
+        }
+    });
+    panel_button(*window, QStringLiteral("选择图片…"))->click();
+    expect(recognize->isEnabled(), "selecting a file did not enable image actions");
 
-    expect(cancel_save(*panel, *panel), "toolbar did not hide while saving and return on cancel");
-
-    panel_button(*panel, QStringLiteral("译图"))->click();
-    expect(!panel->isVisible(), "toolbar was still visible after submitting image translation");
+    auto settings = DesktopSettings::load();
+    settings.backend = DesktopOcrBackend::local;
+    settings.detector = directory.filePath("missing-detector.onnx");
+    settings.save();
+    recognize->click();
+    expect(!recognize->isEnabled() && window->isVisible(), "image window did not stay open while processing");
+    QEventLoop loop;
+    QTimer poll;
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+        if (recognize->isEnabled()) loop.quit();
+    });
+    poll.start(20);
+    QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+    loop.exec();
+    auto *result = window->findChild<QPlainTextEdit *>();
+    expect(recognize->isEnabled() && result && result->toPlainText().contains("missing-detector.onnx"),
+           "recognition failure did not appear inside the image selection window");
+    window->close();
+    select->trigger();
+    expect(window->isVisible() && recognize->isEnabled(), "reopening image selection did not restore the workspace");
 }
 
 std::unique_ptr<QWidget> open_pin(const QImage &image) {
@@ -497,13 +537,13 @@ int main(int argc, char **argv) try {
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_directory.path());
     QTextStream out(stdout);
     test_capture();
-    test_panel();
+    test_image_selection();
     test_pinned_image_controls();
     test_pinned_image_glow();
     test_service_status();
     test_ocr_settings();
     test_result_viewer();
-    out << "PASS: Qt capture, pin controls, translation status, OCR settings and text zoom\n";
+    out << "PASS: Qt capture, image selection, pin controls, translation status, OCR settings and text zoom\n";
 
     const auto args = app.arguments();
     if (args.size() == 1) {

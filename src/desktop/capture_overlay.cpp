@@ -177,7 +177,6 @@ void CaptureOverlay::show_selection_actions() {
         connect(panel_, &CapturePanel::task_requested, this, [this](DesktopTask task) {
             emit task_requested(task, panel_->image());
         });
-        emit selection_ready();
     } else {
         panel_->set_capture(std::move(image), desktop_area);
     }

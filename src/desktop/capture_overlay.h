@@ -14,7 +14,6 @@ public:
     explicit CaptureOverlay(QScreen &screen, QImage screenshot);
 
 signals:
-    void selection_ready();
     void task_requested(DesktopTask task, const QImage &image);
 
 private:
