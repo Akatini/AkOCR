@@ -13,6 +13,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScreen>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSyntaxHighlighter>
 #include <QTabWidget>
@@ -36,6 +37,7 @@
 #include "desktop_jobs.h"
 #include "desktop_settings_dialog.h"
 #include "image_windows.h"
+#include "result_window.h"
 #include "translation_service.h"
 #include "translation/engine.h"
 
@@ -232,6 +234,46 @@ void test_pinned_image_glow() {
     expect(open_pin(image)->contentsMargins() == QMargins(), "new pin ignored the saved glow setting");
 }
 
+bool test_text_zoom(QPlainTextEdit &editor) {
+    const auto scroll = [&editor](int delta) {
+        const auto point = editor.viewport()->rect().center();
+        QWheelEvent wheel(point, editor.viewport()->mapToGlobal(point), QPoint(), QPoint(0, delta),
+                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(editor.viewport(), &wheel);
+    };
+    const auto point_size = [&editor] { return editor.document()->defaultFont().pointSizeF(); };
+    const auto text = editor.toPlainText();
+    const auto initial = point_size();
+    scroll(60);
+    const bool waited_for_step = point_size() == initial;
+    scroll(60);
+    const bool enlarged = point_size() > initial;
+    scroll(-120);
+    return waited_for_step && enlarged && point_size() == initial && editor.toPlainText() == text;
+}
+
+void test_result_viewer() {
+    const auto title = QStringLiteral("Test OCR result viewer");
+    show_result(title, QStringLiteral("OCR result\n").repeated(80), false);
+    for (auto *window : QApplication::topLevelWidgets()) {
+        if (window->windowTitle() == title) {
+            auto *text = window->findChild<QPlainTextEdit *>();
+            expect(text && text->isReadOnly() && test_text_zoom(*text), "read-only result text did not zoom");
+            text->verticalScrollBar()->setValue(0);
+            const auto point = text->viewport()->rect().center();
+            const auto size = text->document()->defaultFont().pointSizeF();
+            QWheelEvent wheel(point, text->viewport()->mapToGlobal(point), QPoint(), QPoint(0, -120),
+                              Qt::NoButton, Qt::ShiftModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(text->viewport(), &wheel);
+            expect(text->verticalScrollBar()->value() > 0 && text->document()->defaultFont().pointSizeF() == size,
+                   "Shift+wheel did not scroll the result text");
+            window->close();
+            return;
+        }
+    }
+    throw std::runtime_error("OCR result window did not open");
+}
+
 void test_ocr_settings() {
     const QTemporaryDir directory;
     expect(directory.isValid(), "cannot create OCR settings fixtures");
@@ -290,7 +332,7 @@ void test_ocr_settings() {
                 auto *highlighter = editor->document()->findChild<QSyntaxHighlighter *>();
                 if (highlighter) {
                     highlighter->rehighlight();
-                    edited = !editor->document()->firstBlock().layout()->formats().empty();
+                    edited = test_text_zoom(*editor) && !editor->document()->firstBlock().layout()->formats().empty();
                 }
                 editor->setPlainText(replacement);
                 buttons->button(QDialogButtonBox::Save)->click();
@@ -446,7 +488,8 @@ int main(int argc, char **argv) try {
     test_pinned_image_glow();
     test_service_status();
     test_ocr_settings();
-    out << "PASS: Qt capture, pin controls, translation status and OCR settings\n";
+    test_result_viewer();
+    out << "PASS: Qt capture, pin controls, translation status, OCR settings and text zoom\n";
 
     const auto args = app.arguments();
     if (args.size() == 1) {

@@ -1,9 +1,9 @@
 #include "yaml_editor_dialog.h"
+#include "zoomable_text_edit.h"
 
 #include <QDialogButtonBox>
 #include <QFontDatabase>
 #include <QLabel>
-#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSyntaxHighlighter>
@@ -56,7 +56,7 @@ YamlEditorDialog::YamlEditorDialog(const QString &title, const QString &destinat
     path->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(path);
 
-    auto *editor = new QPlainTextEdit(text, this);
+    auto *editor = new ZoomableTextEdit(text, this);
     editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     editor->setLineWrapMode(QPlainTextEdit::NoWrap);
     editor->setTabChangesFocus(true);

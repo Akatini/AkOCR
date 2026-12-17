@@ -1,6 +1,7 @@
 #include "result_window.h"
 
 #include "image_windows.h"
+#include "zoomable_text_edit.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -9,7 +10,6 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
-#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTabWidget>
 #include <QVBoxLayout>
@@ -44,7 +44,7 @@ void show_result(const QString &title, const QString &text, bool activate,
     window->setAttribute(Qt::WA_ShowWithoutActivating, !activate);
     window->setWindowTitle(title);
     auto *layout = new QVBoxLayout(window);
-    auto *content = new QPlainTextEdit(text, window);
+    auto *content = new ZoomableTextEdit(text, window);
     content->setReadOnly(true);
     QTabWidget *tabs = nullptr;
     if (!translated.isNull()) {
