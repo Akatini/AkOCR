@@ -20,6 +20,13 @@ third_party/*.zip
 # 资源目录及其内容
 assets/*
 !assets/.gitkeep
+!assets/doc_media/
+assets/doc_media/*
+!assets/doc_media/*.svg
+!assets/doc_media/*.png
+!assets/doc_media/*.jpg
+!assets/doc_media/*.jpeg
+!assets/doc_media/*.webp
 output/
 
 
