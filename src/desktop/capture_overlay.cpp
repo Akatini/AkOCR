@@ -14,8 +14,8 @@ namespace {
 
 constexpr int corner_size = 7;
 constexpr int corner_hit_radius = 9;
+constexpr int edge_hit_radius = 4;
 constexpr int minimum_size = 3;
-constexpr QPoint no_corner(-1, -1);
 
 } // namespace
 
@@ -65,6 +65,9 @@ void CaptureOverlay::keyPressEvent(QKeyEvent *event) {
 }
 
 void CaptureOverlay::mousePressEvent(QMouseEvent *event) {
+    if (annotation_) {
+        return;
+    }
     if (event->button() == Qt::RightButton) {
         close();
         return;
@@ -73,18 +76,18 @@ void CaptureOverlay::mousePressEvent(QMouseEvent *event) {
         return;
     }
     const auto position = event->position().toPoint();
-    grabbed_corner_ = corner_at(position);
-    if (grabbed_corner_ != no_corner) {
+    previous_selection_ = selection_;
+    anchor_ = position;
+    resize_edges_ = resize_edges_at(position);
+    update_cursor(position);
+    if (resize_edges_) {
         drag_ = Drag::resize;
-        anchor_ = selection_.topLeft() + selection_.bottomRight() - grabbed_corner_;
-        grab_offset_ = position - grabbed_corner_;
-    } else if (!selection_.contains(position)) {
-        drag_ = Drag::select;
-        anchor_ = position;
-        previous_selection_ = selection_;
-        selection_ = {};
+    } else if (selection_.contains(position)) {
+        drag_ = Drag::move;
+        setCursor(Qt::ClosedHandCursor);
     } else {
-        return;
+        drag_ = Drag::select;
+        selection_ = {};
     }
     if (panel_) {
         panel_->hide();
@@ -123,50 +126,74 @@ void CaptureOverlay::mouseReleaseEvent(QMouseEvent *event) {
     update();
 }
 
-QPoint CaptureOverlay::corner_at(const QPoint &position) const {
+Qt::Edges CaptureOverlay::resize_edges_at(const QPoint &position) const {
     if (selection_.isEmpty()) {
-        return no_corner;
+        return {};
     }
-    QPoint closest = no_corner;
-    int closest_distance = 2 * corner_hit_radius * corner_hit_radius + 1;
-    for (const QPoint corner : {selection_.topLeft(), selection_.topRight(),
-                                selection_.bottomLeft(), selection_.bottomRight()}) {
-        const QPoint offset = position - corner;
-        if (qAbs(offset.x()) <= corner_hit_radius && qAbs(offset.y()) <= corner_hit_radius) {
-            const int distance = QPoint::dotProduct(offset, offset);
-            if (distance < closest_distance) {
-                closest_distance = distance;
-                closest = corner;
-            }
-        }
+    const int left = qAbs(position.x() - selection_.left());
+    const int right = qAbs(position.x() - selection_.right());
+    const int top = qAbs(position.y() - selection_.top());
+    const int bottom = qAbs(position.y() - selection_.bottom());
+    const auto horizontal = left <= right ? Qt::LeftEdge : Qt::RightEdge;
+    const auto vertical = top <= bottom ? Qt::TopEdge : Qt::BottomEdge;
+    const int dx = qMin(left, right);
+    const int dy = qMin(top, bottom);
+    // Keep a draggable interior even when the selection is smaller than the resize handles.
+    const bool inside = selection_.contains(position);
+    const int x_radius = inside ? (selection_.width() - 2) / 2 : corner_hit_radius;
+    const int y_radius = inside ? (selection_.height() - 2) / 2 : corner_hit_radius;
+    if (dx <= qMin(corner_hit_radius, x_radius) && dy <= qMin(corner_hit_radius, y_radius)) {
+        return horizontal | vertical;
     }
-    return closest;
+    if (dx <= qMin(edge_hit_radius, x_radius) && position.y() >= selection_.top() && position.y() <= selection_.bottom()) {
+        return horizontal;
+    }
+    if (dy <= qMin(edge_hit_radius, y_radius) && position.x() >= selection_.left() && position.x() <= selection_.right()) {
+        return vertical;
+    }
+    return {};
 }
 
 void CaptureOverlay::update_cursor(const QPoint &position) {
-    const auto corner = corner_at(position);
-    if (corner == no_corner) {
-        setCursor(selection_.contains(position) ? Qt::ArrowCursor : Qt::CrossCursor);
-    } else {
-        const bool forward_diagonal = corner == selection_.topLeft() || corner == selection_.bottomRight();
+    const auto edges = resize_edges_at(position);
+    const bool horizontal = bool(edges & (Qt::LeftEdge | Qt::RightEdge));
+    const bool vertical = bool(edges & (Qt::TopEdge | Qt::BottomEdge));
+    if (horizontal && vertical) {
+        const bool forward_diagonal = edges.testFlag(Qt::TopEdge) == edges.testFlag(Qt::LeftEdge);
         setCursor(forward_diagonal ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor);
+    } else if (horizontal) {
+        setCursor(Qt::SizeHorCursor);
+    } else if (vertical) {
+        setCursor(Qt::SizeVerCursor);
+    } else {
+        setCursor(selection_.contains(position) ? Qt::OpenHandCursor : Qt::CrossCursor);
     }
 }
 
 void CaptureOverlay::update_selection(const QPoint &position) {
-    auto end = position;
-    if (drag_ == Drag::resize) {
-        end -= grab_offset_;
+    const auto delta = position - anchor_;
+    if (drag_ == Drag::move) {
+        const auto top_left = previous_selection_.topLeft() + delta;
+        selection_ = previous_selection_;
+        selection_.moveTo(qBound(0, top_left.x(), width() - selection_.width()),
+                          qBound(0, top_left.y(), height() - selection_.height()));
+    } else if (drag_ == Drag::resize) {
+        selection_ = previous_selection_;
         const int limit = minimum_size - 1;
-        end.setX(grabbed_corner_.x() < anchor_.x() ? qMin(end.x(), anchor_.x() - limit)
-                                                   : qMax(end.x(), anchor_.x() + limit));
-        end.setY(grabbed_corner_.y() < anchor_.y() ? qMin(end.y(), anchor_.y() - limit)
-                                                   : qMax(end.y(), anchor_.y() + limit));
+        if (resize_edges_.testFlag(Qt::LeftEdge)) {
+            selection_.setLeft(qBound(0, selection_.left() + delta.x(), selection_.right() - limit));
+        } else if (resize_edges_.testFlag(Qt::RightEdge)) {
+            selection_.setRight(qBound(selection_.left() + limit, selection_.right() + delta.x(), width() - 1));
+        }
+        if (resize_edges_.testFlag(Qt::TopEdge)) {
+            selection_.setTop(qBound(0, selection_.top() + delta.y(), selection_.bottom() - limit));
+        } else if (resize_edges_.testFlag(Qt::BottomEdge)) {
+            selection_.setBottom(qBound(selection_.top() + limit, selection_.bottom() + delta.y(), height() - 1));
+        }
+    } else {
+        const QPoint end(qBound(0, position.x(), width() - 1), qBound(0, position.y(), height() - 1));
+        selection_ = QRect(anchor_, end).normalized();
     }
-    end.setX(qBound(0, end.x(), width() - 1));
-    end.setY(qBound(0, end.y(), height() - 1));
-    selection_ = QRect(QPoint(qMin(anchor_.x(), end.x()), qMin(anchor_.y(), end.y())),
-                       QPoint(qMax(anchor_.x(), end.x()), qMax(anchor_.y(), end.y())));
 }
 
 QRect CaptureOverlay::selection_pixels() const {

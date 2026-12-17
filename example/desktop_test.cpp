@@ -97,6 +97,8 @@ void test_capture() {
     screen.fill(Qt::blue);
     screen.setPixelColor(240, 170, Qt::red);
     screen.setPixelColor(180, 124, Qt::green);
+    screen.setPixelColor(0, 0, Qt::magenta);
+    screen.setPixelColor(260, 204, Qt::yellow);
     auto *primary = QApplication::primaryScreen();
     expect(primary != nullptr, "Qt did not create a test screen");
     CaptureOverlay overlay(*primary, screen);
@@ -132,6 +134,35 @@ void test_capture() {
     expect(submitted.size() == QSize(1100, 596) && submitted.pixelColor(0, 0) == QColor(Qt::green),
            "toolbar did not submit the adjusted crop at the correct physical coordinates");
     expect(cancel_save(*panel, overlay), "cancelling save did not restore the selection overlay");
+
+    const auto expect_crop = [&](const QRect &area) {
+        auto expected = screen.copy(area);
+        expected.setDevicePixelRatio(1);
+        expect(panel->isVisible() && panel->image() == expected, "the toolbar did not use the current selection");
+    };
+    const auto hover = [&](const QPoint &point) {
+        QMouseEvent event(QEvent::MouseMove, point, overlay.mapToGlobal(point), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&overlay, &event);
+        return overlay.cursor().shape();
+    };
+    expect(hover({92, 210}) == Qt::SizeHorCursor, "the left edge did not offer horizontal resizing");
+    drag_widget(overlay, {92, 210}, {112, 228});
+    expect_crop(QRect(220, 124, 1060, 596));
+    drag_widget(overlay, {639, 215}, {619, 185});
+    expect_crop(QRect(220, 124, 1020, 596));
+    expect(hover({350, 63}) == Qt::SizeVerCursor, "the top edge did not offer vertical resizing");
+    drag_widget(overlay, {350, 63}, {366, 73});
+    expect_crop(QRect(220, 144, 1020, 576));
+    drag_widget(overlay, {310, 359}, {330, 329});
+    expect_crop(QRect(220, 144, 1020, 516));
+
+    expect(hover({300, 190}) == Qt::OpenHandCursor, "the selection interior did not offer dragging");
+    drag_widget(overlay, {300, 190}, {280, 180});
+    expect_crop(QRect(180, 124, 1020, 516));
+    drag_widget(overlay, {300, 190}, {-200, -100});
+    expect_crop(QRect(0, 0, 1020, 516));
+    drag_widget(overlay, {240, 120}, {900, 500});
+    expect_crop(QRect(260, 204, 1020, 516));
 
     QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
     QApplication::sendEvent(&overlay, &escape);

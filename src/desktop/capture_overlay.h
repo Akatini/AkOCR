@@ -23,8 +23,8 @@ private:
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
 
-    enum class Drag { none, select, resize };
-    QPoint corner_at(const QPoint &position) const;
+    enum class Drag { none, select, resize, move };
+    Qt::Edges resize_edges_at(const QPoint &position) const;
     void update_cursor(const QPoint &position);
     void update_selection(const QPoint &position);
     QRect selection_pixels() const;
@@ -36,8 +36,7 @@ private:
     QRect selection_;
     QRect previous_selection_;
     QPoint anchor_;
-    QPoint grabbed_corner_;
-    QPoint grab_offset_;
+    Qt::Edges resize_edges_;
     Drag drag_ = Drag::none;
     CapturePanel *panel_ = nullptr;
     QWidget *annotation_ = nullptr;
