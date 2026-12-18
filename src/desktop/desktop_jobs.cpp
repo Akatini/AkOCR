@@ -95,6 +95,10 @@ TranslationEngine DesktopJobs::translator_for(const DesktopSettings &options) {
         return TranslationEngine::local(prepare_translation(options.translation));
     }
     const TranslationYamlStore store(std::filesystem::path(options.config.toStdWString()));
+    if (options.translation.backend == DesktopTranslationBackend::language_model) {
+        const auto protocol = options.translation.protocol.toStdString();
+        return TranslationEngine::language_model(store.model_credentials(protocol), store.model_provider(protocol));
+    }
     const auto name = options.translation.provider.toStdString();
     return TranslationEngine::tencent_cloud(store.credentials(name), store.provider(name));
 }

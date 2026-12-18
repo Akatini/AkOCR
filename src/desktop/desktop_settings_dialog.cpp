@@ -170,6 +170,7 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     translation_backend_->setObjectName("translationService");
     translation_backend_->addItem(tr("本地模型"), static_cast<int>(DesktopTranslationBackend::local));
     translation_backend_->addItem(tr("云翻译"), static_cast<int>(DesktopTranslationBackend::cloud));
+    translation_backend_->addItem(tr("大模型"), static_cast<int>(DesktopTranslationBackend::language_model));
     translation_backend_->setCurrentIndex(translation_backend_->findData(static_cast<int>(preferences.translation.backend)));
     translate->addRow(tr("翻译服务"), translation_backend_);
     const auto model = add_path(*translate, tr("翻译模型"), preferences.translation.model, tr("GGUF 模型 (*.gguf)"));
@@ -224,6 +225,12 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
         // The status row explains why the provider list could not be loaded.
     }
     translate->addRow(tr("供应商"), translation_provider_);
+    translation_protocol_ = new QComboBox;
+    translation_protocol_->setObjectName("translationProtocol");
+    translation_protocol_->addItem(tr("OpenAI 兼容"), QStringLiteral("openai"));
+    translation_protocol_->addItem(tr("Anthropic 兼容"), QStringLiteral("anthropic"));
+    translation_protocol_->setCurrentIndex(preferences.translation.protocol == "anthropic" ? 1 : 0);
+    translate->addRow(tr("接口协议"), translation_protocol_);
     auto *edit_translation_provider = new QPushButton(tr("编辑 YAML…"));
     auto *edit_translation_credentials = new QPushButton(tr("编辑密钥…"));
     edit_translation_provider->setObjectName("editTranslationProvider");
@@ -237,15 +244,21 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     translate->addRow(translation_config_status_);
     const auto update_translation_rows = [this, translate, model_row = model.row, port_row, actions,
                                           edit_translation_provider, edit_translation_credentials] {
-        const bool local = translation().backend == DesktopTranslationBackend::local;
+        const auto backend = translation().backend;
+        const bool local = backend == DesktopTranslationBackend::local;
+        const bool model = backend == DesktopTranslationBackend::language_model;
         for (auto *row : {model_row, port_row, actions, static_cast<QWidget *>(service_message_)}) {
             translate->setRowVisible(row, local);
         }
-        for (auto *row : {static_cast<QWidget *>(translation_provider_), static_cast<QWidget *>(edit_translation_provider),
+        translate->setRowVisible(translation_provider_, !local && !model);
+        translate->setRowVisible(translation_protocol_, model);
+        static_cast<QLabel *>(translate->labelForField(edit_translation_provider))->setText(
+            model ? tr("接口配置") : tr("供应商配置"));
+        for (auto *row : {static_cast<QWidget *>(edit_translation_provider),
                           static_cast<QWidget *>(edit_translation_credentials), static_cast<QWidget *>(translation_config_status_)}) {
             translate->setRowVisible(row, !local);
         }
-        const auto selected = translation_provider_->currentIndex() >= 0;
+        const auto selected = model || translation_provider_->currentIndex() >= 0;
         edit_translation_provider->setEnabled(selected);
         edit_translation_credentials->setEnabled(selected);
         if (local) {
@@ -258,6 +271,7 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     };
     connect(translation_backend_, &QComboBox::currentIndexChanged, this, update_translation_rows);
     connect(translation_provider_, &QComboBox::currentIndexChanged, this, update_translation_rows);
+    connect(translation_protocol_, &QComboBox::currentIndexChanged, this, update_translation_rows);
     connect(edit_translation_provider, &QPushButton::clicked, this, [this] {
         edit_translation_yaml(TranslationYamlPart::provider);
     });
@@ -513,24 +527,27 @@ DesktopSettings DesktopSettingsDialog::preferences() const {
 DesktopTranslationSettings DesktopSettingsDialog::translation() const {
     return {listen_port_->value(), model_->text().trimmed(),
             static_cast<DesktopTranslationBackend>(translation_backend_->currentData().toInt()),
-            translation_provider_->currentData().toString()};
+            translation_provider_->currentData().toString(), translation_protocol_->currentData().toString()};
 }
 
 void DesktopSettingsDialog::edit_translation_yaml(TranslationYamlPart part) {
-    const auto name = translation_provider_->currentData().toString().toStdString();
+    const bool model = translation().backend == DesktopTranslationBackend::language_model;
+    const auto kind = model ? TranslationProviderKind::language_model : TranslationProviderKind::cloud_service;
+    const auto *choice = model ? translation_protocol_ : translation_provider_;
+    const auto name = choice->currentData().toString().toStdString();
     const TranslationYamlStore store(std::filesystem::path(config_directory_.toStdWString()));
     const bool provider = part == TranslationYamlPart::provider;
     try {
-        const auto defaults = provider ? QString::fromStdString(store.default_provider(name)) : QString{};
-        const auto title = provider ? tr("供应商配置") : tr("API 密钥");
-        YamlEditorDialog editor(tr("%1 · %2").arg(translation_provider_->currentText(), title),
+        const auto defaults = provider ? QString::fromStdString(store.default_provider(name, kind)) : QString{};
+        const auto title = !provider ? tr("API 密钥") : model ? tr("接口配置") : tr("供应商配置");
+        YamlEditorDialog editor(tr("%1 · %2").arg(choice->currentText(), title),
                                 tr("保存到 %1").arg(QString::fromStdWString(store.destination(part).wstring())),
-                                QString::fromStdString(store.load(name, part)),
+                                QString::fromStdString(store.load(name, part, kind)),
                                 [&](const QString &text) {
             if (provider && text == defaults) {
-                store.reset_provider(name);
+                store.reset_provider(name, kind);
             } else {
-                store.save(name, part, text.toStdString());
+                store.save(name, part, text.toStdString(), kind);
             }
         }, this, defaults);
         if (editor.exec() == QDialog::Accepted) {
@@ -542,12 +559,13 @@ void DesktopSettingsDialog::edit_translation_yaml(TranslationYamlPart part) {
 }
 
 void DesktopSettingsDialog::update_translation_status() {
-    if (translation_provider_->count() == 0) {
+    const bool model = translation().backend == DesktopTranslationBackend::language_model;
+    if (!model && translation_provider_->count() == 0) {
         translation_config_status_->setText(tr("无法加载云翻译供应商，请检查默认配置。"));
         return;
     }
     const auto reason = translation_configuration_error(preferences());
-    translation_config_status_->setText(reason.isEmpty() ? tr("已填写云翻译配置。") : reason);
+    translation_config_status_->setText(reason.isEmpty() ? tr("已填写翻译接口配置。") : reason);
 }
 
 void DesktopSettingsDialog::focus_hotkey() {

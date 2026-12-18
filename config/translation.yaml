@@ -3,3 +3,10 @@ translation_services:
     secret_id: ""
     secret_key: ""
     timeout_seconds: 30
+language_models:
+  openai:
+    api_key: ""
+    timeout_seconds: 60
+  anthropic:
+    api_key: ""
+    timeout_seconds: 60

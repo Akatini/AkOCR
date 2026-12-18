@@ -40,7 +40,8 @@ struct OcrDeviceInfo {
 struct TencentOcrConfig;
 struct TencentOcrProviderConfig;
 struct MultimodalOcrConfig;
-struct MultimodalOcrProviderConfig;
+struct ModelApiProviderConfig;
+using MultimodalOcrProviderConfig = ModelApiProviderConfig;
 
 class OcrEngine {
 public:

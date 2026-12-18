@@ -67,6 +67,7 @@ private:
     QComboBox *language_;
     QComboBox *translation_backend_;
     QComboBox *translation_provider_;
+    QComboBox *translation_protocol_;
     QSpinBox *listen_port_;
     QLineEdit *model_;
     CaptureShortcutEdit *hotkey_;

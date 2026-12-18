@@ -119,11 +119,30 @@ QString translation_configuration_error(const DesktopSettings &settings) {
     if (settings.translation.backend == DesktopTranslationBackend::local) {
         return TranslationService::configuration_error(settings.translation);
     }
+    const TranslationYamlStore store(std::filesystem::path(settings.config.toStdWString()));
+    if (settings.translation.backend == DesktopTranslationBackend::language_model) {
+        const auto protocol = settings.translation.protocol.toStdString();
+        ModelApiProviderConfig provider;
+        try {
+            provider = store.model_provider(protocol);
+        } catch (const std::exception &) {
+            return QObject::tr("请检查翻译接口地址和模型名。");
+        }
+        try {
+            const auto credentials = store.model_credentials(protocol);
+            if (credentials.api_key.empty()) {
+                return QObject::tr("请填写大模型翻译的 API Key。");
+            }
+            const net::ModelApi api(credentials, provider);
+        } catch (const std::exception &) {
+            return QObject::tr("请检查大模型翻译的 API Key 和超时设置。");
+        }
+        return {};
+    }
     const auto name = settings.translation.provider.toStdString();
     if (name.empty()) {
         return QObject::tr("请选择云翻译供应商。");
     }
-    const TranslationYamlStore store(std::filesystem::path(settings.config.toStdWString()));
     TencentTranslationProviderConfig provider;
     try {
         provider = store.provider(name);

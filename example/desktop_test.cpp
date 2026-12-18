@@ -1741,7 +1741,7 @@ void test_service_status() {
            "an unrelated endpoint was shown as the bundled service");
     const auto *page = tabs->currentWidget();
     auto *service = page->findChild<QComboBox *>("translationService");
-    expect(service && !service->isEditable() && service->count() == 2 &&
+    expect(service && !service->isEditable() && service->count() == 3 &&
            service->currentText() == QStringLiteral("本地模型"), "translation service was not a dropdown");
     auto *language = page->findChild<QComboBox *>("translationLanguage");
     expect(language && !language->isEditable() && language->currentText() == QStringLiteral("简体中文"),
@@ -1766,8 +1766,18 @@ void test_service_status() {
     const auto *configuration = page->findChild<QPushButton *>("editTranslationProvider");
     expect(credentials && credentials->isEnabled() && configuration && configuration->isEnabled(),
            "cloud translation editors were not available");
+    service->setCurrentIndex(service->findData(static_cast<int>(DesktopTranslationBackend::language_model)));
+    auto *protocol = page->findChild<QComboBox *>("translationProtocol");
+    expect(protocol && protocol->isVisible() && protocol->count() == 2 && protocol->currentData() == "openai" &&
+           !provider->isVisible() && status->text().contains("API Key"), "language model translation settings are missing");
+    protocol->setCurrentIndex(protocol->findData("anthropic"));
+    const auto model = dialog.preferences();
+    expect(model.translation.backend == DesktopTranslationBackend::language_model &&
+           model.translation.protocol == "anthropic" && model.translation.provider == "tencent" &&
+           status->text().contains("API Key"), "changing the translation protocol did not preserve cloud settings");
     service->setCurrentIndex(service->findData(static_cast<int>(DesktopTranslationBackend::local)));
-    expect(local_status->isVisible() && !provider->isVisible(), "switching back did not restore local translation settings");
+    expect(local_status->isVisible() && !provider->isVisible() && !protocol->isVisible(),
+           "switching back did not restore local translation settings");
 }
 
 void test_selection_translation() {

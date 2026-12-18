@@ -31,9 +31,9 @@ if(NOT TARGET nlohmann_json::nlohmann_json)
   FetchContent_MakeAvailable(nlohmann_json)
 endif()
 
-add_library(ak_net_lib STATIC net/https.cpp net/base64.cpp net/tencent_tc3.cpp)
+add_library(ak_net_lib STATIC net/https.cpp net/base64.cpp net/model_api.cpp net/tencent_tc3.cpp)
 target_include_directories(ak_net_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(ak_net_lib PRIVATE winhttp bcrypt crypt32)
+target_link_libraries(ak_net_lib PRIVATE nlohmann_json::nlohmann_json winhttp bcrypt crypt32)
 
 add_subdirectory(translation)
 

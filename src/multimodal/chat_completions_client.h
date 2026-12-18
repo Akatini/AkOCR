@@ -6,12 +6,9 @@
 #include <vector>
 
 #include "config/ocr_config.h"
-#include "net/https.h"
+#include "net/model_api.h"
 
-struct ChatCompletionsResponse {
-    std::string text;
-    std::string request_id;
-};
+using ChatCompletionsResponse = net::ModelResponse;
 
 class ChatCompletionsClient {
 public:
@@ -21,8 +18,6 @@ public:
     ChatCompletionsResponse complete(std::string_view instruction, const std::vector<unsigned char> &image) const;
 
 private:
-    net::HttpsEndpoint endpoint_;
-    MultimodalOcrProviderConfig provider_;
-    std::string headers_;
-    int timeout_ms_;
+    net::ModelApi api_;
+    ModelProtocol protocol_;
 };

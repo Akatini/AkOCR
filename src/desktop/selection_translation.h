@@ -27,6 +27,9 @@ private:
     void translate_selection();
     void request_translation(quint16 port, const QString &language);
     void request_cloud_translation(const DesktopSettings &settings);
+    void request_model_translation(const DesktopSettings &settings);
+    void post_remote(const net::HttpsEndpoint &endpoint, const std::string &headers, const std::string &payload,
+                     int timeout_ms, std::function<void(unsigned long, std::string_view)> receive);
     void send_cloud_part();
     void queue_cloud_part();
     void cancel_request();

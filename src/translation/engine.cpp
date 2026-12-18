@@ -1,6 +1,7 @@
 #include "engine.h"
 
 #include "local_backend.h"
+#include "model_backend.h"
 #include "tencent_backend.h"
 
 #include <stdexcept>
@@ -21,6 +22,10 @@ TranslationEngine TranslationEngine::local(std::uint16_t port) {
 TranslationEngine TranslationEngine::tencent_cloud(const TencentTranslationConfig &config,
                                                     const TencentTranslationProviderConfig &provider) {
     return TranslationEngine(std::make_unique<TencentTranslationBackend>(config, provider));
+}
+
+TranslationEngine TranslationEngine::language_model(const ModelApiConfig &config, const ModelApiProviderConfig &provider) {
+    return TranslationEngine(std::make_unique<ModelTranslationBackend>(config, provider));
 }
 
 std::string TranslationEngine::translate(const TranslationRequest &request) const {

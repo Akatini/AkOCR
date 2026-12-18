@@ -93,6 +93,9 @@ DesktopSettings DesktopSettings::load() {
     const auto legacy_port = saved.value("translation/port", default_port).toInt();
     // Keep a custom managed port, but migrate the old default to the new one.
     const auto initial_listen_port = !executable_override.isEmpty() && legacy_port != 8080 ? legacy_port : default_port;
+    const auto translation_backend = saved.value("translation/backend").toString();
+    const auto translation_protocol = saved.value("translation/protocol").toString() == "anthropic"
+        ? QStringLiteral("anthropic") : QStringLiteral("openai");
     return {
         static_cast<DesktopOcrBackend>(qBound(0, backend, 3)),
         static_cast<OcrExecutionProvider>(qBound(0, device, 2)),
@@ -106,9 +109,10 @@ DesktopSettings DesktopSettings::load() {
         {
             qBound(1, saved.value("translation/listen_port", initial_listen_port).toInt(), 65535),
             saved.value("translation/model").toString(),
-            saved.value("translation/backend").toString() == "cloud" ? DesktopTranslationBackend::cloud
-                                                                       : DesktopTranslationBackend::local,
-            saved.value("translation/provider", "tencent").toString()
+            translation_backend == "language_model" ? DesktopTranslationBackend::language_model
+                : translation_backend == "cloud" ? DesktopTranslationBackend::cloud : DesktopTranslationBackend::local,
+            saved.value("translation/provider", "tencent").toString(),
+            translation_protocol
         },
         saved.value("capture/pin_image_glow", true).toBool(),
         saved.value("ocr/auto_translate_selection", true).toBool()
@@ -132,6 +136,9 @@ void DesktopSettings::save() const {
     target.remove("translation/existing_port");
     target.remove("translation/executable");
     target.setValue("translation/model", translation.model);
-    target.setValue("translation/backend", translation.backend == DesktopTranslationBackend::cloud ? "cloud" : "local");
+    target.setValue("translation/backend",
+                    translation.backend == DesktopTranslationBackend::language_model ? "language_model"
+                    : translation.backend == DesktopTranslationBackend::cloud ? "cloud" : "local");
     target.setValue("translation/provider", translation.provider);
+    target.setValue("translation/protocol", translation.protocol);
 }

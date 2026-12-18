@@ -1,5 +1,7 @@
 #pragma once
 
+#include "model_api_config.h"
+
 #include <map>
 #include <optional>
 #include <string>
@@ -23,7 +25,7 @@ struct OcrConfig {
 };
 
 enum class OcrProviderKind { ocr_service, multimodal };
-enum class MultimodalProtocol { openai, anthropic };
+using MultimodalProtocol = ModelProtocol;
 
 struct TencentOcrProviderConfig {
     std::string host;
@@ -32,15 +34,7 @@ struct TencentOcrProviderConfig {
     std::string display_name;
 };
 
-struct MultimodalOcrProviderConfig {
-    std::string base_url;
-    std::string model;
-    std::optional<double> temperature;
-    std::optional<int> max_tokens;
-    std::optional<bool> thinking;
-    std::string display_name;
-    MultimodalProtocol protocol = MultimodalProtocol::openai;
-};
+using MultimodalOcrProviderConfig = ModelApiProviderConfig;
 
 struct OcrProvidersConfig {
     std::map<std::string, TencentOcrProviderConfig> ocr_services;
