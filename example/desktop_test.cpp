@@ -34,6 +34,7 @@
 #include <QTextLayout>
 #include <QTextStream>
 #include <QTimer>
+#include <QToolButton>
 #include <QToolTip>
 #include <QWheelEvent>
 
@@ -1280,11 +1281,31 @@ void test_capture_task_feedback() {
 void test_result_viewer() {
     const auto title = QStringLiteral("Test OCR result viewer");
     auto *progress = show_task_progress(DesktopTask::recognize);
+    auto *pin = progress->findChild<QToolButton *>("windowPinButton");
+    expect(pin && pin->isVisible() && !pin->isChecked(), "the result window pin was not available");
+    const auto is_topmost = [](QWidget &window) {
+        const auto hwnd = reinterpret_cast<HWND>(window.winId());
+        return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    };
+    const bool native_windows = QApplication::platformName() == "windows";
+    if (native_windows) {
+        const auto geometry = progress->geometry();
+        pin->click();
+        expect(pin->isChecked() && is_topmost(*progress) && progress->isVisible() && progress->geometry() == geometry,
+               "pinning changed the result window geometry or did not bring it to the top");
+    }
     show_result(title, QStringLiteral("OCR result\n").repeated(80), false, {}, {}, 0, progress);
     for (auto *window : QApplication::topLevelWidgets()) {
         if (window->windowTitle() == title) {
             auto *text = window->findChild<QPlainTextEdit *>();
             expect(window == progress && !window->findChild<QProgressBar *>(), "the result did not replace progress");
+            expect(window->findChild<QToolButton *>("windowPinButton") == pin, "the result did not reuse the window pin");
+            if (native_windows) {
+                expect(pin->isChecked() && is_topmost(*window), "the result lost its pinned state");
+                pin->click();
+                expect(!pin->isChecked() && !is_topmost(*window) && window->isVisible(),
+                       "unpinning did not restore the normal window order");
+            }
             expect(text && text->isReadOnly() && test_text_zoom(*text, Qt::ControlModifier),
                    "Ctrl+wheel did not zoom the result text");
             text->verticalScrollBar()->setValue(0);

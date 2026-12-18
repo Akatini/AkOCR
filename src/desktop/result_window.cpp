@@ -3,6 +3,7 @@
 #include "desktop_jobs.h"
 #include "image_windows.h"
 #include "selection_translation.h"
+#include "window_pin_button.h"
 #include "zoomable_text_edit.h"
 
 #include <QApplication>
@@ -150,10 +151,11 @@ QWidget *replace_page(QDialog *&window) {
     if (!window || window->isHidden()) {
         window = new QDialog;
         window->setAttribute(Qt::WA_DeleteOnClose);
-        new QVBoxLayout(window);
+        auto *layout = new QVBoxLayout(window);
+        layout->addWidget(new WindowPinButton(*window), 0, Qt::AlignRight);
     }
     auto *layout = window->layout();
-    if (auto *previous = layout->takeAt(0)) {
+    if (auto *previous = layout->takeAt(1)) {
         delete previous->widget();
         delete previous;
     }

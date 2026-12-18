@@ -3,6 +3,7 @@
 #include "desktop_jobs.h"
 #include "image_windows.h"
 #include "progress_spinner.h"
+#include "window_pin_button.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -70,6 +71,7 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
         showing_annotation_ = true;
         display_result();
     });
+    header->addWidget(new WindowPinButton(*this));
     layout->addLayout(header);
 
     splitter_ = new QSplitter(Qt::Horizontal, this);
