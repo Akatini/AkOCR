@@ -77,13 +77,14 @@ DesktopApp::DesktopApp() {
                                 : tr("译文（原图文字未发生变化）");
         }
         if (pending_selection_) {
-            pending_selection_->show_result(title, content, image, skipped);
-        } else {
-            const bool activate = (!overlay_ || !overlay_->isVisible()) && !QApplication::activeModalWidget();
-            show_result(title, content, activate, pending_image_, image, skipped,
-                        pending_result_ && pending_result_->isVisible() ? pending_result_.data() : nullptr);
+            auto *selection = pending_selection_;
+            pending_selection_ = nullptr;
+            selection->show_result(pending_task_, title, content, image, skipped, !error.isEmpty());
+            return;
         }
-        pending_selection_ = nullptr;
+        const bool activate = (!overlay_ || !overlay_->isVisible()) && !QApplication::activeModalWidget();
+        show_result(title, content, activate, pending_image_, image, skipped,
+                    pending_result_ && pending_result_->isVisible() ? pending_result_.data() : nullptr);
         pending_result_ = nullptr;
         pending_image_ = {};
     });
@@ -239,7 +240,7 @@ bool DesktopApp::submit_image(const QImage &image, DesktopTask task, ImageSelect
     task_status_->setVisible(true);
     tray_.setToolTip(tr("ak_ocr · %1").arg(status));
     if (selection) {
-        selection->set_processing(true, status);
+        selection->begin_task(task);
     }
     return true;
 }

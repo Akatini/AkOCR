@@ -4,6 +4,7 @@
 #include "image_windows.h"
 
 #include <QApplication>
+#include <QBasicTimer>
 #include <QClipboard>
 #include <QDir>
 #include <QFileDialog>
@@ -12,7 +13,7 @@
 #include <QImageReader>
 #include <QKeySequence>
 #include <QLabel>
-#include <QProgressBar>
+#include <QPainter>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSplitter>
@@ -23,6 +24,39 @@
 
 #include <utility>
 
+namespace {
+
+constexpr std::size_t task_index(DesktopTask task) {
+    return static_cast<std::size_t>(task);
+}
+
+class ProgressSpinner final : public QWidget {
+public:
+    explicit ProgressSpinner(QWidget *parent) : QWidget(parent) { setFixedSize(30, 30); }
+
+private:
+    void showEvent(QShowEvent *) override { timer_.start(35, this); }
+    void hideEvent(QHideEvent *) override { timer_.stop(); }
+    void timerEvent(QTimerEvent *) override {
+        angle_ = (angle_ - 16 * 16) % (360 * 16);
+        update();
+    }
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QRectF track = QRectF(rect()).adjusted(3, 3, -3, -3);
+        painter.setPen(QPen(palette().color(QPalette::Mid), 2));
+        painter.drawEllipse(track);
+        painter.setPen(QPen(palette().color(QPalette::Highlight), 3, Qt::SolidLine, Qt::RoundCap));
+        painter.drawArc(track, angle_, 104 * 16);
+    }
+
+    QBasicTimer timer_;
+    int angle_ = 0;
+};
+
+} // namespace
+
 ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     setWindowTitle(tr("ak_ocr 图片工作台"));
     resize(880, 560);
@@ -30,7 +64,7 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     layout->setContentsMargins(16, 16, 16, 16);
     layout->setSpacing(12);
 
-    header_ = new QHBoxLayout;
+    auto *header = new QHBoxLayout;
     choose_ = new QPushButton(style()->standardIcon(QStyle::SP_DialogOpenButton), tr("选择图片…"), this);
     choose_->setShortcut(QKeySequence::Open);
     connect(choose_, &QPushButton::clicked, this, &ImageSelectionWindow::choose_file);
@@ -42,10 +76,27 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     filename_->setTextFormat(Qt::PlainText);
     filename_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     filename_->setWordWrap(true);
-    header_->addWidget(choose_);
-    header_->addWidget(paste_);
-    header_->addWidget(filename_, 1);
-    layout->addLayout(header_);
+    header->addWidget(choose_);
+    header->addWidget(paste_);
+    header->addWidget(filename_, 1);
+    const auto add_task = [&](DesktopTask task, const QString &label) {
+        auto *button = new QPushButton(label, this);
+        button->setCheckable(true);
+        task_buttons_[task_index(task)] = button;
+        header->addWidget(button);
+        connect(button, &QPushButton::clicked, this, [this, task] { select_task(task); });
+    };
+    add_task(DesktopTask::recognize, tr("识别"));
+    add_task(DesktopTask::translate_text, tr("译文"));
+    add_task(DesktopTask::translate_image, tr("译图"));
+    annotation_button_ = new QPushButton(tr("标注图"), this);
+    annotation_button_->setCheckable(true);
+    header->addWidget(annotation_button_);
+    connect(annotation_button_, &QPushButton::clicked, this, [this] {
+        showing_annotation_ = true;
+        display_result();
+    });
+    layout->addLayout(header);
 
     splitter_ = new QSplitter(Qt::Horizontal, this);
     splitter_->setChildrenCollapsible(false);
@@ -53,6 +104,16 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     result_ = new QWidget;
     result_layout_ = new QVBoxLayout(result_);
     result_layout_->setContentsMargins(0, 0, 0, 0);
+    progress_ = new QWidget(result_);
+    progress_->setObjectName("imageSelectionProgress");
+    auto *progress_layout = new QVBoxLayout(progress_);
+    progress_label_ = new QLabel(progress_);
+    progress_layout->addStretch();
+    progress_layout->addWidget(new ProgressSpinner(progress_), 0, Qt::AlignHCenter);
+    progress_layout->addWidget(progress_label_, 0, Qt::AlignHCenter);
+    progress_layout->addStretch();
+    result_layout_->addWidget(progress_, 1);
+    progress_->hide();
     splitter_->addWidget(preview_);
     splitter_->addWidget(result_);
     splitter_->setStretchFactor(0, 1);
@@ -68,12 +129,6 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     status_->hide();
     status_row_ = new QHBoxLayout;
     status_row_->addWidget(status_, 1);
-    progress_ = new QProgressBar(this);
-    progress_->setRange(0, 0);
-    progress_->setTextVisible(false);
-    progress_->setFixedWidth(96);
-    progress_->hide();
-    status_row_->addWidget(progress_);
     discard_ = new QPushButton(this);
     connect(discard_, &QPushButton::clicked, this, &ImageSelectionWindow::discard_result);
     status_row_->addWidget(discard_);
@@ -110,9 +165,6 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     add_action(tr("标注"), [this] { annotate(); });
     add_action(tr("贴图"), [this] { pin_desktop_image(preview_->image(), preview_->mapToGlobal(QPoint())); });
     toolbar->addStretch(1);
-    add_action(tr("识别"), [this] { emit task_requested(DesktopTask::recognize, preview_->image()); });
-    add_action(tr("翻译"), [this] { emit task_requested(DesktopTask::translate_text, preview_->image()); });
-    add_action(tr("译图"), [this] { emit task_requested(DesktopTask::translate_image, preview_->image()); });
     actions_->setEnabled(false);
     layout->addWidget(actions_);
     update_reference_actions();
@@ -131,7 +183,7 @@ void ImageSelectionWindow::choose_file() {
 }
 
 void ImageSelectionWindow::load_image(const QString &path) {
-    if (processing_) {
+    if (running_task_) {
         return;
     }
     QImageReader reader(path);
@@ -147,7 +199,7 @@ void ImageSelectionWindow::load_image(const QString &path) {
 }
 
 void ImageSelectionWindow::paste_image() {
-    if (processing_) {
+    if (running_task_) {
         return;
     }
     auto image = QApplication::clipboard()->image();
@@ -169,8 +221,7 @@ void ImageSelectionWindow::set_reference(QImage image, const QString &name, cons
         save_suggestion_ = source.suffix().compare("png", Qt::CaseInsensitive) == 0 ? source_path
             : source.absoluteDir().filePath(source.completeBaseName() + ".png");
     }
-    draft_ = {};
-    clear_result();
+    reset_results();
     reference_versions_.clear();
     reference_versions_.push_back(std::move(image));
     reference_index_ = 0;
@@ -181,67 +232,95 @@ void ImageSelectionWindow::set_reference(QImage image, const QString &name, cons
     update_reference_actions();
 }
 
-void ImageSelectionWindow::set_processing(bool processing, const QString &message) {
-    processing_ = processing;
-    choose_->setEnabled(!processing);
-    paste_->setEnabled(!processing);
-    actions_->setEnabled(!processing && !preview_->image().isNull());
-    progress_->setVisible(processing);
-    update_reference_actions();
-    if (processing) {
-        status_->setText(message.isEmpty() ? tr("正在处理") : message);
-        status_->show();
+void ImageSelectionWindow::select_task(DesktopTask task) {
+    selected_task_ = task;
+    showing_annotation_ = false;
+    auto &result = task_results_[task_index(task)];
+    if (result && result->failed) {
+        result.reset();
     }
+    request_selected_task();
+    display_result();
+}
+
+void ImageSelectionWindow::request_selected_task() {
+    if (!showing_annotation_ && selected_task_ && !running_task_ && !task_results_[task_index(*selected_task_)]) {
+        emit task_requested(*selected_task_, preview_->image());
+    }
+}
+
+void ImageSelectionWindow::begin_task(DesktopTask task) {
+    running_task_ = task;
+    display_result();
 }
 
 void ImageSelectionWindow::show_busy() {
-    status_->setText(tr("已有任务正在处理，请完成后再试。"));
-    status_->show();
+    if (selected_task_) {
+        task_results_[task_index(*selected_task_)] = TaskResult{
+            tr("已有任务正在处理"), tr("当前任务结束后，可再次点击右上角重试。"), {}, 0, true
+        };
+    }
 }
 
-void ImageSelectionWindow::show_result(const QString &title, const QString &text, const QImage &translated, qsizetype skipped) {
-    if (!translated.isNull()) {
-        draft_ = translated;
-        draft_label_ = tr("译图");
-        draft_skipped_ = skipped;
+void ImageSelectionWindow::show_result(DesktopTask task, const QString &title, const QString &text,
+                                       const QImage &translated, qsizetype skipped, bool failed) {
+    running_task_.reset();
+    task_results_[task_index(task)] = TaskResult{title, text, translated, skipped, failed};
+    if (task == DesktopTask::translate_image && !failed) {
+        task_results_[task_index(DesktopTask::translate_text)] = TaskResult{tr("翻译结果"), text, {}, 0, false};
     }
-    display_result(translated.isNull() ? title : tr("译图草稿"), text, translated.isNull());
+    request_selected_task();
+    display_result();
 }
 
 void ImageSelectionWindow::annotate() {
     open_annotation_window(preview_->image(), this, [this](QImage marked) {
-        draft_ = std::move(marked);
-        draft_label_ = tr("标注图");
-        draft_skipped_ = 0;
-        display_result(tr("标注草稿"), {}, false);
+        annotation_ = std::move(marked);
+        showing_annotation_ = true;
+        display_result();
     });
 }
 
+const QImage &ImageSelectionWindow::visible_draft() const {
+    static const QImage empty;
+    if (showing_annotation_) {
+        return annotation_;
+    }
+    if (selected_task_) {
+        const auto &result = task_results_[task_index(*selected_task_)];
+        if (result) {
+            return result->image;
+        }
+    }
+    return empty;
+}
+
 void ImageSelectionWindow::stage_draft() {
-    if (processing_ || draft_.isNull()) {
+    if (running_task_ || visible_draft().isNull()) {
         return;
     }
     reference_versions_.resize(reference_index_ + 1);
-    reference_versions_.push_back(std::move(draft_));
-    draft_ = {};
+    reference_versions_.push_back(visible_draft());
     ++reference_index_;
-    clear_result();
     apply_reference_version(tr("已暂存为参考图"));
 }
 
 void ImageSelectionWindow::discard_result() {
-    if (processing_ || result_->isHidden()) {
+    if (result_->isHidden()) {
         return;
     }
-    draft_ = {};
-    draft_label_.clear();
-    draft_skipped_ = 0;
-    clear_result();
-    status_->hide();
-    update_reference_actions();
+    if (showing_annotation_) {
+        annotation_ = {};
+    } else if (selected_task_) {
+        task_results_[task_index(*selected_task_)].reset();
+    }
+    selected_task_.reset();
+    showing_annotation_ = false;
+    display_result();
 }
 
 void ImageSelectionWindow::apply_reference_version(const QString &message) {
+    reset_results();
     const auto &image = reference_versions_[reference_index_];
     const bool reset_view = preview_->image().size() != image.size();
     preview_->set_image(image);
@@ -254,46 +333,78 @@ void ImageSelectionWindow::apply_reference_version(const QString &message) {
 }
 
 void ImageSelectionWindow::update_reference_actions() {
-    discard_->setText(draft_.isNull() ? tr("关闭结果") : tr("丢弃草稿"));
+    const bool processing = running_task_.has_value();
+    const bool has_reference = !preview_->image().isNull();
+    choose_->setEnabled(!processing);
+    paste_->setEnabled(!processing);
+    actions_->setEnabled(!processing && has_reference);
+    for (std::size_t i = 0; i < task_buttons_.size(); ++i) {
+        task_buttons_[i]->setEnabled(has_reference);
+        task_buttons_[i]->setChecked(!showing_annotation_ && selected_task_ && task_index(*selected_task_) == i);
+    }
+    annotation_button_->setVisible(!annotation_.isNull());
+    annotation_button_->setChecked(showing_annotation_);
+    const bool has_draft = !visible_draft().isNull();
+    discard_->setText(has_draft ? tr("丢弃草稿") : tr("关闭结果"));
     discard_->setVisible(!result_->isHidden());
-    discard_->setEnabled(!processing_);
-    stage_->setVisible(!draft_.isNull());
-    stage_->setEnabled(!processing_ && !draft_.isNull());
-    undo_stage_->setEnabled(!processing_ && reference_index_ > 0);
-    redo_stage_->setEnabled(!processing_ && reference_index_ + 1 < reference_versions_.size());
+    discard_->setEnabled(!progress_->isVisible());
+    stage_->setVisible(has_draft);
+    stage_->setEnabled(!processing && has_draft);
+    undo_stage_->setEnabled(!processing && reference_index_ > 0);
+    redo_stage_->setEnabled(!processing && reference_index_ + 1 < reference_versions_.size());
 }
 
-void ImageSelectionWindow::display_result(const QString &title, const QString &text, bool show_text) {
+void ImageSelectionWindow::display_result() {
     const bool first_result = result_->isHidden();
     const auto previous_sizes = splitter_->sizes();
     clear_result();
-    set_processing(false);
-    result_view_ = create_result_view(*this, text, preview_->image(), draft_, draft_.isNull() ? 0 : draft_skipped_,
-                                      preview_, draft_label_);
-    status_->setText(result_view_.notice.isEmpty() ? title : title + "  ·  " + result_view_.notice);
-    status_->show();
-    if (result_view_.navigation) {
-        header_->addWidget(result_view_.navigation);
-        if (show_text && result_view_.text_tab >= 0) {
-            result_view_.navigation->setCurrentIndex(result_view_.text_tab);
+    status_->hide();
+    if (showing_annotation_) {
+        result_view_ = create_result_view(*this, {}, preview_->image(), annotation_, 0, preview_);
+        status_->setText(tr("标注草稿"));
+    } else if (selected_task_) {
+        const auto &result = task_results_[task_index(*selected_task_)];
+        if (result) {
+            const auto text = result->image.isNull() ? result->text : QString{};
+            result_view_ = create_result_view(*this, text, preview_->image(), result->image, result->skipped, preview_);
+            status_->setText(result->image.isNull() ? result->title : tr("译图草稿"));
+        } else if (running_task_) {
+            progress_label_->setText(*running_task_ == *selected_task_ ? task_progress_title(*selected_task_)
+                                                                      : tr("等待当前任务完成…"));
+            progress_->show();
         }
     }
-    status_row_->insertWidget(1, result_view_.actions);
-    result_layout_->addWidget(result_view_.content);
-    result_->show();
-    if (first_result) {
+    if (result_view_.content) {
+        if (!result_view_.notice.isEmpty()) {
+            status_->setText(status_->text() + "  ·  " + result_view_.notice);
+        }
+        status_->show();
+        status_row_->insertWidget(1, result_view_.actions);
+        result_layout_->addWidget(result_view_.content, 1);
+    }
+    const bool show_panel = result_view_.content || !progress_->isHidden();
+    result_->setVisible(show_panel);
+    if (show_panel && first_result) {
         const int half = splitter_->width() / 2;
         splitter_->setSizes({half, half});
-    } else {
+    } else if (show_panel) {
         splitter_->setSizes(previous_sizes);
     }
     update_reference_actions();
 }
 
 void ImageSelectionWindow::clear_result() {
+    progress_->hide();
     delete result_view_.actions;
     delete result_view_.navigation;
     delete result_view_.content;
     result_view_ = {};
-    result_->hide();
+}
+
+void ImageSelectionWindow::reset_results() {
+    task_results_ = {};
+    selected_task_.reset();
+    annotation_ = {};
+    showing_annotation_ = false;
+    display_result();
 }

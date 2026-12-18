@@ -2,7 +2,9 @@
 
 #include <QWidget>
 
+#include <array>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 #include "result_window.h"
@@ -10,7 +12,6 @@
 class ImagePreview;
 class QHBoxLayout;
 class QLabel;
-class QProgressBar;
 class QPushButton;
 class QShortcut;
 class QSplitter;
@@ -22,14 +23,23 @@ class ImageSelectionWindow final : public QWidget {
 public:
     ImageSelectionWindow();
     void load_image(const QString &path);
-    void set_processing(bool processing, const QString &message = {});
-    void show_result(const QString &title, const QString &text, const QImage &translated, qsizetype skipped);
+    void begin_task(DesktopTask task);
+    void show_result(DesktopTask task, const QString &title, const QString &text, const QImage &translated,
+                     qsizetype skipped, bool failed = false);
     void show_busy();
 
 signals:
     void task_requested(DesktopTask task, const QImage &image);
 
 private:
+    struct TaskResult {
+        QString title;
+        QString text;
+        QImage image;
+        qsizetype skipped = 0;
+        bool failed = false;
+    };
+
     void choose_file();
     void paste_image();
     void set_reference(QImage image, const QString &name, const QString &source_path = {});
@@ -38,31 +48,38 @@ private:
     void discard_result();
     void apply_reference_version(const QString &message);
     void update_reference_actions();
-    void display_result(const QString &title, const QString &text, bool show_text);
+    void select_task(DesktopTask task);
+    void request_selected_task();
+    void display_result();
     void clear_result();
+    void reset_results();
+    const QImage &visible_draft() const;
 
     ImagePreview *preview_;
     QPushButton *choose_;
     QPushButton *paste_;
     QLabel *filename_;
     QLabel *status_;
-    QProgressBar *progress_;
+    QWidget *progress_;
+    QLabel *progress_label_;
     QWidget *actions_;
     QPushButton *discard_;
     QPushButton *stage_;
+    QPushButton *annotation_button_;
     QShortcut *undo_stage_;
     QShortcut *redo_stage_;
     QSplitter *splitter_;
     QWidget *result_;
-    QHBoxLayout *header_;
     QHBoxLayout *status_row_;
     QVBoxLayout *result_layout_;
     ResultView result_view_;
     std::vector<QImage> reference_versions_;
     std::size_t reference_index_ = 0;
     QString save_suggestion_;
-    QImage draft_;
-    QString draft_label_;
-    qsizetype draft_skipped_ = 0;
-    bool processing_ = false;
+    std::array<QPushButton *, 3> task_buttons_;
+    std::array<std::optional<TaskResult>, 3> task_results_;
+    std::optional<DesktopTask> selected_task_;
+    std::optional<DesktopTask> running_task_;
+    QImage annotation_;
+    bool showing_annotation_ = false;
 };

@@ -340,6 +340,9 @@ void test_image_selection() {
     expect(window && window->isWindow() && window->windowTitle().contains(QStringLiteral("图片工作台")),
            "the image workspace did not open an independent window");
     auto *recognize = panel_button(*window, QStringLiteral("识别"));
+    auto *text_tab = panel_button(*window, QStringLiteral("译文"));
+    auto *image_tab = panel_button(*window, QStringLiteral("译图"));
+    auto *choose = panel_button(*window, QStringLiteral("选择图片…"));
     expect(!recognize->isEnabled(), "recognition was available without an image");
     QTimer::singleShot(0, window, [&] {
         if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
@@ -355,37 +358,44 @@ void test_image_selection() {
     settings.detector = directory.filePath("missing-detector.onnx");
     settings.save();
     recognize->click();
-    auto *progress = window->findChild<QProgressBar *>();
-    const auto *status = window->findChild<QLabel *>("imageSelectionStatus");
-    expect(!recognize->isEnabled() && window->isVisible() && progress && progress->isVisible() &&
-           status && status->text() == QStringLiteral("正在识别"), "workbench did not display inline progress");
+    auto *progress = window->findChild<QWidget *>("imageSelectionProgress");
+    auto *splitter = window->findChild<QSplitter *>();
+    expect(!choose->isEnabled() && recognize->isChecked() && window->isVisible() &&
+           progress && progress->isVisible() && splitter->widget(1)->isAncestorOf(progress),
+           "workbench did not display progress in the right pane");
+    image_tab->click();
+    expect(image_tab->isChecked() && progress->isVisible() &&
+           progress->findChild<QLabel *>()->text() == QStringLiteral("等待当前任务完成…"),
+           "switching tasks during recognition did not leave the requested page waiting");
     QEventLoop loop;
     QTimer poll;
     QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
-        if (recognize->isEnabled()) loop.quit();
+        if (choose->isEnabled()) loop.quit();
     });
     poll.start(20);
     QTimer::singleShot(3000, &loop, &QEventLoop::quit);
     loop.exec();
     auto *result = window->findChild<QPlainTextEdit *>();
-    expect(recognize->isEnabled() && !progress->isVisible() && result && result->toPlainText().contains("missing-detector.onnx"),
-           "recognition failure did not appear inside the image selection window");
+    expect(choose->isEnabled() && image_tab->isChecked() && !progress->isVisible() &&
+           result && result->toPlainText().contains("missing-detector.onnx"),
+           "switching tasks did not complete the requested page in the workbench");
 
     QImage translated(image.size(), QImage::Format_RGB32);
     translated.fill(Qt::red);
-    window->show_result(QStringLiteral("翻译结果"), "translated text", translated, 0);
-    auto *navigation = window->findChild<QTabBar *>();
-    auto *splitter = window->findChild<QSplitter *>();
+    const auto show_translation = [&](const QString &text, const QImage &draft) {
+        window->show_result(DesktopTask::translate_image, QStringLiteral("翻译结果"), text, draft, 0);
+        image_tab->click();
+    };
+    show_translation("translated text", translated);
     const auto previews = window->findChildren<ImagePreview *>();
-    expect(navigation && splitter && previews.size() == 2, "translated image could not be compared with the original");
-    expect(navigation->count() == 2 && navigation->tabText(0) == QStringLiteral("译图") &&
-           navigation->tabText(1) == QStringLiteral("译文"), "the right draft included a redundant original image tab");
+    expect(previews.size() == 2 && image_tab->isChecked() && !window->findChild<QTabBar *>(),
+           "the translated image did not open under the top-level task controls");
     auto *original = qobject_cast<ImagePreview *>(splitter->widget(0));
     auto *comparison = splitter->widget(1)->findChild<ImagePreview *>();
     expect(original && comparison, "original and translated canvases are missing");
     splitter->setSizes({530, 290});
     QApplication::processEvents();
-    expect(navigation->mapToGlobal(QPoint(0, navigation->height())).y() <= original->mapToGlobal(QPoint()).y() &&
+    expect(image_tab->mapToGlobal(QPoint(0, image_tab->height())).y() <= original->mapToGlobal(QPoint()).y() &&
            original->mapToGlobal(QPoint()).y() == comparison->mapToGlobal(QPoint()).y() &&
            original->height() == comparison->height(), "result controls reduced or misaligned the comparison canvas");
 
@@ -420,10 +430,14 @@ void test_image_selection() {
     QApplication::sendEvent(comparison, &move);
     QApplication::sendEvent(comparison, &release);
     expect(same_region() && sample(*comparison, center) != before_pan, "panning the comparison did not move the original");
-    navigation->setCurrentIndex(1);
-    expect(!comparison->isVisible(), "transcript selection did not replace the right image");
-    navigation->setCurrentIndex(0);
-    expect(comparison->isVisible() && same_region() && comparison->image().pixelColor(0, 0) == QColor(Qt::red),
+    text_tab->click();
+    auto *transcript = splitter->widget(1)->findChild<QPlainTextEdit *>();
+    expect(transcript && transcript->toPlainText() == "translated text" && !progress->isVisible(),
+           "the translated image's transcript did not open from cache");
+    image_tab->click();
+    QApplication::processEvents();
+    comparison = splitter->widget(1)->findChild<ImagePreview *>();
+    expect(comparison && comparison->isVisible() && same_region() && comparison->image().pixelColor(0, 0) == QColor(Qt::red),
            "returning to the translated image did not restore the comparison");
     QWheelEvent zoom_out(center, comparison->mapToGlobal(center), QPoint(), QPoint(0, -360), Qt::NoButton,
                          Qt::NoModifier, Qt::NoScrollPhase, false);
@@ -494,12 +508,12 @@ void test_image_selection() {
     expect(original->image() == translated, "redo did not advance to the next version");
     QImage replacement(image.size(), QImage::Format_RGB32);
     replacement.fill(Qt::green);
-    window->show_result(QStringLiteral("翻译结果"), "another translation", replacement, 0);
+    show_translation("another translation", replacement);
     stage->click();
     reference_shortcut(Qt::Key_Y);
     expect(original->image() == replacement, "staging a new draft after undo did not discard the old redo history");
 
-    window->show_result(QStringLiteral("翻译结果"), "discarded translation", translated, 0);
+    show_translation("discarded translation", translated);
     QApplication::processEvents();
     const int compared_width = original->width();
     auto *discard = panel_button(*window, QStringLiteral("丢弃草稿"));
@@ -514,7 +528,8 @@ void test_image_selection() {
     reference_shortcut(Qt::Key_Y);
     expect(original->image() == replacement, "discarding a draft removed the redo version");
 
-    window->show_result(QStringLiteral("识别结果"), "temporary OCR text", {}, 0);
+    window->show_result(DesktopTask::recognize, QStringLiteral("识别结果"), "temporary OCR text", {}, 0);
+    recognize->click();
     expect(!stage->isVisible() && panel_button(*window, QStringLiteral("关闭结果"))->isVisible(),
            "discarded draft returned when displaying an OCR result");
     discard->click();
@@ -540,7 +555,7 @@ void test_image_selection() {
                "Ctrl+C did not copy the selected screenshot pixels");
         expect(!capture.isVisible(), "copying did not dismiss the screenshot overlay");
 
-        window->show_result(QStringLiteral("翻译结果"), "translated text", translated, 0);
+        show_translation("translated text", translated);
         window->activateWindow();
         QApplication::processEvents();
         QKeyEvent paste(QEvent::KeyPress, Qt::Key_V, Qt::ControlModifier);
