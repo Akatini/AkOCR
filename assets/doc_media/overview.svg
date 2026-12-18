@@ -1,83 +1,54 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="500" viewBox="0 0 1120 500" role="img" aria-labelledby="title description">
-  <title id="title">ak_ocr OCR 与图片处理流程</title>
-  <desc id="description">图片由本地模型、云端 OCR 或多模态模型识别，统一结果可用于文字输出、翻译、描框和图片文字替换。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="318" viewBox="0 0 1080 318" role="img" aria-labelledby="title description">
+  <title id="title">ak_ocr 产品总览</title>
+  <desc id="description">多屏截图与图片工作台是两个入口。截图可以直接标注或贴图，也可以识别和翻译。工作台支持原图与结果对照，并可暂存和保存图片。</desc>
   <defs>
-    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#f8fbff"/>
-      <stop offset="1" stop-color="#eef4fc"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#3478df"/>
-      <stop offset="1" stop-color="#6aa4f5"/>
-    </linearGradient>
-    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
-      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#193b68" flood-opacity="0.09"/>
-    </filter>
-    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#8da5c7"/>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0l8 4-8 4z" fill="#7998c9"/>
     </marker>
   </defs>
-
-  <rect width="1120" height="500" rx="24" fill="url(#background)"/>
-  <circle cx="1060" cy="35" r="110" fill="#dfeafb" opacity="0.55"/>
-  <circle cx="80" cy="460" r="130" fill="#e5eefb" opacity="0.7"/>
-  <text x="56" y="68" fill="#18365c" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="25" font-weight="700">从图片识别到可编辑结果</text>
-  <text x="56" y="98" fill="#647b99" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="14">桌面操作与 C++ 接口共用 OCR 和图片处理能力</text>
-
-  <g filter="url(#shadow)">
-    <rect x="48" y="166" width="174" height="206" rx="18" fill="#ffffff" stroke="#dce6f3"/>
-    <rect x="70" y="192" width="130" height="92" rx="10" fill="#edf3fb"/>
-    <rect x="84" y="206" width="43" height="12" rx="3" fill="#8fb4ed"/>
-    <rect x="84" y="228" width="101" height="6" rx="3" fill="#aebfd5"/>
-    <rect x="84" y="242" width="85" height="6" rx="3" fill="#aebfd5"/>
-    <rect x="84" y="256" width="93" height="6" rx="3" fill="#aebfd5"/>
-    <text x="135" y="321" text-anchor="middle" fill="#24466f" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="16" font-weight="600">图片输入</text>
-    <text x="135" y="346" text-anchor="middle" fill="#7890ad" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12">截图 · 文件 · 剪贴板</text>
+  <rect x="1" y="1" width="1078" height="316" rx="22" fill="#f3f7fd" stroke="#dbe5f3"/>
+  <g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif" fill="#152e4f">
+    <text x="36" y="48" font-size="25" font-weight="700">从截图到译图</text>
+    <g fill="#fff" stroke="#d3e0f2">
+      <rect x="36" y="76" width="310" height="86" rx="13"/>
+      <rect x="36" y="190" width="310" height="86" rx="13"/>
+      <rect x="448" y="76" width="262" height="86" rx="13"/>
+      <rect x="764" y="76" width="280" height="86" rx="13"/>
+      <rect x="448" y="190" width="596" height="86" rx="13"/>
+    </g>
+    <g fill="none" stroke="#7998c9" stroke-width="2" marker-end="url(#arrow)">
+      <path d="M356 116H437"/>
+      <path d="M720 116H753"/>
+      <path d="M356 232H437"/>
+      <path d="M356 140H391Q401 140 401 150V202Q401 212 411 212H437"/>
+    </g>
+    <g fill="#e7f0ff">
+      <rect x="52" y="96" width="46" height="46" rx="10"/>
+      <rect x="52" y="210" width="46" height="46" rx="10"/>
+      <rect x="464" y="96" width="46" height="46" rx="10"/>
+      <rect x="780" y="96" width="46" height="46" rx="10"/>
+      <rect x="464" y="210" width="46" height="46" rx="10"/>
+    </g>
+    <g stroke="#2965be" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M63 105h17v13H63z M70 118v4 M66 122h9 M83 111h6v18H73v-4"/>
+      <path d="M62 220h26v24H62z M64 239l7-8 5 5 4-3 6 6"/>
+      <path d="M475 128l3-7 13-13 5 5-13 13z M488 111l5 5"/>
+      <path d="M793 106h20l-4 5v8l5 4h-22l5-4v-8z M803 123v10"/>
+      <path d="M475 222h24 M475 229h17 M475 236h24 M475 243h17"/>
+    </g>
+    <g font-size="19" font-weight="700">
+      <text x="112" y="113">多屏截图</text>
+      <text x="112" y="227">图片工作台</text>
+      <text x="524" y="113">选区内标注</text>
+      <text x="840" y="113">悬浮贴图</text>
+      <text x="524" y="227">识别、译文和译图</text>
+    </g>
+    <g font-size="14" fill="#435d7c">
+      <text x="112" y="139">Ctrl+Alt+A · 在任意显示器框选</text>
+      <text x="112" y="253">打开图片或 Ctrl+V 粘贴</text>
+      <text x="524" y="139">画笔、矩形、箭头、橡皮擦</text>
+      <text x="840" y="139">滚轮缩放 · 右键标注</text>
+      <text x="524" y="253">划选文字翻译 · 把译文贴回原位置 · 在工作台对照保存</text>
+    </g>
   </g>
-
-  <path d="M 232 269 H 278" fill="none" stroke="#8da5c7" stroke-width="2.5" marker-end="url(#arrow)"/>
-
-  <g filter="url(#shadow)">
-    <rect x="294" y="145" width="274" height="248" rx="18" fill="#ffffff" stroke="#dce6f3"/>
-    <text x="431" y="178" text-anchor="middle" fill="#24466f" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="16" font-weight="600">OCR 引擎</text>
-    <rect x="320" y="198" width="222" height="47" rx="10" fill="#f2f6fc"/>
-    <circle cx="342" cy="221" r="7" fill="#4382dc"/>
-    <text x="361" y="226" fill="#385979" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="14">本地 ONNX 模型</text>
-    <rect x="320" y="256" width="222" height="47" rx="10" fill="#f2f6fc"/>
-    <circle cx="342" cy="279" r="7" fill="#50a88c"/>
-    <text x="361" y="284" fill="#385979" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="14">云端 OCR 服务</text>
-    <rect x="320" y="314" width="222" height="47" rx="10" fill="#f2f6fc"/>
-    <circle cx="342" cy="337" r="7" fill="#9a7bd0"/>
-    <text x="361" y="342" fill="#385979" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="14">多模态视觉模型</text>
-  </g>
-
-  <path d="M 578 269 H 620" fill="none" stroke="#8da5c7" stroke-width="2.5" marker-end="url(#arrow)"/>
-
-  <g filter="url(#shadow)">
-    <rect x="637" y="166" width="192" height="206" rx="18" fill="#ffffff" stroke="#dce6f3"/>
-    <rect x="661" y="194" width="144" height="103" rx="10" fill="#f3f7fc"/>
-    <path d="M 676 215 H 782 M 676 233 H 766 M 676 251 H 786 M 676 269 H 753" fill="none" stroke="#a7b9d0" stroke-width="5" stroke-linecap="round"/>
-    <rect x="673" y="208" width="57" height="14" rx="3" fill="none" stroke="#4a8ae5" stroke-width="2"/>
-    <rect x="673" y="244" width="116" height="14" rx="3" fill="none" stroke="#4a8ae5" stroke-width="2"/>
-    <text x="733" y="328" text-anchor="middle" fill="#24466f" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="16" font-weight="600">统一识别结果</text>
-    <text x="733" y="351" text-anchor="middle" fill="#7890ad" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12">文字 · 顺序 · 可用坐标</text>
-  </g>
-
-  <path d="M 840 269 H 878" fill="none" stroke="#8da5c7" stroke-width="2.5" marker-end="url(#arrow)"/>
-
-  <g filter="url(#shadow)">
-    <rect x="895" y="145" width="181" height="248" rx="18" fill="#ffffff" stroke="#dce6f3"/>
-    <text x="985" y="178" text-anchor="middle" fill="#24466f" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="16" font-weight="600">处理与输出</text>
-    <rect x="917" y="198" width="137" height="36" rx="9" fill="#edf4ff"/>
-    <text x="985" y="221" text-anchor="middle" fill="#386baa" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13">识别 · 描框</text>
-    <rect x="917" y="244" width="137" height="36" rx="9" fill="#edf7f3"/>
-    <text x="985" y="267" text-anchor="middle" fill="#37836e" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13">上下文翻译</text>
-    <rect x="917" y="290" width="137" height="36" rx="9" fill="#f4f0fb"/>
-    <text x="985" y="313" text-anchor="middle" fill="#785ca9" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="13">文字替换 · 译图</text>
-    <text x="985" y="358" text-anchor="middle" fill="#7890ad" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12">桌面应用 · C++ API</text>
-  </g>
-
-  <rect x="48" y="429" width="1028" height="1" fill="#dce6f3"/>
-  <circle cx="59" cy="458" r="5" fill="url(#accent)"/>
-  <text x="74" y="463" fill="#7086a2" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12">本地优先 · 多供应商 · 可复用接口</text>
 </svg>
