@@ -13,7 +13,6 @@
 #include <QCursor>
 #include <QDialog>
 #include <QMessageBox>
-#include <QPainter>
 #include <QScreen>
 #include <QTimer>
 #include <QWindow>
@@ -21,20 +20,6 @@
 #include <utility>
 
 namespace {
-
-QIcon tray_icon() {
-    QPixmap pixmap(32, 32);
-    pixmap.fill(Qt::transparent);
-    QPainter painter(&pixmap);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor("#286ed8"));
-    painter.drawRoundedRect(QRectF(1, 1, 30, 30), 8, 8);
-    painter.setPen(QPen(Qt::white, 2.5));
-    painter.drawRoundedRect(QRectF(8, 9, 16, 14), 3, 3);
-    painter.drawLine(QPointF(12, 16), QPointF(20, 16));
-    return QIcon(pixmap);
-}
 
 // Raw Input reports both sides of Ctrl and Alt under the same virtual key.
 unsigned int chord_virtual_key(const RAWKEYBOARD &key) {
@@ -50,7 +35,7 @@ unsigned int chord_virtual_key(const RAWKEYBOARD &key) {
 } // namespace
 
 DesktopApp::DesktopApp() {
-    tray_.setIcon(tray_icon());
+    tray_.setIcon(QApplication::windowIcon());
     task_status_ = tray_menu_.addAction(QString{});
     task_status_->setEnabled(false);
     task_status_->setVisible(false);
