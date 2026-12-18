@@ -17,6 +17,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QNetworkProxy>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
@@ -2119,6 +2120,110 @@ Result run_job(DesktopJobs &jobs, const QImage &image, DesktopTask task, const D
     return result;
 }
 
+void capture_readme_screens(const QString &project_path) {
+    const QDir project(project_path);
+    const QDir media(project.filePath("assets/doc_media"));
+    QImage card(608, 300, QImage::Format_RGB32);
+    card.fill(QColor("#ffffff"));
+    QPainter card_painter(&card);
+    card_painter.setRenderHint(QPainter::TextAntialiasing);
+    card_painter.setPen(QColor("#203450"));
+    QFont heading("Segoe UI");
+    heading.setPixelSize(34);
+    heading.setBold(true);
+    card_painter.setFont(heading);
+    card_painter.drawText(44, 78, "Release checklist");
+    card_painter.fillRect(44, 104, 520, 2, QColor("#d6e3f4"));
+    QFont body("Segoe UI");
+    body.setPixelSize(25);
+    card_painter.setFont(body);
+    card_painter.drawText(44, 152, "1. Run the tests.");
+    card_painter.drawText(44, 204, "2. Review the changes.");
+    card_painter.drawText(44, 256, "3. Publish the new version.");
+    card_painter.end();
+
+    {
+        QImage background(1000, 436, QImage::Format_RGB32);
+        background.fill(QColor("#f1f5fb"));
+        QPainter painter(&background);
+        painter.fillRect(72, 24, 856, 344, QColor("#e6edf7"));
+        const QPoint image_origin(196, 46);
+        painter.drawImage(image_origin, card);
+        painter.end();
+
+        CaptureOverlay overlay(*QApplication::primaryScreen(), background);
+        overlay.setAttribute(Qt::WA_DeleteOnClose, false);
+        overlay.setGeometry(0, 0, background.width(), background.height());
+        overlay.show();
+        drag_widget(overlay, image_origin, image_origin + QPoint(card.width() - 1, card.height() - 1));
+        auto *capture_toolbar = overlay.findChild<CapturePanel *>();
+        expect(capture_toolbar, "the capture demo toolbar did not open");
+        panel_button(*capture_toolbar, QStringLiteral("标注"))->click();
+        auto *editor = overlay.findChild<QWidget *>("captureAnnotation");
+        expect(editor, "the capture demo annotation editor did not open");
+        auto *canvas = editor->findChild<QWidget *>("annotationCanvas");
+        auto *toolbar = editor->findChild<QWidget *>("captureAnnotationToolbar");
+        expect(canvas && toolbar, "the capture demo annotation controls are missing");
+        auto *tools = toolbar->findChild<QComboBox *>();
+        auto *width = toolbar->findChild<QSlider *>("annotationWidth");
+        expect(tools && width, "the capture demo tool picker is missing");
+        tools->setCurrentText(QStringLiteral("矩形"));
+        width->setValue(3);
+        drag_widget(*canvas, {28, 174}, {333, 218});
+        tools->setCurrentText(QStringLiteral("箭头"));
+        drag_widget(*canvas, {440, 151}, {350, 195});
+        tools->setCurrentText(QStringLiteral("画笔"));
+        QApplication::processEvents();
+        expect(overlay.grab().save(media.filePath("capture-annotation.png")), "could not save the capture demo");
+    }
+
+    const QTemporaryDir source;
+    expect(source.isValid(), "cannot create a temporary demo source directory");
+    const auto image_path = source.filePath("release-checklist.png");
+    expect(card.save(image_path), "cannot save the demo source image");
+    auto settings = DesktopSettings::load();
+    settings.backend = DesktopOcrBackend::local;
+    settings.device = OcrExecutionProvider::cpu;
+    settings.detector = project.filePath("assets/models/PP-OCRv5_server_det_infer.onnx");
+    settings.recognizer = project.filePath("assets/models/PP-OCRv5_server_rec_infer.onnx");
+    settings.dictionary = project.filePath("assets/models/ppocrv5_dict.txt");
+    settings.language = QStringLiteral("简体中文");
+    settings.translation = {17861,
+                            project.filePath("assets/models/translation/Hy-MT3-1.8B-Q4_K_M.gguf")};
+    DesktopJobs jobs;
+    ImageSelectionWindow workbench;
+    workbench.resize(1080, 432);
+    workbench.show();
+    workbench.load_image(image_path);
+    QEventLoop loop;
+    bool completed = false;
+    QString error;
+    QObject::connect(&workbench, &ImageSelectionWindow::task_requested, &loop,
+                     [&](DesktopTask task, const QImage &image) {
+        expect(jobs.submit(image, task, settings), "cannot launch the demo translation");
+        workbench.begin_task(task);
+    });
+    QObject::connect(&jobs, &DesktopJobs::completed, &loop,
+                     [&](const QString &text, const QString &failure, const QImage &image, qsizetype skipped) {
+        completed = !image.isNull();
+        error = failure;
+        if (completed) {
+            workbench.show_result(DesktopTask::translate_image, QStringLiteral("翻译结果"), text, image, skipped);
+        }
+        QTextStream(stdout) << text << "\nSkipped: " << skipped << Qt::endl;
+        loop.quit();
+    });
+    panel_button(workbench, QStringLiteral("译图"))->click();
+    QTimer::singleShot(90000, &loop, &QEventLoop::quit);
+    loop.exec();
+    if (!error.isEmpty()) {
+        throw std::runtime_error(error.toStdString());
+    }
+    expect(completed, "the real demo translation did not complete");
+    QApplication::processEvents();
+    expect(workbench.grab().save(media.filePath("image-workbench.png")), "could not save the workbench demo");
+}
+
 } // namespace
 
 int main(int argc, char **argv) try {
@@ -2132,6 +2237,10 @@ int main(int argc, char **argv) try {
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_directory.path());
     QTextStream out(stdout);
     const auto args = app.arguments();
+    if (args.size() == 3 && args[1] == "--readme-screens") {
+        capture_readme_screens(args[2]);
+        return 0;
+    }
     if (args.size() == 2 && args[1] == "--pin-zoom") {
         test_pinned_image_controls(true);
         test_pinned_image_annotation(true);
