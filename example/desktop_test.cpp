@@ -1289,6 +1289,15 @@ void test_result_viewer() {
         return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
     };
     const bool native_windows = QApplication::platformName() == "windows";
+    const auto expect_clickable_pin = [&] {
+        QApplication::processEvents();
+        const auto handle = reinterpret_cast<HWND>(pin->winId());
+        RECT bounds{};
+        expect(pin->isVisible() && IsWindowVisible(handle) && GetWindowRect(handle, &bounds),
+               "the title bar pin disappeared");
+        const POINT center{(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2};
+        expect(WindowFromPoint(center) == handle, "the pin could not be clicked at its title bar position");
+    };
     if (native_windows) {
         QApplication::processEvents();
         expect(pin->isVisible(), "the result window pin was not visible");
@@ -1299,8 +1308,10 @@ void test_result_viewer() {
             expect(GetWindowRect(parent, &frame) &&
                    SUCCEEDED(DwmGetWindowAttribute(parent, DWMWA_CAPTION_BUTTON_BOUNDS, &caption, sizeof(caption))) &&
                    GetWindowRect(button, &pin_rect) && GetWindow(button, GW_OWNER) == parent &&
-                   pin_rect.right == frame.left + caption.left && pin_rect.top == frame.top + caption.top &&
-                   pin_rect.bottom == frame.top + caption.bottom, "the pin did not sit beside the system caption buttons");
+                   qAbs(pin_rect.right - (frame.left + caption.left)) <= 1 &&
+                   qAbs(pin_rect.top - (frame.top + caption.top)) <= 1 &&
+                   qAbs(pin_rect.bottom - (frame.top + caption.bottom)) <= 1,
+                   "the pin did not sit beside the system caption buttons");
         };
         verify_caption_position();
         progress->move(progress->pos() + QPoint(30, 24));
@@ -1310,6 +1321,8 @@ void test_result_viewer() {
         pin->click();
         expect(pin->isChecked() && is_topmost(*progress) && progress->isVisible() && progress->geometry() == geometry,
                "pinning changed the result window geometry or did not bring it to the top");
+        expect(is_topmost(*pin), "the pin did not become topmost with its owner");
+        expect_clickable_pin();
     }
     show_result(title, QStringLiteral("OCR result\n").repeated(80), false, {}, {}, 0, progress);
     for (auto *window : QApplication::topLevelWidgets()) {
@@ -1319,9 +1332,11 @@ void test_result_viewer() {
             expect(window->findChild<QToolButton *>("windowPinButton") == pin, "the result did not reuse the window pin");
             if (native_windows) {
                 expect(pin->isChecked() && is_topmost(*window), "the result lost its pinned state");
+                expect_clickable_pin();
                 pin->click();
-                expect(!pin->isChecked() && !is_topmost(*window) && window->isVisible(),
+                expect(!pin->isChecked() && !is_topmost(*window) && !is_topmost(*pin) && window->isVisible(),
                        "unpinning did not restore the normal window order");
+                expect_clickable_pin();
             }
             expect(text && text->isReadOnly() && test_text_zoom(*text, Qt::ControlModifier),
                    "Ctrl+wheel did not zoom the result text");

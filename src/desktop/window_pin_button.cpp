@@ -8,6 +8,15 @@
 #include <QPainterPath>
 #include <QSignalBlocker>
 
+namespace {
+
+bool set_topmost(HWND window, bool topmost) {
+    return SetWindowPos(window, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+} // namespace
+
 WindowPinButton::WindowPinButton(QWidget &window) : QToolButton(&window), owner_(window) {
     setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus | Qt::NoDropShadowWindowHint);
     setAttribute(Qt::WA_TranslucentBackground);
@@ -21,12 +30,15 @@ WindowPinButton::WindowPinButton(QWidget &window) : QToolButton(&window), owner_
     connect(&update_position_, &QTimer::timeout, this, &WindowPinButton::move_to_title_bar);
     window.installEventFilter(this);
     connect(this, &QToolButton::toggled, &window, [this, &window](bool pinned) {
-        // Update the native window order without hiding or moving the Qt window.
-        if (!SetWindowPos(reinterpret_cast<HWND>(window.winId()), pinned ? HWND_TOPMOST : HWND_NOTOPMOST,
-                          0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER)) {
+        const auto owner = reinterpret_cast<HWND>(window.winId());
+        if (!set_topmost(owner, pinned)) {
             const QSignalBlocker blocked(this);
             setChecked(!pinned);
             return;
+        }
+        // Keep the caption control above its owner in the same z-order band.
+        if (isVisible()) {
+            set_topmost(reinterpret_cast<HWND>(winId()), pinned);
         }
         setToolTip(pinned ? tr("取消窗口置顶") : tr("窗口置顶"));
     });
@@ -73,7 +85,6 @@ void WindowPinButton::move_to_title_bar() {
     RECT caption_buttons{};
     if (!GetWindowRect(window, &frame) ||
         FAILED(DwmGetWindowAttribute(window, DWMWA_CAPTION_BUTTON_BOUNDS, &caption_buttons, sizeof(caption_buttons)))) {
-        hide();
         return;
     }
     const int dpi = GetDpiForWindow(window);
@@ -81,7 +92,10 @@ void WindowPinButton::move_to_title_bar() {
     const int x = frame.left + caption_buttons.left - width;
     const int y = frame.top + caption_buttons.top;
     const int height = caption_buttons.bottom - caption_buttons.top;
-    if (height <= 0 || width <= 0 || x < frame.left + MulDiv(100, dpi, USER_DEFAULT_SCREEN_DPI)) {
+    if (height <= 0 || width <= 0) {
+        return;
+    }
+    if (x < frame.left + MulDiv(100, dpi, USER_DEFAULT_SCREEN_DPI)) {
         hide();
         return;
     }
@@ -92,6 +106,7 @@ void WindowPinButton::move_to_title_bar() {
     if (!isVisible()) {
         show();
         SetWindowPos(button, nullptr, x, y, width, height, flags);
+        set_topmost(button, isChecked());
     }
     update();
 }
