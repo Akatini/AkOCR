@@ -198,6 +198,13 @@ bool continues_block(const Row &previous, const Row &next) {
     // Close, similarly sized, aligned rows can be wraps. A short heading stays a separate block.
     const double shorter_height = std::min(height(a), height(b));
     const bool ends_cjk = ends_cjk_sentence(previous.text);
+    const double gap = static_cast<double>(b.top) - a.bottom;
+    const auto first = next.text.find_first_not_of(whitespace);
+    const bool starts_uppercase = first != std::string::npos && next.text[first] >= 'A' && next.text[first] <= 'Z';
+    // In widely spaced text, the next sentence can mark a paragraph even if OCR dropped a period.
+    if (gap >= line_height && (starts_uppercase || (!ends_cjk && ends_sentence(previous.text)))) {
+        return false;
+    }
     const bool ends_before_short_row = ends_cjk && width(b) < 0.55 * width(a);
     // The detector's boxes can cover a smaller fraction of ideographs than their line pitch.
     const double max_row_step = ends_cjk ? 3.9 : 3.35;
