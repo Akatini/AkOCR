@@ -2,7 +2,15 @@
 
 面向 Windows 的 OCR 与图片处理工具，提供桌面截图操作和可复用的 C++ 接口。
 
-![ak_ocr 功能概览](assets/doc_media/overview.svg)
+## 界面演示
+
+**图片工作台**并排显示原图和译图，可对照检查后将结果暂存到左侧。
+
+![图片工作台的原图与中文译图对照](assets/doc_media/image-workbench.png)
+
+**截图标注**可直接在选区里画框和箭头，完成后可复制或贴图。
+
+![截图选区中的矩形、箭头和标注工具条](assets/doc_media/capture-annotation.png)
 
 ## 功能
 
@@ -33,7 +41,7 @@ cmake --build build
 
 ## C++ 接口
 
-`OcrEngine` 提供本地、腾讯云和多模态识别入口。`OcrApplication` 在识别基础上提供整页翻译、描框和文字替换。详细调用方式见[对外接口说明](document/api/对外接口.md)。
+`OcrEngine` 提供本地、腾讯云和多模态识别入口。`OcrApplication` 在识别基础上提供整页翻译、描框和文字替换。[功能流程图](assets/doc_media/overview.svg) · [对外接口说明](document/api/对外接口.md)
 
 ## 项目结构
 
