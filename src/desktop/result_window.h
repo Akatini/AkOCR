@@ -4,6 +4,7 @@
 #include <QString>
 
 class ImagePreview;
+class DesktopJobs;
 class QDialog;
 class QTabBar;
 class QWidget;
@@ -24,4 +25,4 @@ QString image_translation_failure_message(bool has_text, qsizetype skipped);
 QDialog *show_task_progress(DesktopTask task);
 void show_result(const QString &title, const QString &text, bool activate,
                  const QImage &original = {}, const QImage &translated = {}, qsizetype skipped = 0,
-                 QDialog *window = nullptr);
+                 QDialog *window = nullptr, DesktopJobs *selection_jobs = nullptr);

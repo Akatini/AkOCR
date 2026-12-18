@@ -77,6 +77,11 @@ std::string post_completion(std::uint16_t port, std::string &payload) {
 } // namespace
 
 std::string LocalTranslationBackend::translate(const TranslationRequest &request) const {
+    auto payload = completion_payload(request);
+    return completion_text(post_completion(port_, payload));
+}
+
+std::string LocalTranslationBackend::completion_payload(const TranslationRequest &request) {
     std::string prompt;
     if (request.context.find_first_not_of(" \t\r\n") == std::string::npos) {
         prompt = u8"将以下文本翻译为" + request.target_language + u8"，只输出译文。\n\n";
@@ -87,13 +92,16 @@ std::string LocalTranslationBackend::translate(const TranslationRequest &request
                  u8"。只输出待翻译文本的译文，保留正文的信息和条件。\n\n【待翻译文本】\n" + request.text;
     }
 
-    auto payload = Json{
+    return Json{
         {"messages", Json::array({{{"role", "user"}, {"content", prompt}}})},
         {"temperature", 0},
         {"max_tokens", 1024},
     }.dump();
 
-    const auto response = Json::parse(post_completion(port_, payload));
+}
+
+std::string LocalTranslationBackend::completion_text(std::string_view body) {
+    const auto response = Json::parse(body);
     const auto &choice = response.at("choices").at(0);
     const auto finish_reason = choice.at("finish_reason").get<std::string>();
     if (finish_reason != "stop") {

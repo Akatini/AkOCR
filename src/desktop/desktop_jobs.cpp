@@ -3,6 +3,7 @@
 
 #include <QTemporaryDir>
 #include <QFileInfo>
+#include <QPointer>
 
 #include <stdexcept>
 #include <utility>
@@ -94,6 +95,31 @@ QString DesktopJobs::managed_alias_for(const DesktopTranslationSettings &options
         return managed_alias_;
     }
     return {};
+}
+
+void DesktopJobs::prepare_selection_translation(DesktopTranslationSettings options, QObject &context,
+                                                std::function<void(quint16, const QString &)> finished) {
+    if (busy_) {
+        finished(0, tr("后台任务正在使用翻译服务，请稍后重新选择文字。"));
+        return;
+    }
+    busy_ = true;
+    QMetaObject::invokeMethod(worker_, [this, options = std::move(options), context = QPointer<QObject>(&context),
+                                       finished = std::move(finished)] {
+        quint16 port = 0;
+        QString error;
+        try {
+            port = prepare_translation(options);
+        } catch (const std::exception &exception) {
+            error = QString::fromUtf8(exception.what());
+        }
+        QMetaObject::invokeMethod(this, [this, context, port, error, finished] {
+            busy_ = false;
+            if (context) {
+                finished(port, error);
+            }
+        });
+    });
 }
 
 bool DesktopJobs::check_translation_service(DesktopTranslationSettings options) {

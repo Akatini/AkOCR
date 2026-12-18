@@ -1625,6 +1625,83 @@ void test_service_status() {
     expect(wait_for_service_status(dialog, QStringLiteral("服务未就绪")), "stopped endpoint still showed as ready");
 }
 
+void test_selection_translation() {
+    QTcpServer endpoint;
+    expect(endpoint.listen(QHostAddress::LocalHost, 0), "could not start the test translation endpoint");
+    int requests = 0;
+    bool first_cancelled = false;
+    QObject::connect(&endpoint, &QTcpServer::newConnection, &endpoint, [&] {
+        auto *socket = endpoint.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+            const auto request = socket->peek(socket->bytesAvailable());
+            if (!request.contains("\r\n\r\n")) {
+                return;
+            }
+            QByteArray response;
+            if (request.startsWith("GET /health ")) {
+                response = R"({"status":"ok"})";
+            } else if (request.contains("First selection")) {
+                socket->readAll();
+                ++requests;
+                QObject::connect(socket, &QTcpSocket::disconnected, &endpoint, [&] { first_cancelled = true; });
+                return;
+            } else if (request.contains("Second selection")) {
+                ++requests;
+                response = R"({"choices":[{"finish_reason":"stop","message":{"content":"Latest translation"}}]})";
+            } else {
+                return;
+            }
+            socket->readAll();
+            socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " +
+                          QByteArray::number(response.size()) + "\r\n\r\n" + response);
+            socket->disconnectFromHost();
+        });
+    });
+
+    const auto settings = DesktopSettings::load();
+    auto local = settings;
+    local.translation.mode = DesktopTranslationMode::existing;
+    local.translation.existing_port = endpoint.serverPort();
+    local.save();
+    DesktopJobs jobs;
+    auto *window = show_task_progress(DesktopTask::recognize);
+    const QString original = "First selection\nSecond selection";
+    show_result(QStringLiteral("识别结果"), original, false, {}, {}, 0, window, &jobs);
+    QApplication::processEvents();
+    auto *splitter = window->findChild<QSplitter *>();
+    auto *source = splitter ? qobject_cast<QPlainTextEdit *>(splitter->widget(0)) : nullptr;
+    auto *panel = window->findChild<QWidget *>("selectionTranslation");
+    auto *loading = window->findChild<QWidget *>("selectionTranslationLoading");
+    auto *output = window->findChild<QPlainTextEdit *>("selectionTranslationText");
+    expect(source && panel && loading && output && panel->isHidden(), "selection translation did not start hidden");
+    const auto select = [&](int first, int last) {
+        auto cursor = source->textCursor();
+        cursor.setPosition(first);
+        cursor.setPosition(last, QTextCursor::KeepAnchor);
+        source->setTextCursor(cursor);
+    };
+    const auto wait_until = [](auto ready) {
+        QEventLoop loop;
+        QTimer poll;
+        QObject::connect(&poll, &QTimer::timeout, &loop, [&] { if (ready()) loop.quit(); });
+        poll.start(10);
+        QTimer::singleShot(2500, &loop, &QEventLoop::quit);
+        loop.exec();
+        return ready();
+    };
+    select(0, original.indexOf('\n'));
+    expect(panel->isVisible() && loading->isVisible() && output->isHidden(), "the selection did not show inline progress");
+    expect(wait_until([&] { return requests == 1; }), "first selection did not reach the translation service");
+    select(original.indexOf('\n') + 1, original.size());
+    expect(wait_until([&] { return first_cancelled && output->toPlainText() == "Latest translation"; }) &&
+           requests == 2 && !loading->isVisible(), "replacing the selection did not cancel the old request");
+    select(0, 0);
+    expect(panel->isHidden(), "clearing the selection did not hide the translation pane");
+    window->close();
+    settings.save();
+}
+
 void test_translation_service(const QString &model, int port) {
     DesktopTranslationSettings managed;
     managed.model = model;
@@ -1711,6 +1788,7 @@ int main(int argc, char **argv) try {
     test_pinned_image_annotation();
     test_pinned_image_glow();
     test_service_status();
+    test_selection_translation();
     test_restore_settings_from_tray();
     test_ocr_config_migration();
     test_ocr_settings();

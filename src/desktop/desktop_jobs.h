@@ -5,6 +5,7 @@
 #include <QThread>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 #include "desktop_settings.h"
@@ -22,6 +23,8 @@ public:
 
     bool submit(QImage image, DesktopTask task, DesktopSettings options);
     bool check_translation_service(DesktopTranslationSettings options);
+    void prepare_selection_translation(DesktopTranslationSettings options, QObject &context,
+                                       std::function<void(quint16, const QString &)> finished);
     QString managed_alias_for(const DesktopTranslationSettings &options) const;
 
 signals:

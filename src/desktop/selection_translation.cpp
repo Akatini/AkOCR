@@ -1,0 +1,139 @@
+#include "selection_translation.h"
+
+#include "desktop_jobs.h"
+#include "progress_spinner.h"
+#include "translation/engine.h"
+#include "translation/local_backend.h"
+#include "zoomable_text_edit.h"
+
+#include <QLabel>
+#include <QNetworkProxy>
+#include <QNetworkReply>
+#include <QSplitter>
+#include <QVBoxLayout>
+
+#include <exception>
+#include <utility>
+
+SelectionTranslation::SelectionTranslation(QPlainTextEdit &source, DesktopJobs &jobs, QWidget *parent)
+    : QWidget(parent), source_(source), jobs_(&jobs), loading_(new QWidget(this)),
+      output_(new ZoomableTextEdit({}, this)) {
+    setObjectName("selectionTranslation");
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->addWidget(new QLabel(tr("选区译文"), this));
+    auto *loading_layout = new QVBoxLayout(loading_);
+    loading_->setObjectName("selectionTranslationLoading");
+    loading_layout->addStretch();
+    loading_layout->addWidget(new ProgressSpinner(loading_), 0, Qt::AlignHCenter);
+    loading_layout->addWidget(new QLabel(tr("正在翻译…"), loading_), 0, Qt::AlignHCenter);
+    loading_layout->addStretch();
+    layout->addWidget(loading_, 1);
+    output_->setReadOnly(true);
+    output_->setObjectName("selectionTranslationText");
+    output_->setAccessibleName(tr("选区译文"));
+    layout->addWidget(output_, 1);
+    network_.setProxy(QNetworkProxy::NoProxy);
+    debounce_.setSingleShot(true);
+    debounce_.setInterval(220);
+    connect(&debounce_, &QTimer::timeout, this, &SelectionTranslation::translate_selection);
+    connect(&source_, &QPlainTextEdit::selectionChanged, this, &SelectionTranslation::selection_changed);
+}
+
+SelectionTranslation::~SelectionTranslation() {
+    cancel_request();
+}
+
+void SelectionTranslation::selection_changed() {
+    auto text = source_.textCursor().selectedText();
+    text.replace(QChar::ParagraphSeparator, '\n');
+    text.replace(QChar::LineSeparator, '\n');
+    text = text.trimmed();
+    if (text == selection_) {
+        return;
+    }
+    ++revision_;
+    debounce_.stop();
+    cancel_request();
+    selection_ = std::move(text);
+    if (selection_.isEmpty()) {
+        hide();
+        return;
+    }
+    output_->clear();
+    output_->hide();
+    loading_->show();
+    const bool opening = isHidden();
+    show();
+    if (opening) {
+        auto *splitter = qobject_cast<QSplitter *>(parentWidget());
+        if (splitter) {
+            splitter->setSizes({splitter->width() / 2, splitter->width() / 2});
+        }
+    }
+    debounce_.start();
+}
+
+void SelectionTranslation::translate_selection() {
+    if (preparing_ || !jobs_) {
+        return;
+    }
+    preparing_ = true;
+    const auto settings = DesktopSettings::load();
+    jobs_->prepare_selection_translation(settings.translation, *this,
+        [this, revision = revision_, language = settings.language](quint16 port, const QString &error) {
+            preparing_ = false;
+            if (revision != revision_) {
+                if (!selection_.isEmpty() && !debounce_.isActive()) {
+                    translate_selection();
+                }
+                return;
+            }
+            if (!error.isEmpty()) {
+                show_text(error);
+                return;
+            }
+            request_translation(port, language);
+        });
+}
+
+void SelectionTranslation::request_translation(quint16 port, const QString &language) {
+    try {
+        QNetworkRequest request(QUrl(QStringLiteral("http://127.0.0.1:%1/v1/chat/completions").arg(port)));
+        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        request.setTransferTimeout(60000);
+        const auto payload = LocalTranslationBackend::completion_payload({selection_.toStdString(), language.toStdString()});
+        reply_ = network_.post(request, QByteArray::fromStdString(payload));
+        connect(reply_, &QNetworkReply::finished, this, [this, reply = reply_] {
+            reply_ = nullptr;
+            reply->deleteLater();
+            const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (status != 200 || reply->error() != QNetworkReply::NoError) {
+                show_text(tr("翻译失败。%1").arg(reply->errorString()));
+                return;
+            }
+            try {
+                show_text(QString::fromStdString(LocalTranslationBackend::completion_text(reply->readAll().toStdString())));
+            } catch (const std::exception &error) {
+                show_text(tr("翻译失败。%1").arg(QString::fromUtf8(error.what())));
+            }
+        });
+    } catch (const std::exception &error) {
+        show_text(tr("翻译失败。%1").arg(QString::fromUtf8(error.what())));
+    }
+}
+
+void SelectionTranslation::cancel_request() {
+    if (auto *reply = std::exchange(reply_, nullptr)) {
+        disconnect(reply, nullptr, this, nullptr);
+        reply->abort();
+        reply->deleteLater();
+    }
+}
+
+void SelectionTranslation::show_text(const QString &text) {
+    loading_->hide();
+    output_->setPlainText(text);
+    output_->show();
+}

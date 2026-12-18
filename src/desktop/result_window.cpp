@@ -2,6 +2,7 @@
 
 #include "desktop_jobs.h"
 #include "image_windows.h"
+#include "selection_translation.h"
 #include "zoomable_text_edit.h"
 
 #include <QApplication>
@@ -12,6 +13,7 @@
 #include <QLabel>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSplitter>
 #include <QStackedWidget>
 #include <QTabBar>
 #include <QVBoxLayout>
@@ -162,7 +164,8 @@ QDialog *show_task_progress(DesktopTask task) {
 }
 
 void show_result(const QString &title, const QString &text, bool activate,
-                 const QImage &original, const QImage &translated, qsizetype skipped, QDialog *window) {
+                 const QImage &original, const QImage &translated, qsizetype skipped, QDialog *window,
+                 DesktopJobs *selection_jobs) {
     QVBoxLayout *layout;
     if (window) {
         layout = static_cast<QVBoxLayout *>(window->layout());
@@ -181,7 +184,20 @@ void show_result(const QString &title, const QString &text, bool activate,
     if (view.navigation) {
         layout->addWidget(view.navigation, 0, Qt::AlignLeft);
     }
-    layout->addWidget(view.content, 1);
+    if (selection_jobs && translated.isNull()) {
+        auto *source = static_cast<QPlainTextEdit *>(view.content);
+        auto *splitter = new QSplitter(Qt::Horizontal, window);
+        splitter->setChildrenCollapsible(false);
+        splitter->addWidget(source);
+        auto *translation = new SelectionTranslation(*source, *selection_jobs, splitter);
+        splitter->addWidget(translation);
+        translation->hide();
+        splitter->setStretchFactor(0, 1);
+        splitter->setStretchFactor(1, 1);
+        layout->addWidget(splitter, 1);
+    } else {
+        layout->addWidget(view.content, 1);
+    }
     if (!view.notice.isEmpty()) {
         layout->addWidget(new QLabel(view.notice, window));
     }

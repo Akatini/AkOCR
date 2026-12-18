@@ -85,8 +85,11 @@ DesktopApp::DesktopApp() {
             content = image_translation_failure_message(!text.isEmpty(), skipped);
         }
         const bool activate = (!overlay_ || !overlay_->isVisible()) && !QApplication::activeModalWidget();
+        auto *selection_jobs = pending_task_ == DesktopTask::recognize && error.isEmpty() && !text.isEmpty()
+            ? &jobs_ : nullptr;
         show_result(title, content, activate, pending_image_, image, skipped,
-                    pending_result_ && pending_result_->isVisible() ? pending_result_.data() : nullptr);
+                    pending_result_ && pending_result_->isVisible() ? pending_result_.data() : nullptr,
+                    selection_jobs);
         pending_result_ = nullptr;
         pending_image_ = {};
     });
