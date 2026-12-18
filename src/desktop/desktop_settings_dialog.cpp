@@ -147,7 +147,7 @@ PathField add_path(QFormLayout &form, const QString &label, const QString &value
 
 } // namespace
 
-DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences, DesktopJobs &jobs)
+DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences, DesktopJobs &jobs, bool launch_at_login)
     : jobs_(jobs), config_directory_(preferences.config), client_(new QNetworkAccessManager(this)), tabs_(new QTabWidget(this)) {
     setWindowTitle(tr("AkOCR 设置"));
     resize(610, 410);
@@ -264,6 +264,12 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     pin_image_glow_ = new QCheckBox(tr("显示淡蓝光边"));
     pin_image_glow_->setChecked(preferences.pin_image_glow);
     capture->addRow(tr("悬浮贴图"), pin_image_glow_);
+
+    auto *global = add_page(*tabs_, tr("全局设置"));
+    launch_at_login_ = new QCheckBox(tr("登录 Windows 时启动 AkOCR"));
+    launch_at_login_->setObjectName("launchAtLogin");
+    launch_at_login_->setChecked(launch_at_login);
+    global->addRow(tr("开机自启"), launch_at_login_);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
     buttons->button(QDialogButtonBox::Save)->setText(tr("保存"));
@@ -548,6 +554,15 @@ void DesktopSettingsDialog::update_translation_status() {
 void DesktopSettingsDialog::focus_hotkey() {
     tabs_->setCurrentWidget(hotkey_->parentWidget());
     hotkey_->setFocus();
+}
+
+bool DesktopSettingsDialog::launch_at_login() const {
+    return launch_at_login_->isChecked();
+}
+
+void DesktopSettingsDialog::focus_startup() {
+    tabs_->setCurrentWidget(launch_at_login_->parentWidget());
+    launch_at_login_->setFocus();
 }
 
 void DesktopSettingsDialog::start_service() {

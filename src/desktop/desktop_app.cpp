@@ -6,6 +6,7 @@
 #include "image_selection_window.h"
 #include "image_windows.h"
 #include "result_window.h"
+#include "startup_settings.h"
 #include "task_availability.h"
 
 #include <QtCore/qt_windows.h>
@@ -338,14 +339,22 @@ void DesktopApp::settings() {
         modal->activateWindow();
         return;
     }
-    DesktopSettingsDialog dialog(DesktopSettings::load(), jobs_);
+    DesktopSettingsDialog dialog(DesktopSettings::load(), jobs_, startup_settings::enabled());
     // A registered shortcut can consume its final key before the recorder sees it.
     unregister_single_hotkey();
     connect(&dialog, &DesktopSettingsDialog::save_requested, this, [this, &dialog](bool start_service) {
         const auto preferences = dialog.preferences();
+        const auto previous_hotkey = hotkey_;
         if (!set_hotkey(preferences.hotkey)) {
             QMessageBox::warning(&dialog, tr("截屏快捷键"), tr("快捷键被占用或不受支持。可尝试 Ctrl+Alt+A、Ctrl+A+B 或功能键。"));
             dialog.focus_hotkey();
+            return;
+        }
+        if (!startup_settings::set_enabled(dialog.launch_at_login())) {
+            set_hotkey(previous_hotkey);
+            unregister_single_hotkey();
+            QMessageBox::warning(&dialog, tr("开机自启"), tr("无法保存 Windows 启动设置。"));
+            dialog.focus_startup();
             return;
         }
         preferences.save();

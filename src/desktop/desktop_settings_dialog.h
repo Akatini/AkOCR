@@ -23,10 +23,12 @@ enum class TranslationYamlPart;
 class DesktopSettingsDialog final : public QDialog {
     Q_OBJECT
 public:
-    DesktopSettingsDialog(const DesktopSettings &preferences, DesktopJobs &jobs);
+    DesktopSettingsDialog(const DesktopSettings &preferences, DesktopJobs &jobs, bool launch_at_login = false);
     DesktopSettings preferences() const;
     void start_service();
     void focus_hotkey();
+    bool launch_at_login() const;
+    void focus_startup();
 
 signals:
     void save_requested(bool start_service);
@@ -71,6 +73,7 @@ private:
     QLineEdit *model_;
     CaptureShortcutEdit *hotkey_;
     QCheckBox *pin_image_glow_;
+    QCheckBox *launch_at_login_;
     QPushButton *start_;
     QLabel *status_dot_;
     QLabel *status_text_;

@@ -1,7 +1,7 @@
 add_library(ak_ocr_desktop_ui STATIC capture_overlay.cpp capture_panel.cpp capture_shortcut.cpp
     desktop_app.cpp desktop_jobs.cpp desktop_settings.cpp desktop_settings_dialog.cpp
     image_selection_window.cpp image_windows.cpp result_window.cpp selection_translation.cpp task_availability.cpp translation_service.cpp
-    window_pin_button.cpp yaml_editor_dialog.cpp zoomable_text_edit.cpp)
+    startup_settings.cpp window_pin_button.cpp yaml_editor_dialog.cpp zoomable_text_edit.cpp)
 set_target_properties(ak_ocr_desktop_ui PROPERTIES AUTOMOC ON)
 target_include_directories(ak_ocr_desktop_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(ak_ocr_desktop_ui PUBLIC Qt6::Widgets ak_ocr_lib PRIVATE Qt6::Network user32 gdi32 dwmapi)

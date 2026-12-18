@@ -1911,7 +1911,7 @@ void test_service_status() {
     DesktopJobs jobs;
     DesktopSettingsDialog dialog(settings, jobs);
     auto *tabs = dialog.findChild<QTabWidget *>();
-    expect(tabs && tabs->count() == 3, "settings tabs are missing");
+    expect(tabs && tabs->count() == 4, "settings tabs are missing");
     tabs->setCurrentIndex(1);
     dialog.show();
     expect(wait_for_service_status(dialog, QStringLiteral("所选模型未启动")),
