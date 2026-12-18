@@ -28,6 +28,7 @@ public:
     std::filesystem::path destination(OcrYamlPart part) const;
     std::string load(OcrProviderKind kind, const std::string &name, OcrYamlPart part) const;
     std::optional<std::string> load_default_provider(OcrProviderKind kind, const std::string &name) const;
+    std::string clear_credentials(OcrProviderKind kind, const std::string &text) const;
     void save(OcrProviderKind kind, const std::string &name, OcrYamlPart part, const std::string &text) const;
     void reset_provider(OcrProviderKind kind, const std::string &name) const;
 

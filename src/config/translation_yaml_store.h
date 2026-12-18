@@ -14,6 +14,7 @@ public:
     std::filesystem::path destination(TranslationYamlPart part) const;
     std::string load(const std::string &name, TranslationYamlPart part) const;
     std::string default_provider(const std::string &name) const;
+    std::string clear_credentials(const std::string &text) const;
     void save(const std::string &name, TranslationYamlPart part, const std::string &text) const;
     void reset_provider(const std::string &name) const;
 

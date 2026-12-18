@@ -47,6 +47,7 @@
 
 #include "capture_overlay.h"
 #include "capture_panel.h"
+#include "config/translation_yaml_store.h"
 #include "config/yaml_config_store.h"
 #include "desktop_app.h"
 #include "desktop_jobs.h"
@@ -1613,6 +1614,36 @@ void test_ocr_settings() {
            "provider update did not preserve the other supplier");
     expect(credentials.ocr_services.at("sample").secret_id == "test-id" &&
            credentials.multimodal.at("openai").api_key == "test-vision-key", "per-protocol credentials did not persist");
+    const auto verify_key_reset = [&](bool save, const QStringList &expected, const QStringList &removed) {
+        bool reset_worked = false;
+        QTimer::singleShot(0, &dialog, [&] {
+            auto *window = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!window) return;
+            auto *editor = window->findChild<QPlainTextEdit *>();
+            auto *buttons = window->findChild<QDialogButtonBox *>();
+            if (editor && buttons) {
+                for (auto *button : buttons->buttons()) {
+                    if (buttons->buttonRole(button) != QDialogButtonBox::ResetRole) continue;
+                    button->click();
+                    const auto text = editor->toPlainText();
+                    reset_worked = std::all_of(expected.begin(), expected.end(), [&](const auto &value) {
+                        return text.contains(value);
+                    }) && std::none_of(removed.begin(), removed.end(), [&](const auto &value) {
+                        return text.contains(value);
+                    });
+                    if (reset_worked && save) buttons->button(QDialogButtonBox::Save)->click();
+                    break;
+                }
+            }
+            if (window->isVisible()) window->reject();
+        });
+        dialog.findChild<QPushButton *>("editOcrCredentials")->click();
+        expect(reset_worked, "reset did not clear the OCR key values in the editor");
+    };
+    const QStringList secret_fields{"secret_id:", "secret_key:", "region:", "timeout_seconds: 12"};
+    verify_key_reset(false, secret_fields, {"test-id", "test-key"});
+    expect(load_ocr_config(path).ocr_services.at("sample").secret_id == "test-id",
+           "cancelling the editor persisted a credential reset");
     QFile original(directory.filePath("ocr.providers.yaml"));
     expect(original.open(QIODevice::ReadOnly) && original.readAll() == published, "editor overwrote the shipped provider configuration");
     bool invalid_rejected = false;
@@ -1623,6 +1654,12 @@ void test_ocr_settings() {
     }
     expect(invalid_rejected && load_ocr_config(path).ocr_services.at("sample").secret_id == "test-id",
            "invalid YAML settings overwrote working credentials");
+    verify_key_reset(true, secret_fields, {"test-id", "test-key"});
+    const auto cleared_ocr = load_ocr_config(path);
+    const auto &cleared_service = cleared_ocr.ocr_services.at("sample");
+    expect(cleared_service.secret_id.empty() && cleared_service.secret_key.empty() &&
+           cleared_service.timeout_seconds == 12 && cleared_ocr.multimodal.at("openai").api_key == "test-vision-key",
+           "the saved reset did not clear only the selected OCR credentials");
 
     edit("editOcrProvider", "ocr.example.test", "protocol: tencent_ocr\nhost: local.example.test\n"
                                                    "action: GeneralAccurateOCR\napi_version: '2018-11-19'\n");
@@ -1663,6 +1700,10 @@ void test_ocr_settings() {
     expect(overrides.open(QIODevice::ReadOnly) && !overrides.readAll().contains("openai:"),
            "reset copied the default into the overrides instead of removing the override");
     expect(load_ocr_config(path).multimodal.at("openai").api_key == "test-vision-key", "provider reset changed API credentials");
+    verify_key_reset(true, {"api_key:", "timeout_seconds: 20"}, {"test-vision-key"});
+    const auto cleared_vision = load_ocr_config(path).multimodal.at("openai");
+    expect(cleared_vision.api_key.empty() && cleared_vision.timeout_seconds == 20,
+           "the saved reset did not clear the multimodal OCR key");
 }
 
 void test_capture_shortcut() {
@@ -1826,6 +1867,31 @@ void test_service_status() {
     expect(model.translation.backend == DesktopTranslationBackend::language_model &&
            model.translation.protocol == "anthropic" &&
            status->text().contains("API Key"), "changing the translation protocol did not update model settings");
+    const TranslationYamlStore store(std::filesystem::path(config.path().toStdWString()));
+    store.save("anthropic", TranslationYamlPart::credentials, "api_key: 'test-translation-key'\ntimeout_seconds: 37\n");
+    bool cleared = false;
+    QTimer::singleShot(0, &dialog, [&] {
+        auto *window = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!window) return;
+        auto *editor = window->findChild<QPlainTextEdit *>();
+        auto *buttons = window->findChild<QDialogButtonBox *>();
+        if (editor && buttons && editor->toPlainText().contains("test-translation-key")) {
+            for (auto *button : buttons->buttons()) {
+                if (buttons->buttonRole(button) != QDialogButtonBox::ResetRole) continue;
+                button->click();
+                const auto text = editor->toPlainText();
+                cleared = text.contains("api_key:") && text.contains("timeout_seconds: 37") &&
+                          !text.contains("test-translation-key");
+                if (cleared) buttons->button(QDialogButtonBox::Save)->click();
+                break;
+            }
+        }
+        if (window->isVisible()) window->reject();
+    });
+    page->findChild<QPushButton *>("editTranslationCredentials")->click();
+    const auto cleared_translation = store.model_credentials("anthropic");
+    expect(cleared && cleared_translation.api_key.empty() && cleared_translation.timeout_seconds == 37,
+           "reset did not clear the translation key while preserving its timeout");
     service->setCurrentIndex(service->findData(static_cast<int>(DesktopTranslationBackend::local)));
     expect(local_status->isVisible() && !protocol->isVisible(),
            "switching back did not restore local translation settings");

@@ -442,7 +442,47 @@ void YamlConfigStore::save(const OcrConfig &config) const {
     write_yaml(path_, yaml);
 }
 
+namespace {
+
+std::string clear_yaml_fields(const std::string &text, std::initializer_list<std::string_view> fields,
+                              const std::filesystem::path &path) {
+    try {
+        const auto documents = YAML::LoadAll(text);
+        if (documents.size() != 1 || !documents.front().IsMap()) {
+            throw std::invalid_argument("expected one YAML mapping");
+        }
+        const auto &source = documents.front();
+        YAML::Node cleared(YAML::NodeType::Map);
+        cleared.SetStyle(source.Style());
+        for (const auto &entry : source) {
+            if (entry.first.IsScalar() &&
+                std::find(fields.begin(), fields.end(), entry.first.Scalar()) != fields.end()) {
+                cleared.force_insert(entry.first, std::string{});
+            } else {
+                cleared.force_insert(entry.first, entry.second);
+            }
+        }
+        for (const auto field : fields) {
+            const auto key = std::string(field);
+            if (!source[key]) {
+                cleared[key] = std::string{};
+            }
+        }
+        return YAML::Dump(cleared) + '\n';
+    } catch (const YAML::Exception &error) {
+        throw invalid_yaml(path, error);
+    }
+}
+
+} // namespace
+
 OcrProviderYamlStore::OcrProviderYamlStore(std::filesystem::path directory) : directory_(std::move(directory)) {}
+
+std::string OcrProviderYamlStore::clear_credentials(OcrProviderKind kind, const std::string &text) const {
+    const auto path = destination(OcrYamlPart::credentials);
+    return kind == OcrProviderKind::ocr_service ? clear_yaml_fields(text, {"secret_id", "secret_key"}, path)
+                                                : clear_yaml_fields(text, {"api_key"}, path);
+}
 
 std::filesystem::path OcrProviderYamlStore::destination(OcrYamlPart part) const {
     return override_path(directory_, part);
@@ -650,6 +690,10 @@ ModelApiProviderConfig parse_translation_model(const YAML::Node &node, const std
 } // namespace
 
 TranslationYamlStore::TranslationYamlStore(std::filesystem::path directory) : directory_(std::move(directory)) {}
+
+std::string TranslationYamlStore::clear_credentials(const std::string &text) const {
+    return clear_yaml_fields(text, {"api_key"}, destination(TranslationYamlPart::credentials));
+}
 
 std::filesystem::path TranslationYamlStore::default_path(TranslationYamlPart part) const {
     return directory_ / (part == TranslationYamlPart::provider ? "translation.providers.yaml" : "translation.yaml");

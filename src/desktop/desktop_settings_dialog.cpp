@@ -463,21 +463,28 @@ void DesktopSettingsDialog::edit_cloud_yaml(OcrYamlPart part) {
         : kind == OcrProviderKind::multimodal ? tr("接口配置") : tr("供应商配置");
     try {
         QString defaults;
+        std::function<QString(const QString &)> reset;
         if (provider_config) {
             if (const auto yaml = store.load_default_provider(kind, id)) {
                 defaults = QString::fromStdString(*yaml);
+                reset = [defaults](const QString &) { return defaults; };
             }
+        } else {
+            reset = [&store, kind](const QString &text) {
+                return QString::fromStdString(store.clear_credentials(kind, text.toStdString()));
+            };
         }
         YamlEditorDialog editor(tr("%1 · %2").arg(provider_->currentText(), title),
                                 tr("保存到 %1").arg(QString::fromStdWString(store.destination(part).wstring())),
                                 QString::fromStdString(store.load(kind, id, part)),
                                 [&](const QString &text) {
-            if (!defaults.isEmpty() && text == defaults) {
+            if (provider_config && !defaults.isEmpty() && text == defaults) {
                 store.reset_provider(kind, id);
             } else {
                 store.save(kind, id, part, text.toStdString());
             }
-        }, this, defaults);
+        }, this, std::move(reset), provider_config ? tr("恢复随软件提供的配置，保存后生效。")
+                                                   : tr("清空密钥，保存后生效。"));
         if (editor.exec() == QDialog::Accepted && provider_config) {
             refresh_providers(name);
         }
@@ -522,7 +529,9 @@ void DesktopSettingsDialog::edit_translation_yaml(TranslationYamlPart part) {
             } else {
                 store.save(name, part, text.toStdString());
             }
-        }, this, defaults);
+        }, this, [&](const QString &text) {
+            return provider ? defaults : QString::fromStdString(store.clear_credentials(text.toStdString()));
+        }, provider ? tr("恢复随软件提供的配置，保存后生效。") : tr("清空密钥，保存后生效。"));
         if (editor.exec() == QDialog::Accepted) {
             update_translation_status();
         }
