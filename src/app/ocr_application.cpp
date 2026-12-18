@@ -22,15 +22,8 @@ std::string OcrApplication::translate_image_text(const std::filesystem::path &im
 
     const auto recognition = recognize_image(image_path);
     const auto baselines = estimate_text_baselines(load_rgb_image(image_path), recognition);
-    std::string translated_text;
-    for (const auto &block : translate_ocr_blocks(recognition, baselines, target_language, translator,
-                                                  max_context_bytes)) {
-        if (!translated_text.empty()) {
-            translated_text += '\n';
-        }
-        translated_text += block.translated;
-    }
-    return translated_text;
+    const auto blocks = translate_ocr_blocks(recognition, baselines, target_language, translator, max_context_bytes);
+    return format_translated_ocr_text(blocks);
 }
 
 RgbImage OcrApplication::outline_image_text(const RgbImage &source, const OcrResult &recognition,

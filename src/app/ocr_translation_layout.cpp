@@ -26,6 +26,7 @@ struct Block {
     std::string text;
     std::size_t line_index;
     std::vector<TextBaselineFragment> fragments;
+    std::size_t blank_lines_before;
 };
 constexpr std::string_view whitespace = " \t\r\n";
 
@@ -39,6 +40,10 @@ double width(const OcrRect &box) {
 
 double vertical_step(const OcrRect &previous, const OcrRect &next) {
     return (static_cast<double>(next.top) + next.bottom - previous.top - previous.bottom) / 2;
+}
+
+bool has_paragraph_gap(const OcrRect &previous, const OcrRect &next) {
+    return static_cast<double>(next.top) - previous.bottom >= 0.65 * std::min(height(previous), height(next));
 }
 
 std::optional<OcrRect> fragment_bounds(const OcrTextFragment &fragment) {
@@ -201,8 +206,10 @@ bool continues_block(const Row &previous, const Row &next) {
     const double gap = static_cast<double>(b.top) - a.bottom;
     const auto first = next.text.find_first_not_of(whitespace);
     const bool starts_uppercase = first != std::string::npos && next.text[first] >= 'A' && next.text[first] <= 'Z';
-    // In widely spaced text, the next sentence can mark a paragraph even if OCR dropped a period.
-    if (gap >= line_height && (starts_uppercase || (!ends_cjk && ends_sentence(previous.text)))) {
+    // Estimated boxes can include some of the visual gap. A sentence boundary is additional evidence.
+    const bool ends_latin_sentence = !ends_cjk && ends_sentence(previous.text);
+    if ((gap >= line_height && (starts_uppercase || ends_latin_sentence)) ||
+        (starts_uppercase && ends_latin_sentence && has_paragraph_gap(a, b))) {
         return false;
     }
     const bool ends_before_short_row = ends_cjk && width(b) < 0.55 * width(a);
@@ -240,6 +247,11 @@ std::size_t nearest_region(const std::vector<Region> &regions, const OcrRect &ro
 
 std::vector<std::vector<Block>> make_regions(const std::vector<OcrTextLine> &lines,
                                              const std::vector<TextBaseline> &baselines) {
+    std::vector<std::size_t> blank_lines_before(lines.size() + 1);
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        const bool blank = lines[index].text.find_first_not_of(whitespace) == std::string::npos;
+        blank_lines_before[index + 1] = blank_lines_before[index] + blank;
+    }
     std::vector<Region> regions;
     for (auto &line : make_rows(lines, baselines)) {
         for (auto &row : line) {
@@ -258,18 +270,28 @@ std::vector<std::vector<Block>> make_regions(const std::vector<OcrTextLine> &lin
 
     std::vector<std::vector<Block>> result;
     result.reserve(regions.size());
+    const Row *previous = nullptr;
     for (const auto &region : regions) {
         auto &blocks = result.emplace_back();
-        for (std::size_t index = 0; index < region.size(); ++index) {
-            const auto &row = region[index];
-            if (index > 0 && continues_block(region[index - 1], row)) {
+        for (const auto &row : region) {
+            std::size_t blanks = 0;
+            if (previous && previous->line_index < row.line_index) {
+                blanks = blank_lines_before[row.line_index] - blank_lines_before[previous->line_index + 1];
+            }
+            if (!blocks.empty() && blanks == 0 && continues_block(*previous, row)) {
                 auto &block = blocks.back();
                 block.text += ' ';
                 block.text += row.text;
                 block.fragments.insert(block.fragments.end(), row.fragments.begin(), row.fragments.end());
             } else {
-                blocks.push_back({row.text, row.line_index, row.fragments});
+                if (blanks == 0 && previous && previous->bounds && row.bounds &&
+                    has_paragraph_gap(*previous->bounds, *row.bounds) &&
+                    !(starts_list_item(previous->text) && starts_list_item(row.text))) {
+                    blanks = 1;
+                }
+                blocks.push_back({row.text, row.line_index, row.fragments, blanks});
             }
+            previous = &row;
         }
     }
     return result;
@@ -296,9 +318,21 @@ std::vector<TranslatedOcrBlock> translate_ocr_blocks(const OcrResult &recognitio
         for (std::size_t index = 0; index < region.size(); ++index) {
             auto request = context.make_request(index, target_language);
             auto translation = translator.translate(request);
-            result.push_back({region[index].line_index, std::move(region[index].fragments),
-                              std::move(request.text), std::move(translation)});
+            auto &block = region[index];
+            result.push_back({block.line_index, std::move(block.fragments), std::move(request.text),
+                              std::move(translation), block.blank_lines_before});
         }
     }
     return result;
+}
+
+std::string format_translated_ocr_text(const std::vector<TranslatedOcrBlock> &blocks) {
+    std::string text;
+    for (const auto &block : blocks) {
+        if (!text.empty()) {
+            text.append(1 + block.blank_lines_before, '\n');
+        }
+        text += block.translated;
+    }
+    return text;
 }

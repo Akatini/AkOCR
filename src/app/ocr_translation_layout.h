@@ -14,6 +14,7 @@ struct TranslatedOcrBlock {
     std::vector<TextBaselineFragment> fragments;
     std::string original;
     std::string translated;
+    std::size_t blank_lines_before = 0;
 };
 
 // Text output and image output use the same blocks and context.
@@ -21,3 +22,4 @@ std::vector<TranslatedOcrBlock> translate_ocr_blocks(const OcrResult &recognitio
                                                      const std::vector<TextBaseline> &baselines,
                                                      std::string_view target_language,
                                                      const TranslationEngine &translator, std::size_t max_context_bytes);
+std::string format_translated_ocr_text(const std::vector<TranslatedOcrBlock> &blocks);

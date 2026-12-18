@@ -44,12 +44,8 @@ ImageTranslationResult OcrApplication::translate_image(const std::filesystem::pa
     const auto recognition = recognize_image(image_path);
     const auto baselines = estimate_text_baselines(source, recognition);
     const auto blocks = translate_ocr_blocks(recognition, baselines, target_language, translator, max_context_bytes);
-    ImageTranslationResult result{source, {}, 0, {}};
+    ImageTranslationResult result{source, format_translated_ocr_text(blocks), 0, {}};
     for (const auto &block : blocks) {
-        if (!result.text.empty()) {
-            result.text += '\n';
-        }
-        result.text += block.translated;
         if (block.translated == block.original) {
             continue;
         }
