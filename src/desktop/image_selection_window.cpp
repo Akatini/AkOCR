@@ -203,6 +203,16 @@ void ImageSelectionWindow::set_reference(QImage image, const QString &name, cons
     preview_->reset_view();
     status_->hide();
     actions_->setEnabled(true);
+    update_task_availability(check_task_availability(DesktopSettings::load()));
+}
+
+void ImageSelectionWindow::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    update_task_availability(check_task_availability(DesktopSettings::load()));
+}
+
+void ImageSelectionWindow::update_task_availability(const TaskAvailability &availability) {
+    availability_ = availability;
     update_reference_actions();
 }
 
@@ -218,7 +228,8 @@ void ImageSelectionWindow::select_task(DesktopTask task) {
 }
 
 void ImageSelectionWindow::request_selected_task() {
-    if (!showing_annotation_ && selected_task_ && !running_task_ && !task_results_[task_index(*selected_task_)]) {
+    if (!showing_annotation_ && selected_task_ && !running_task_ && !task_results_[task_index(*selected_task_)] &&
+        availability_.reason(*selected_task_).isEmpty()) {
         emit task_requested(*selected_task_, preview_->image());
     }
 }
@@ -318,7 +329,9 @@ void ImageSelectionWindow::update_reference_actions() {
     paste_->setEnabled(!processing);
     actions_->setEnabled(!processing && has_reference);
     for (std::size_t i = 0; i < task_buttons_.size(); ++i) {
-        task_buttons_[i]->setEnabled(has_reference);
+        const auto reason = has_reference ? availability_.reason(static_cast<DesktopTask>(i)) : tr("请先选择或粘贴图片。");
+        task_buttons_[i]->setEnabled(reason.isEmpty());
+        task_buttons_[i]->setToolTip(reason);
         task_buttons_[i]->setChecked(!showing_annotation_ && selected_task_ && task_index(*selected_task_) == i);
     }
     annotation_button_->setVisible(!annotation_.isNull());

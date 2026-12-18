@@ -2,6 +2,7 @@
 
 #include "desktop_jobs.h"
 #include "image_windows.h"
+#include "task_availability.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -36,12 +37,16 @@ CapturePanel::CapturePanel(QImage image, const QRect &area, QWidget *parent)
     connect(button(tr("复制"), tr("复制到剪贴板  Ctrl+C")), &QPushButton::clicked, this, &CapturePanel::copy);
     connect(button(tr("标注"), tr("画笔、矩形和箭头")), &QPushButton::clicked, this, &CapturePanel::annotation_requested);
     connect(button(tr("贴图"), tr("将截图保持在窗口最上层")), &QPushButton::clicked, this, &CapturePanel::pin);
-    connect(button(tr("识别"), tr("识别图片中的文字")), &QPushButton::clicked, this,
-            [this] { emit task_requested(DesktopTask::recognize); });
-    connect(button(tr("翻译"), tr("翻译识别出的文字")), &QPushButton::clicked, this,
-            [this] { emit task_requested(DesktopTask::translate_text); });
-    connect(button(tr("译图"), tr("在截图上回贴译文")), &QPushButton::clicked, this,
-            [this] { emit task_requested(DesktopTask::translate_image); });
+    const auto add_task = [&](DesktopTask task, const QString &label, const QString &hint) {
+        const auto index = static_cast<std::size_t>(task);
+        auto *control = button(label, hint);
+        task_buttons_[index] = control;
+        task_hints_[index] = hint;
+        connect(control, &QPushButton::clicked, this, [this, task] { emit task_requested(task); });
+    };
+    add_task(DesktopTask::recognize, tr("识别"), tr("识别图片中的文字"));
+    add_task(DesktopTask::translate_text, tr("翻译"), tr("翻译识别出的文字"));
+    add_task(DesktopTask::translate_image, tr("译图"), tr("在截图上回贴译文"));
     connect(button(tr("保存"), tr("将截图保存为 PNG")), &QPushButton::clicked, this, &CapturePanel::save);
     connect(button(tr("关闭"), tr("关闭工具栏  Esc")), &QPushButton::clicked, this, &QWidget::close);
     new QShortcut(QKeySequence::Copy, this, [this] { copy(); });
@@ -51,8 +56,22 @@ CapturePanel::CapturePanel(QImage image, const QRect &area, QWidget *parent)
                   "QPushButton { color: #173050; background: transparent; border: 1px solid transparent;"
                   "border-radius: 5px; padding: 6px 9px; }"
                   "QPushButton:hover { background: #dceafd; }"
+                  "QPushButton:disabled { color: #78879a; background: transparent; }"
                   "QPushButton:focus { border-color: #3981e5; }");
     set_capture(std::move(image), area);
+}
+
+void CapturePanel::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    update_task_availability(check_task_availability(DesktopSettings::load()));
+}
+
+void CapturePanel::update_task_availability(const TaskAvailability &availability) {
+    for (std::size_t i = 0; i < task_buttons_.size(); ++i) {
+        const auto reason = availability.reason(static_cast<DesktopTask>(i));
+        task_buttons_[i]->setEnabled(reason.isEmpty());
+        task_buttons_[i]->setToolTip(reason.isEmpty() ? task_hints_[i] : reason);
+    }
 }
 
 void CapturePanel::set_capture(QImage image, const QRect &area) {

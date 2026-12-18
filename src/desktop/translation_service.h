@@ -14,6 +14,7 @@ public:
     ~TranslationService() override;
     std::uint16_t prepare(const DesktopTranslationSettings &options);
     const QString &model_alias() const noexcept { return alias_; }
+    static QString configuration_error(const DesktopTranslationSettings &options);
 
     static void probe(QNetworkAccessManager &client, QObject &context, int port, const QString &alias,
                       std::function<void(bool)> finished);

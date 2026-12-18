@@ -9,6 +9,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
+#include <QHelpEvent>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -33,6 +34,7 @@
 #include <QTextLayout>
 #include <QTextStream>
 #include <QTimer>
+#include <QToolTip>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -54,6 +56,7 @@
 #include "ocr/result.h"
 #include "result_window.h"
 #include "selection_translation.h"
+#include "task_availability.h"
 #include "translation_service.h"
 #include "translation/engine.h"
 
@@ -118,6 +121,31 @@ QPushButton *panel_button(QWidget &panel, const QString &label) {
     throw std::runtime_error(("toolbar action is missing: " + label).toStdString());
 }
 
+DesktopSettings task_fixture_settings(const QTemporaryDir &directory) {
+    auto settings = DesktopSettings::load();
+    settings.backend = DesktopOcrBackend::local;
+    settings.detector = directory.filePath("invalid-detector.onnx");
+    settings.recognizer = directory.filePath("recognizer.onnx");
+    settings.dictionary = directory.filePath("dictionary.txt");
+    settings.translation.model = directory.filePath("translation.gguf");
+    for (const auto &path : {settings.detector, settings.recognizer, settings.dictionary, settings.translation.model}) {
+        QFile file(path);
+        // Pass the configuration check, then fail during actual ONNX model loading.
+        expect(file.open(QIODevice::WriteOnly) && file.write(path == settings.translation.model ? "GGUF" : "test fixture") > 0,
+               "could not write a task configuration fixture");
+    }
+    return settings;
+}
+
+void expect_disabled_hint(QPushButton &button, const QString &reason) {
+    expect(!button.isEnabled() && button.toolTip().contains(reason), "an unavailable action did not explain its prerequisite");
+    const auto point = button.rect().center();
+    QHelpEvent hover(QEvent::ToolTip, point, button.mapToGlobal(point));
+    QApplication::sendEvent(&button, &hover);
+    expect(QToolTip::isVisible() && QToolTip::text().contains(reason), "hovering over a disabled action did not show its reason");
+    QToolTip::hideText();
+}
+
 bool cancel_save(CapturePanel &panel, QWidget &surface) {
     bool hidden_while_saving = false;
     QTimer::singleShot(0, &panel, [&] {
@@ -169,6 +197,7 @@ void test_capture() {
             submitted = image;
         }
     });
+    panel->update_task_availability({});
     panel_button(*panel, QStringLiteral("译图"))->click();
     expect(submitted.size() == QSize(1100, 596) && submitted.pixelColor(0, 0) == QColor(Qt::green),
            "toolbar did not submit the adjusted crop at the correct physical coordinates");
@@ -317,6 +346,11 @@ void test_image_selection() {
     QImage image(1024, 1024, QImage::Format_RGB32);
     image.fill(Qt::white);
     expect(directory.isValid() && image.save(filename), "cannot create toolbar test image");
+    const auto saved_settings = DesktopSettings::load();
+    auto settings = task_fixture_settings(directory);
+    auto incomplete = settings;
+    incomplete.detector.clear();
+    incomplete.save();
     DesktopApp desktop;
     QAction *select = nullptr;
     for (auto *widget : QApplication::topLevelWidgets()) {
@@ -352,12 +386,18 @@ void test_image_selection() {
         }
     });
     panel_button(*window, QStringLiteral("选择图片…"))->click();
-    expect(recognize->isEnabled(), "selecting a file did not enable image actions");
-
-    auto settings = DesktopSettings::load();
-    settings.backend = DesktopOcrBackend::local;
-    settings.detector = directory.filePath("missing-detector.onnx");
+    expect_disabled_hint(*recognize, QStringLiteral("检测模型"));
+    expect(!text_tab->isEnabled() && !image_tab->isEnabled(), "translation actions were enabled without OCR");
+    incomplete = settings;
+    incomplete.translation.model.clear();
+    incomplete.save();
+    select->trigger();
+    expect(recognize->isEnabled(), "missing translation model blocked OCR");
+    expect_disabled_hint(*text_tab, QStringLiteral("GGUF"));
+    expect_disabled_hint(*image_tab, QStringLiteral("GGUF"));
     settings.save();
+    select->trigger();
+    expect(image_tab->isEnabled(), "restoring the translation model did not reenable the workbench action");
     recognize->click();
     auto *progress = window->findChild<QWidget *>("imageSelectionProgress");
     auto *splitter = window->findChild<QSplitter *>();
@@ -378,7 +418,7 @@ void test_image_selection() {
     loop.exec();
     auto *result = window->findChild<QPlainTextEdit *>();
     expect(choose->isEnabled() && image_tab->isChecked() && !progress->isVisible() &&
-           result && result->toPlainText().contains("missing-detector.onnx"),
+           result && result->toPlainText().contains("invalid-detector.onnx"),
            "switching tasks did not complete the requested page in the workbench");
 
     window->show_result(DesktopTask::translate_image, QStringLiteral("翻译结果"), "translation without an image", {}, 2);
@@ -583,6 +623,7 @@ void test_image_selection() {
         expect(original->image() == copied && status && status->text() == QStringLiteral("剪贴板里没有图片。"),
                "pasting clipboard text replaced the reference or hid the error");
     }
+    saved_settings.save();
 }
 
 void test_annotation_width() {
@@ -1166,10 +1207,10 @@ bool test_text_zoom(QPlainTextEdit &editor, Qt::KeyboardModifiers modifiers) {
 void test_capture_task_feedback(const QString &action, const QString &title) {
     const QTemporaryDir directory;
     expect(directory.isValid(), "cannot isolate a failing screenshot job");
-    auto settings = DesktopSettings::load();
-    auto missing_model = settings;
-    missing_model.backend = DesktopOcrBackend::local;
-    missing_model.detector = directory.filePath("missing_detector.onnx");
+    const auto settings = DesktopSettings::load();
+    const auto configured = task_fixture_settings(directory);
+    auto missing_model = configured;
+    missing_model.detector.clear();
     missing_model.save();
     DesktopApp desktop;
     desktop.capture();
@@ -1186,7 +1227,15 @@ void test_capture_task_feedback(const QString &action, const QString &title) {
     drag_widget(*overlay, {40, 40}, {179, 109});
     auto *panel = overlay->findChild<CapturePanel *>();
     expect(panel && panel->isVisible(), "the screenshot actions did not open");
-    panel_button(*panel, action)->click();
+    auto *task = panel_button(*panel, action);
+    expect_disabled_hint(*task, QStringLiteral("检测模型"));
+    task->click();
+    expect(overlay->isVisible(), "an unavailable screenshot action closed the capture");
+    configured.save();
+    panel->hide();
+    panel->show();
+    expect(task->isEnabled(), "the screenshot action did not update when its configuration was restored");
+    task->click();
     settings.save();
 
     QPointer<QDialog> result;
@@ -1211,7 +1260,7 @@ void test_capture_task_feedback(const QString &action, const QString &title) {
     loop.exec();
     const auto *error = result->findChild<QPlainTextEdit *>();
     expect(result->isVisible() && !result->findChild<QProgressBar *>() && !tray_status->isVisible() && error &&
-           error->toPlainText().contains(QStringLiteral("找不到检测模型")),
+           error->toPlainText().contains("invalid-detector.onnx"),
            "the screenshot job did not clear progress and display its failure");
     result->close();
 }
@@ -1391,6 +1440,15 @@ void test_ocr_settings() {
     const auto app_config = QDir(QCoreApplication::applicationDirPath()).filePath("config");
     expect(settings.config == app_config, "a saved path overrode the application config directory");
     settings.config = directory.path();
+    auto cloud = settings;
+    cloud.backend = DesktopOcrBackend::multimodal;
+    cloud.provider = "openai";
+    expect(check_task_availability(cloud).ocr.contains("API Key"), "missing multimodal key was not reported");
+    write("ocr.providers.yaml", "multimodal:\n  openai:\n    protocol: chat_completions\n    model: vision\n");
+    expect(check_task_availability(cloud).ocr.contains(QStringLiteral("接口地址")), "missing endpoint was not reported");
+    write("ocr.providers.yaml", "multimodal:\n  openai:\n    protocol: chat_completions\n    base_url: https://vision.example.test\n");
+    expect(check_task_availability(cloud).ocr.contains(QStringLiteral("模型名")), "missing model name was not reported");
+    write("ocr.providers.yaml", published);
     DesktopJobs jobs;
     DesktopSettingsDialog dialog(settings, jobs);
     dialog.show();

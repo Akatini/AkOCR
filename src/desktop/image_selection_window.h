@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "result_window.h"
+#include "task_availability.h"
 
 class ImagePreview;
 class QHBoxLayout;
@@ -27,6 +28,7 @@ public:
     void show_result(DesktopTask task, const QString &title, const QString &text, const QImage &translated,
                      qsizetype skipped, bool failed = false);
     void show_busy();
+    void update_task_availability(const TaskAvailability &availability);
 
 signals:
     void task_requested(DesktopTask task, const QImage &image);
@@ -41,6 +43,7 @@ private:
     };
 
     void choose_file();
+    void showEvent(QShowEvent *event) override;
     void paste_image();
     void set_reference(QImage image, const QString &name, const QString &source_path = {});
     void annotate();
@@ -77,6 +80,7 @@ private:
     std::size_t reference_index_ = 0;
     QString save_suggestion_;
     std::array<QPushButton *, 3> task_buttons_;
+    TaskAvailability availability_;
     std::array<std::optional<TaskResult>, 3> task_results_;
     std::optional<DesktopTask> selected_task_;
     std::optional<DesktopTask> running_task_;

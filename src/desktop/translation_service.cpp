@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QHostAddress>
 #include <QJsonArray>
@@ -24,6 +25,10 @@
 #include <utility>
 
 namespace {
+
+QString bundled_server_path() {
+    return QDir(QCoreApplication::applicationDirPath()).filePath("llama-server/llama-server.exe");
+}
 
 void get_status(QNetworkAccessManager &client, QObject &context, int port, const QString &path,
                 std::function<void(QJsonObject)> finished) {
@@ -114,19 +119,26 @@ void TranslationService::stop() {
     }
 }
 
+QString TranslationService::configuration_error(const DesktopTranslationSettings &options) {
+    if (options.listen_port < 1 || options.listen_port > 65535) {
+        return tr("翻译服务端口超出范围。");
+    }
+    QFile model(options.model);
+    if (!QFileInfo(options.model).isFile() || !model.open(QIODevice::ReadOnly) || model.read(4) != "GGUF") {
+        return tr("请在设置中选择可用的 GGUF 翻译模型。");
+    }
+    if (!QFileInfo(bundled_server_path()).isFile()) {
+        return tr("缺少应用自带的 llama-server.exe。");
+    }
+    return {};
+}
+
 std::uint16_t TranslationService::prepare(const DesktopTranslationSettings &options) {
+    if (const auto error = configuration_error(options); !error.isEmpty()) {
+        throw std::invalid_argument(error.toStdString());
+    }
     const int port = options.listen_port;
-    if (port < 1 || port > 65535) {
-        throw std::invalid_argument("翻译服务端口超出范围");
-    }
-    if (!QFileInfo(options.model).isFile()) {
-        throw std::invalid_argument("请在设置中选择要启动的 GGUF 翻译模型。");
-    }
-    const QDir app_directory(QCoreApplication::applicationDirPath());
-    const QFileInfo executable(app_directory.filePath("llama-server/llama-server.exe"));
-    if (!executable.isFile()) {
-        throw std::invalid_argument("找不到随应用提供的 llama-server.exe，请检查应用目录下的 llama-server 文件夹。");
-    }
+    const QFileInfo executable(bundled_server_path());
     const auto model_path = QFileInfo(options.model).canonicalFilePath();
     if (process_.state() != QProcess::NotRunning &&
         (model_path != model_ || port != port_)) {

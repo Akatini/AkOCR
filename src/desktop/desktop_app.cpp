@@ -1,10 +1,12 @@
 #include "desktop_app.h"
 
 #include "capture_overlay.h"
+#include "capture_panel.h"
 #include "desktop_settings_dialog.h"
 #include "image_selection_window.h"
 #include "image_windows.h"
 #include "result_window.h"
+#include "task_availability.h"
 
 #include <QtCore/qt_windows.h>
 #include <QApplication>
@@ -229,7 +231,17 @@ void DesktopApp::capture() {
 }
 
 bool DesktopApp::submit_image(const QImage &image, DesktopTask task, ImageSelectionWindow *selection) {
-    if (!jobs_.submit(image, task, DesktopSettings::load())) {
+    const auto settings = DesktopSettings::load();
+    const auto availability = check_task_availability(settings);
+    if (selection) {
+        selection->update_task_availability(availability);
+    } else if (auto *panel = overlay_ ? overlay_->findChild<CapturePanel *>() : nullptr) {
+        panel->update_task_availability(availability);
+    }
+    if (!availability.reason(task).isEmpty()) {
+        return false;
+    }
+    if (!jobs_.submit(image, task, settings)) {
         if (selection) {
             selection->show_busy();
         } else {
@@ -271,6 +283,7 @@ void DesktopApp::show_image_selection() {
     } else {
         image_selection_->show();
     }
+    image_selection_->update_task_availability(check_task_availability(DesktopSettings::load()));
     image_selection_->raise();
     image_selection_->activateWindow();
 }
@@ -311,7 +324,15 @@ void DesktopApp::settings() {
         }
     });
     dialog.exec();
-    if (!active_hotkey_ && !chord_window_ && !set_hotkey(DesktopSettings::load().hotkey)) {
+    const auto settings = DesktopSettings::load();
+    const auto availability = check_task_availability(settings);
+    if (image_selection_) {
+        image_selection_->update_task_availability(availability);
+    }
+    if (auto *panel = overlay_ ? overlay_->findChild<CapturePanel *>() : nullptr) {
+        panel->update_task_availability(availability);
+    }
+    if (!active_hotkey_ && !chord_window_ && !set_hotkey(settings.hotkey)) {
         tray_.showMessage(tr("无法启用截屏快捷键"), tr("仍可通过托盘菜单开始截屏。"), QSystemTrayIcon::Warning);
     }
 }
