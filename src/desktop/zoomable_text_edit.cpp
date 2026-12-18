@@ -5,10 +5,15 @@
 
 #include <cmath>
 
+ZoomableTextEdit::ZoomableTextEdit(const QString &text, QWidget *parent, Qt::KeyboardModifier zoom_modifier)
+    : QPlainTextEdit(text, parent), zoom_modifier_(zoom_modifier) {}
+
 void ZoomableTextEdit::wheelEvent(QWheelEvent *event) {
+    const auto modifiers = event->modifiers();
+    const bool zoom = zoom_modifier_ == Qt::NoModifier || modifiers.testFlag(zoom_modifier_);
     const int angle = event->angleDelta().y();
     const double steps = angle != 0 ? angle / 120.0 : event->pixelDelta().y() / 40.0;
-    if (steps == 0.0 || event->modifiers().testFlag(Qt::ShiftModifier)) {
+    if (!zoom || steps == 0.0 || modifiers.testFlag(Qt::ShiftModifier)) {
         QPlainTextEdit::wheelEvent(event);
         return;
     }

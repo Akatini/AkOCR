@@ -1121,11 +1121,11 @@ void test_pinned_image_glow() {
     expect(open_pin(image)->contentsMargins() == QMargins(), "new pin ignored the saved glow setting");
 }
 
-bool test_text_zoom(QPlainTextEdit &editor) {
-    const auto scroll = [&editor](int delta) {
+bool test_text_zoom(QPlainTextEdit &editor, Qt::KeyboardModifiers modifiers) {
+    const auto scroll = [&editor, modifiers](int delta) {
         const auto point = editor.viewport()->rect().center();
         QWheelEvent wheel(point, editor.viewport()->mapToGlobal(point), QPoint(), QPoint(0, delta),
-                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                          Qt::NoButton, modifiers, Qt::NoScrollPhase, false);
         QApplication::sendEvent(editor.viewport(), &wheel);
     };
     const auto point_size = [&editor] { return editor.document()->defaultFont().pointSizeF(); };
@@ -1200,15 +1200,16 @@ void test_result_viewer() {
         if (window->windowTitle() == title) {
             auto *text = window->findChild<QPlainTextEdit *>();
             expect(window == progress && !window->findChild<QProgressBar *>(), "the result did not replace progress");
-            expect(text && text->isReadOnly() && test_text_zoom(*text), "read-only result text did not zoom");
+            expect(text && text->isReadOnly() && test_text_zoom(*text, Qt::ControlModifier),
+                   "Ctrl+wheel did not zoom the result text");
             text->verticalScrollBar()->setValue(0);
             const auto point = text->viewport()->rect().center();
             const auto size = text->document()->defaultFont().pointSizeF();
             QWheelEvent wheel(point, text->viewport()->mapToGlobal(point), QPoint(), QPoint(0, -120),
-                              Qt::NoButton, Qt::ShiftModifier, Qt::NoScrollPhase, false);
+                              Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
             QApplication::sendEvent(text->viewport(), &wheel);
             expect(text->verticalScrollBar()->value() > 0 && text->document()->defaultFont().pointSizeF() == size,
-                   "Shift+wheel did not scroll the result text");
+                   "plain wheel did not scroll the result text at the same font size");
             window->close();
             return;
         }
@@ -1390,7 +1391,8 @@ void test_ocr_settings() {
                 auto *highlighter = editor->document()->findChild<QSyntaxHighlighter *>();
                 if (highlighter) {
                     highlighter->rehighlight();
-                    edited = test_text_zoom(*editor) && !editor->document()->firstBlock().layout()->formats().empty();
+                    edited = test_text_zoom(*editor, Qt::NoModifier) &&
+                             !editor->document()->firstBlock().layout()->formats().empty();
                 }
                 editor->setPlainText(replacement);
                 buttons->button(QDialogButtonBox::Save)->click();

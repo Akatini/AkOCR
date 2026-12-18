@@ -56,7 +56,7 @@ YamlEditorDialog::YamlEditorDialog(const QString &title, const QString &destinat
     path->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(path);
 
-    auto *editor = new ZoomableTextEdit(text, this);
+    auto *editor = new ZoomableTextEdit(text, this, Qt::NoModifier);
     editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     editor->setLineWrapMode(QPlainTextEdit::NoWrap);
     editor->setTabChangesFocus(true);
