@@ -23,7 +23,7 @@ CapturePanel::CapturePanel(QImage image, const QRect &area, QWidget *parent)
     setAttribute(Qt::WA_DeleteOnClose, parent == nullptr);
     setAttribute(Qt::WA_StyledBackground);
     setCursor(Qt::ArrowCursor);
-    setWindowTitle(tr("ak_ocr 截图工具栏"));
+    setWindowTitle(tr("AkOCR 截图工具栏"));
     auto *layout = new QHBoxLayout(this);
     layout->setContentsMargins(7, 6, 7, 6);
     layout->setSpacing(4);

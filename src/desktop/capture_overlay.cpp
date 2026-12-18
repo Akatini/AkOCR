@@ -24,7 +24,7 @@ CaptureOverlay::CaptureOverlay(QScreen &screen, QImage screenshot)
     : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
       screenshot_(std::move(screenshot)) {
     setAttribute(Qt::WA_DeleteOnClose);
-    setWindowTitle(tr("ak_ocr 截屏"));
+    setWindowTitle(tr("AkOCR 截屏"));
     setScreen(&screen);
     setGeometry(screen.geometry());
     setMouseTracking(true);

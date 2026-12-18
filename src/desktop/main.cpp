@@ -34,18 +34,20 @@ QIcon load_app_icon() {
 int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setOrganizationName("Akatini");
+    // QSettings uses the original application name to locate saved preferences.
     app.setApplicationName("ak_ocr");
+    app.setApplicationDisplayName("AkOCR");
     app.setWindowIcon(load_app_icon());
     app.setQuitOnLastWindowClosed(false);
     const std::unique_ptr<void, decltype(&CloseHandle)> instance(
         CreateMutexW(nullptr, FALSE, L"Local\\Akatini.ak_ocr.desktop"), CloseHandle);
     const auto mutex_error = GetLastError();
     if (mutex_error == ERROR_ALREADY_EXISTS) {
-        QMessageBox::information(nullptr, QObject::tr("ak_ocr"), QObject::tr("程序已在托盘运行。"));
+        QMessageBox::information(nullptr, app.applicationDisplayName(), QObject::tr("程序已在托盘运行。"));
         return 0;
     }
     if (!instance || !QSystemTrayIcon::isSystemTrayAvailable()) {
-        QMessageBox::warning(nullptr, QObject::tr("ak_ocr"), QObject::tr("无法启动桌面托盘。"));
+        QMessageBox::warning(nullptr, app.applicationDisplayName(), QObject::tr("无法启动桌面托盘。"));
         return 1;
     }
     if (const auto failed = DesktopSettings::migrate_ocr_config(app.applicationDirPath()); !failed.isEmpty()) {

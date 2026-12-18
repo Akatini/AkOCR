@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="318" viewBox="0 0 1080 318" role="img" aria-labelledby="title description">
-  <title id="title">ak_ocr 产品总览</title>
+  <title id="title">AkOCR 产品总览</title>
   <desc id="description">多屏截图与图片工作台是两个入口。截图可以直接标注或贴图，也可以识别和翻译。工作台支持原图与结果对照，并可暂存和保存图片。</desc>
   <defs>
     <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">

@@ -33,7 +33,7 @@ constexpr std::size_t task_index(DesktopTask task) {
 } // namespace
 
 ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
-    setWindowTitle(tr("ak_ocr 图片工作台"));
+    setWindowTitle(tr("AkOCR 图片工作台"));
     resize(880, 560);
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(16, 16, 16, 16);

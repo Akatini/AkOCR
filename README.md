@@ -1,4 +1,8 @@
-# ak_ocr
+# AkOCR
+
+<img src="assets/doc_media/iris-icon.png" width="96" height="96" alt="AkOCR 的像素鸢尾花图标">
+
+由 Akatini 开发，项目仍在开发中。
 
 **Windows 截图、贴图、文字识别与图片翻译。** 从托盘或全局快捷键启动，在任意显示器框选。截到的区域可以直接标注、贴在桌面上，或用来识别和翻译。已有图片可以打开或粘贴到图片工作台。
 
@@ -27,7 +31,7 @@ cmake -B build
 cmake --build build
 ```
 
-运行 `bin/ak_ocr_desktop.exe`，从托盘图标打开设置。多配置构建的可执行文件位于 `bin/` 下对应的配置子目录。
+运行 `bin/AkOCR.exe`，从托盘图标打开设置。多配置构建的可执行文件位于 `bin/` 下对应的配置子目录。
 
 | 设置 | 可选方式 |
 | --- | --- |

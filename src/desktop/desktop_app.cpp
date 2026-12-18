@@ -45,7 +45,7 @@ DesktopApp::DesktopApp() {
     tray_menu_.addSeparator();
     tray_menu_.addAction(tr("退出"), qApp, &QApplication::quit);
     tray_.setContextMenu(&tray_menu_);
-    tray_.setToolTip(tr("ak_ocr 截屏"));
+    tray_.setToolTip(tr("AkOCR 截屏"));
     connect(&tray_, &QSystemTrayIcon::activated, this, [this](auto reason) {
         if (reason == QSystemTrayIcon::DoubleClick) {
             capture();
@@ -54,7 +54,7 @@ DesktopApp::DesktopApp() {
     connect(&jobs_, &DesktopJobs::completed, this,
             [this](const QString &text, const QString &error, const QImage &image, qsizetype skipped) {
         task_status_->setVisible(false);
-        tray_.setToolTip(tr("ak_ocr 截屏"));
+        tray_.setToolTip(tr("AkOCR 截屏"));
         const bool image_task = pending_task_ == DesktopTask::translate_image;
         auto title = pending_task_ == DesktopTask::recognize ? tr("识别结果") : tr("翻译结果");
         auto content = text.isEmpty() && !image_task ? tr("没有识别到文字。") : text;
@@ -175,7 +175,7 @@ bool DesktopApp::set_hotkey(const CaptureShortcut &shortcut) {
     hotkey_ = shortcut;
     const auto label = tr("截屏  %1").arg(shortcut.display_text());
     capture_action_->setText(label);
-    tray_.setToolTip("ak_ocr  " + label);
+    tray_.setToolTip("AkOCR  " + label);
     return true;
 }
 
@@ -291,7 +291,7 @@ bool DesktopApp::submit_image(const QImage &image, DesktopTask task, ImageSelect
     const auto status = task_progress_title(task);
     task_status_->setText(status);
     task_status_->setVisible(true);
-    tray_.setToolTip(tr("ak_ocr · %1").arg(status));
+    tray_.setToolTip(tr("AkOCR · %1").arg(status));
     if (selection) {
         selection->begin_task(task);
     }

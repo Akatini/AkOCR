@@ -405,7 +405,7 @@ void test_capture_annotation() {
     panel_button(*panel, QStringLiteral("贴图"))->click();
     expect(!overlay.isVisible(), "pinning an annotation did not dismiss the capture overlay");
     for (auto *window : QApplication::topLevelWidgets()) {
-        if (window->isVisible() && window->windowTitle() == QStringLiteral("ak_ocr 贴图")) {
+        if (window->isVisible() && window->windowTitle() == QStringLiteral("AkOCR 贴图")) {
             const auto frame = window->grab();
             const auto content = window->contentsRect();
             const QPointF pin_sample = content.topLeft() + QPointF(double(sample.x()) * content.width() / cropped.width(),
@@ -949,7 +949,7 @@ void test_annotation_handles() {
 std::unique_ptr<QWidget> open_pin(const QImage &image) {
     pin_desktop_image(image, QApplication::primaryScreen()->availableGeometry().center());
     for (auto *window : QApplication::topLevelWidgets()) {
-        if (window->isVisible() && window->windowTitle() == QStringLiteral("ak_ocr 贴图")) {
+        if (window->isVisible() && window->windowTitle() == QStringLiteral("AkOCR 贴图")) {
             return std::unique_ptr<QWidget>(window);
         }
     }

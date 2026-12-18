@@ -118,7 +118,7 @@ public:
         : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint), image_(image), glow_enabled_(glow) {
         setAttribute(Qt::WA_DeleteOnClose);
         setAttribute(Qt::WA_TranslucentBackground);
-        setWindowTitle(tr("ak_ocr 贴图"));
+        setWindowTitle(tr("AkOCR 贴图"));
         setCursor(Qt::OpenHandCursor);
         const auto *screen = QGuiApplication::screenAt(position);
         const auto area = (screen ? screen : QGuiApplication::primaryScreen())->availableGeometry();
@@ -1500,7 +1500,7 @@ void open_annotation_window(const QImage &image, QWidget *parent, std::function<
     if (parent) {
         window->setWindowModality(Qt::WindowModal);
     }
-    window->setWindowTitle(QObject::tr("ak_ocr 图片标注"));
+    window->setWindowTitle(QObject::tr("AkOCR 图片标注"));
     const auto widgets = create_annotation_widgets(*window, image, AnnotationMode::window, [complete = std::move(complete)](QImage result) {
         if (!result.isNull()) {
             complete(std::move(result));

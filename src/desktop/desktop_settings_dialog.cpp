@@ -149,7 +149,7 @@ PathField add_path(QFormLayout &form, const QString &label, const QString &value
 
 DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences, DesktopJobs &jobs)
     : jobs_(jobs), config_directory_(preferences.config), client_(new QNetworkAccessManager(this)), tabs_(new QTabWidget(this)) {
-    setWindowTitle(tr("ak_ocr 设置"));
+    setWindowTitle(tr("AkOCR 设置"));
     resize(610, 410);
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(16, 16, 16, 16);

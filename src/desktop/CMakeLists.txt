@@ -7,6 +7,7 @@ target_include_directories(ak_ocr_desktop_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(ak_ocr_desktop_ui PUBLIC Qt6::Widgets ak_ocr_lib PRIVATE Qt6::Network user32 gdi32 dwmapi)
 enable_language(RC)
 add_executable(ak_ocr_desktop WIN32 main.cpp app_icon.rc)
+set_target_properties(ak_ocr_desktop PROPERTIES OUTPUT_NAME "AkOCR")
 set_property(SOURCE app_icon.rc APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/app_icon.ico")
 target_link_libraries(ak_ocr_desktop PRIVATE ak_ocr_desktop_ui)
 set(config_defaults "${PROJECT_SOURCE_DIR}/config/ocr.yaml" "${PROJECT_SOURCE_DIR}/config/ocr.providers.yaml"
