@@ -157,7 +157,7 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     tabs_->setStyleSheet("QTabWidget::pane { background: palette(base); border: 1px solid palette(midlight); border-radius: 6px; }"
                          "QTabBar::tab { color: palette(window-text); padding: 7px 15px; margin: 0 4px 4px 0; }"
                          "QTabBar::tab:selected { color: #173050; background: #dceafd; border-radius: 5px; }");
-    tabs_->setCornerWidget(new WindowPinButton(*this), Qt::TopRightCorner);
+    new WindowPinButton(*this);
     layout->addWidget(tabs_, 1);
 
     setup_ocr_page(*add_page(*tabs_, tr("文字识别")), preferences);

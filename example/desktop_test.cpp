@@ -1,4 +1,5 @@
 #include <QtCore/qt_windows.h>
+#include <dwmapi.h>
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
@@ -1282,13 +1283,29 @@ void test_result_viewer() {
     const auto title = QStringLiteral("Test OCR result viewer");
     auto *progress = show_task_progress(DesktopTask::recognize);
     auto *pin = progress->findChild<QToolButton *>("windowPinButton");
-    expect(pin && pin->isVisible() && !pin->isChecked(), "the result window pin was not available");
+    expect(pin && pin->isWindow() && !pin->isChecked(), "the pin occupied the result window's content area");
     const auto is_topmost = [](QWidget &window) {
         const auto hwnd = reinterpret_cast<HWND>(window.winId());
         return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
     };
     const bool native_windows = QApplication::platformName() == "windows";
     if (native_windows) {
+        QApplication::processEvents();
+        expect(pin->isVisible(), "the result window pin was not visible");
+        const auto verify_caption_position = [progress, pin] {
+            const auto parent = reinterpret_cast<HWND>(progress->winId());
+            const auto button = reinterpret_cast<HWND>(pin->winId());
+            RECT frame{}, caption{}, pin_rect{};
+            expect(GetWindowRect(parent, &frame) &&
+                   SUCCEEDED(DwmGetWindowAttribute(parent, DWMWA_CAPTION_BUTTON_BOUNDS, &caption, sizeof(caption))) &&
+                   GetWindowRect(button, &pin_rect) && GetWindow(button, GW_OWNER) == parent &&
+                   pin_rect.right == frame.left + caption.left && pin_rect.top == frame.top + caption.top &&
+                   pin_rect.bottom == frame.top + caption.bottom, "the pin did not sit beside the system caption buttons");
+        };
+        verify_caption_position();
+        progress->move(progress->pos() + QPoint(30, 24));
+        QApplication::processEvents();
+        verify_caption_position();
         const auto geometry = progress->geometry();
         pin->click();
         expect(pin->isChecked() && is_topmost(*progress) && progress->isVisible() && progress->geometry() == geometry,

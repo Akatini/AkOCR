@@ -151,11 +151,11 @@ QWidget *replace_page(QDialog *&window) {
     if (!window || window->isHidden()) {
         window = new QDialog;
         window->setAttribute(Qt::WA_DeleteOnClose);
-        auto *layout = new QVBoxLayout(window);
-        layout->addWidget(new WindowPinButton(*window), 0, Qt::AlignRight);
+        new QVBoxLayout(window);
+        new WindowPinButton(*window);
     }
     auto *layout = window->layout();
-    if (auto *previous = layout->takeAt(1)) {
+    if (auto *previous = layout->takeAt(0)) {
         delete previous->widget();
         delete previous;
     }

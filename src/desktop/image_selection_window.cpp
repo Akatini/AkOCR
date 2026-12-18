@@ -71,7 +71,7 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
         showing_annotation_ = true;
         display_result();
     });
-    header->addWidget(new WindowPinButton(*this));
+    new WindowPinButton(*this);
     layout->addLayout(header);
 
     splitter_ = new QSplitter(Qt::Horizontal, this);
