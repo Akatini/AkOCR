@@ -1720,11 +1720,16 @@ void test_service_status() {
         });
         QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
     });
+    QSettings saved;
+    saved.setValue("translation/backend", "cloud");
     auto settings = DesktopSettings::load();
+    expect(settings.translation.backend == DesktopTranslationBackend::local,
+           "the removed translation service did not fall back to the local model");
+    saved.remove("translation/backend");
     settings.translation.listen_port = endpoint.serverPort();
     settings.language = QStringLiteral("旧版自定义语言");
     const QTemporaryDir config;
-    expect(config.isValid(), "cannot isolate cloud translation settings");
+    expect(config.isValid(), "cannot isolate translation settings");
     const QDir deployed(settings.config);
     const QDir isolated(config.path());
     for (const auto *file : {"translation.yaml", "translation.providers.yaml"}) {
@@ -1741,7 +1746,7 @@ void test_service_status() {
            "an unrelated endpoint was shown as the bundled service");
     const auto *page = tabs->currentWidget();
     auto *service = page->findChild<QComboBox *>("translationService");
-    expect(service && !service->isEditable() && service->count() == 3 &&
+    expect(service && !service->isEditable() && service->count() == 2 &&
            service->currentText() == QStringLiteral("本地模型"), "translation service was not a dropdown");
     auto *language = page->findChild<QComboBox *>("translationLanguage");
     expect(language && !language->isEditable() && language->currentText() == QStringLiteral("简体中文"),
@@ -1753,30 +1758,23 @@ void test_service_status() {
         return label->text() == QStringLiteral("服务程序") || label->text() == QStringLiteral("连接端口");
     }), "translation settings still offered an external local service");
 
-    service->setCurrentIndex(service->findData(static_cast<int>(DesktopTranslationBackend::cloud)));
-    const auto *provider = page->findChild<QComboBox *>("translationProvider");
     const auto *status = page->findChild<QLabel *>("translationConfigStatus");
     const auto *local_status = page->findChild<QLabel *>("translationServiceStatus");
-    expect(provider && provider->isVisible() && provider->currentText() == QStringLiteral("腾讯云文本翻译") &&
-           !local_status->isVisible(), "cloud translation did not switch to provider settings");
-    auto cloud = dialog.preferences();
-    expect(cloud.translation.backend == DesktopTranslationBackend::cloud && cloud.translation.provider == "tencent" &&
-           status && status->text().contains("SecretId"), "missing cloud credentials did not appear in settings");
     const auto *credentials = page->findChild<QPushButton *>("editTranslationCredentials");
     const auto *configuration = page->findChild<QPushButton *>("editTranslationProvider");
-    expect(credentials && credentials->isEnabled() && configuration && configuration->isEnabled(),
-           "cloud translation editors were not available");
     service->setCurrentIndex(service->findData(static_cast<int>(DesktopTranslationBackend::language_model)));
     auto *protocol = page->findChild<QComboBox *>("translationProtocol");
     expect(protocol && protocol->isVisible() && protocol->count() == 2 && protocol->currentData() == "openai" &&
-           !provider->isVisible() && status->text().contains("API Key"), "language model translation settings are missing");
+           !local_status->isVisible() && status && status->text().contains("API Key"), "language model translation settings are missing");
+    expect(credentials && credentials->isVisible() && configuration && configuration->isVisible(),
+           "language model translation editors were not available");
     protocol->setCurrentIndex(protocol->findData("anthropic"));
     const auto model = dialog.preferences();
     expect(model.translation.backend == DesktopTranslationBackend::language_model &&
-           model.translation.protocol == "anthropic" && model.translation.provider == "tencent" &&
-           status->text().contains("API Key"), "changing the translation protocol did not preserve cloud settings");
+           model.translation.protocol == "anthropic" &&
+           status->text().contains("API Key"), "changing the translation protocol did not update model settings");
     service->setCurrentIndex(service->findData(static_cast<int>(DesktopTranslationBackend::local)));
-    expect(local_status->isVisible() && !provider->isVisible() && !protocol->isVisible(),
+    expect(local_status->isVisible() && !protocol->isVisible(),
            "switching back did not restore local translation settings");
 }
 

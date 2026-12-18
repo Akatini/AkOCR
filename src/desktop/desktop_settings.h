@@ -6,7 +6,7 @@
 #include "ocr/engine.h"
 
 enum class DesktopOcrBackend { local, cloud_ocr, multimodal, multimodal_with_detector };
-enum class DesktopTranslationBackend { local, cloud, language_model };
+enum class DesktopTranslationBackend { local, language_model };
 
 struct DesktopTranslationSettings {
     static constexpr int default_port = 17860;
@@ -14,7 +14,6 @@ struct DesktopTranslationSettings {
     int listen_port = default_port;
     QString model;
     DesktopTranslationBackend backend = DesktopTranslationBackend::local;
-    QString provider = QStringLiteral("tencent");
     QString protocol = QStringLiteral("openai");
 };
 

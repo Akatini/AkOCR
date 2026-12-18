@@ -120,48 +120,21 @@ QString translation_configuration_error(const DesktopSettings &settings) {
         return TranslationService::configuration_error(settings.translation);
     }
     const TranslationYamlStore store(std::filesystem::path(settings.config.toStdWString()));
-    if (settings.translation.backend == DesktopTranslationBackend::language_model) {
-        const auto protocol = settings.translation.protocol.toStdString();
-        ModelApiProviderConfig provider;
-        try {
-            provider = store.model_provider(protocol);
-        } catch (const std::exception &) {
-            return QObject::tr("请检查翻译接口地址和模型名。");
-        }
-        try {
-            const auto credentials = store.model_credentials(protocol);
-            if (credentials.api_key.empty()) {
-                return QObject::tr("请填写大模型翻译的 API Key。");
-            }
-            const net::ModelApi api(credentials, provider);
-        } catch (const std::exception &) {
-            return QObject::tr("请检查大模型翻译的 API Key 和超时设置。");
-        }
-        return {};
-    }
-    const auto name = settings.translation.provider.toStdString();
-    if (name.empty()) {
-        return QObject::tr("请选择云翻译供应商。");
-    }
-    TencentTranslationProviderConfig provider;
+    const auto protocol = settings.translation.protocol.toStdString();
+    ModelApiProviderConfig provider;
     try {
-        provider = store.provider(name);
+        provider = store.model_provider(protocol);
     } catch (const std::exception &) {
-        return QObject::tr("请检查云翻译的供应商配置。");
+        return QObject::tr("请检查翻译接口地址和模型名。");
     }
-    TencentTranslationConfig credentials;
     try {
-        credentials = store.credentials(name);
+        const auto credentials = store.model_credentials(protocol);
+        if (credentials.api_key.empty()) {
+            return QObject::tr("请填写大模型翻译的 API Key。");
+        }
+        const net::ModelApi api(credentials, provider);
     } catch (const std::exception &) {
-        return QObject::tr("请检查云翻译的密钥配置。");
-    }
-    if (credentials.secret_id.empty() || credentials.secret_key.empty()) {
-        return QObject::tr("请填写腾讯云文本翻译的 SecretId 和 SecretKey。");
-    }
-    try {
-        const TencentTranslationBackend backend(std::move(credentials), std::move(provider));
-    } catch (const std::exception &error) {
-        return QString::fromUtf8(error.what());
+        return QObject::tr("请检查大模型翻译的 API Key 和超时设置。");
     }
     return {};
 }

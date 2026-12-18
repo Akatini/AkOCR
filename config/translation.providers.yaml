@@ -1,10 +1,3 @@
-translation_services:
-  tencent:
-    protocol: tencent_mps
-    display_name: "腾讯云文本翻译"
-    host: mps.tencentcloudapi.com
-    action: TextTranslation
-    api_version: "2019-06-12"
 language_models:
   openai:
     protocol: chat_completions

@@ -609,16 +609,11 @@ void OcrProviderYamlStore::save(OcrProviderKind kind, const std::string &name, O
 
 namespace {
 
-constexpr char translation_services[] = "translation_services";
+constexpr char language_models[] = "language_models";
 
-const char *translation_category(TranslationProviderKind kind) {
-    return kind == TranslationProviderKind::language_model ? "language_models" : translation_services;
-}
-
-YAML::Node load_translation_entry(const std::filesystem::path &path, const std::string &name,
-                                  TranslationProviderKind kind) {
+YAML::Node load_translation_entry(const std::filesystem::path &path, const std::string &name) {
     try {
-        const auto group = config_section(load_config_map(path), translation_category(kind), path);
+        const auto group = config_section(load_config_map(path), language_models, path);
         if (group) {
             return group[name];
         }
@@ -626,33 +621,6 @@ YAML::Node load_translation_entry(const std::filesystem::path &path, const std::
     } catch (const YAML::Exception &error) {
         throw invalid_yaml(path, error);
     }
-}
-
-TencentTranslationConfig parse_translation_credentials(const YAML::Node &node, const std::string &name) {
-    validate_keys(node, {"secret_id", "secret_key", "timeout_seconds"});
-    TencentTranslationConfig settings;
-    read_optional_field(node, "secret_id", settings.secret_id);
-    read_optional_field(node, "secret_key", settings.secret_key);
-    read_optional_field(node, "timeout_seconds", settings.timeout_seconds);
-    validate_timeout(settings.timeout_seconds, name);
-    return settings;
-}
-
-TencentTranslationProviderConfig parse_translation_provider(const YAML::Node &node, const std::string &name,
-                                                            const std::filesystem::path &path) {
-    validate_keys(node, {"protocol", "display_name", "host", "action", "api_version"});
-    const auto key = std::string(translation_services) + "." + name;
-    if (require_field(node, key, "protocol", path) != "tencent_mps") {
-        throw std::invalid_argument("unsupported translation protocol for " + key);
-    }
-    TencentTranslationProviderConfig provider{
-        require_field(node, key, "host", path),
-        require_field(node, key, "action", path),
-        require_field(node, key, "api_version", path),
-        name
-    };
-    read_optional_field(node, "display_name", provider.display_name);
-    return provider;
 }
 
 ModelApiConfig parse_model_credentials(const YAML::Node &node, const std::string &name) {
@@ -668,7 +636,7 @@ ModelApiConfig parse_model_credentials(const YAML::Node &node, const std::string
 ModelApiProviderConfig parse_translation_model(const YAML::Node &node, const std::string &name,
                                                const std::filesystem::path &path) {
     validate_keys(node, {"protocol", "base_url", "model", "temperature", "max_tokens", "thinking"});
-    const auto key = std::string("language_models.") + name;
+    const auto key = std::string(language_models) + "." + name;
     const auto protocol = require_field(node, key, "protocol", path);
     if (name == "openai" && protocol == "chat_completions") {
         return parse_chat_completions_provider(node, key, path);
@@ -691,68 +659,39 @@ std::filesystem::path TranslationYamlStore::destination(TranslationYamlPart part
     return directory_ / (part == TranslationYamlPart::provider ? "translation.providers.local.yaml" : "translation.user.yaml");
 }
 
-std::map<std::string, std::string> TranslationYamlStore::providers() const {
-    const auto path = default_path(TranslationYamlPart::provider);
-    try {
-        const auto group = config_section(load_config_map(path), translation_services, path);
-        std::map<std::string, std::string> providers;
-        if (group) {
-            for (const auto &entry : group) {
-                const auto name = entry.first.as<std::string>();
-                const auto provider = parse_translation_provider(entry.second, name, path);
-                providers.emplace(name, provider.display_name);
-            }
-        }
-        return providers;
-    } catch (const YAML::Exception &error) {
-        throw invalid_yaml(path, error);
-    }
-}
-
-std::string TranslationYamlStore::load(const std::string &name, TranslationYamlPart part,
-                                      TranslationProviderKind kind) const {
+std::string TranslationYamlStore::load(const std::string &name, TranslationYamlPart part) const {
     const auto local = destination(part);
     if (std::filesystem::exists(local)) {
-        if (const auto node = load_translation_entry(local, name, kind)) {
+        if (const auto node = load_translation_entry(local, name)) {
             return YAML::Dump(node) + '\n';
         }
     }
     const auto path = default_path(part);
-    if (const auto node = load_translation_entry(path, name, kind)) {
+    if (const auto node = load_translation_entry(path, name)) {
         return YAML::Dump(node) + '\n';
     }
     throw std::invalid_argument("translation provider not found: " + name);
 }
 
-std::string TranslationYamlStore::default_provider(const std::string &name, TranslationProviderKind kind) const {
-    if (const auto node = load_translation_entry(default_path(TranslationYamlPart::provider), name, kind)) {
+std::string TranslationYamlStore::default_provider(const std::string &name) const {
+    if (const auto node = load_translation_entry(default_path(TranslationYamlPart::provider), name)) {
         return YAML::Dump(node) + '\n';
     }
     throw std::invalid_argument("no default translation provider configuration: " + name);
 }
 
-TencentTranslationConfig TranslationYamlStore::credentials(const std::string &name) const {
-    return parse_translation_credentials(YAML::Load(load(name, TranslationYamlPart::credentials)), name);
-}
-
-TencentTranslationProviderConfig TranslationYamlStore::provider(const std::string &name) const {
-    return parse_translation_provider(YAML::Load(load(name, TranslationYamlPart::provider)),
-                                      name, destination(TranslationYamlPart::provider));
-}
-
 ModelApiConfig TranslationYamlStore::model_credentials(const std::string &name) const {
     return parse_model_credentials(
-        YAML::Load(load(name, TranslationYamlPart::credentials, TranslationProviderKind::language_model)), name);
+        YAML::Load(load(name, TranslationYamlPart::credentials)), name);
 }
 
 ModelApiProviderConfig TranslationYamlStore::model_provider(const std::string &name) const {
     return parse_translation_model(
-        YAML::Load(load(name, TranslationYamlPart::provider, TranslationProviderKind::language_model)),
+        YAML::Load(load(name, TranslationYamlPart::provider)),
         name, destination(TranslationYamlPart::provider));
 }
 
-void TranslationYamlStore::save(const std::string &name, TranslationYamlPart part, const std::string &text,
-                                TranslationProviderKind kind) const {
+void TranslationYamlStore::save(const std::string &name, TranslationYamlPart part, const std::string &text) const {
     const auto path = destination(part);
     try {
         const auto documents = YAML::LoadAll(text);
@@ -760,21 +699,14 @@ void TranslationYamlStore::save(const std::string &name, TranslationYamlPart par
             throw std::invalid_argument("expected one YAML document");
         }
         const auto &node = documents.front();
-        if (kind == TranslationProviderKind::language_model) {
-            if (part == TranslationYamlPart::provider) {
-                parse_translation_model(node, name, path);
-            } else {
-                parse_model_credentials(node, name);
-            }
-        } else if (part == TranslationYamlPart::provider) {
-            parse_translation_provider(node, name, path);
+        if (part == TranslationYamlPart::provider) {
+            parse_translation_model(node, name, path);
         } else {
-            parse_translation_credentials(node, name);
+            parse_model_credentials(node, name);
         }
         auto root = std::filesystem::exists(path) ? load_config_map(path) : YAML::Node(YAML::NodeType::Map);
-        const auto *category = translation_category(kind);
-        config_section(root, category, path);
-        root[category][name] = node;
+        config_section(root, language_models, path);
+        root[language_models][name] = node;
         YAML::Emitter yaml;
         yaml << root;
         write_yaml(path, yaml);
@@ -783,14 +715,14 @@ void TranslationYamlStore::save(const std::string &name, TranslationYamlPart par
     }
 }
 
-void TranslationYamlStore::reset_provider(const std::string &name, TranslationProviderKind kind) const {
+void TranslationYamlStore::reset_provider(const std::string &name) const {
     const auto path = destination(TranslationYamlPart::provider);
     if (!std::filesystem::exists(path)) {
         return;
     }
     try {
         auto root = load_config_map(path);
-        auto group = config_section(root, translation_category(kind), path);
+        auto group = config_section(root, language_models, path);
         if (group && group.remove(name)) {
             YAML::Emitter yaml;
             yaml << root;

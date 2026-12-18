@@ -110,8 +110,7 @@ DesktopSettings DesktopSettings::load() {
             qBound(1, saved.value("translation/listen_port", initial_listen_port).toInt(), 65535),
             saved.value("translation/model").toString(),
             translation_backend == "language_model" ? DesktopTranslationBackend::language_model
-                : translation_backend == "cloud" ? DesktopTranslationBackend::cloud : DesktopTranslationBackend::local,
-            saved.value("translation/provider", "tencent").toString(),
+                                                    : DesktopTranslationBackend::local,
             translation_protocol
         },
         saved.value("capture/pin_image_glow", true).toBool(),
@@ -136,9 +135,8 @@ void DesktopSettings::save() const {
     target.remove("translation/existing_port");
     target.remove("translation/executable");
     target.setValue("translation/model", translation.model);
-    target.setValue("translation/backend",
-                    translation.backend == DesktopTranslationBackend::language_model ? "language_model"
-                    : translation.backend == DesktopTranslationBackend::cloud ? "cloud" : "local");
-    target.setValue("translation/provider", translation.provider);
+    target.setValue("translation/backend", translation.backend == DesktopTranslationBackend::language_model
+                                                  ? "language_model" : "local");
+    target.remove("translation/provider");
     target.setValue("translation/protocol", translation.protocol);
 }
