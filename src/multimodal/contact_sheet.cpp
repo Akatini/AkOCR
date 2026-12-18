@@ -18,7 +18,7 @@ constexpr int target_width = 740;
 constexpr int max_sheet_edge = 8192;
 
 struct Tile {
-    const NumberedTextBox &region;
+    const NumberedTextCrop &crop;
     int x;
     int y;
     int width;
@@ -68,24 +68,22 @@ std::vector<unsigned char> encode_png(Gdiplus::Bitmap &bitmap) {
 
 }
 
-std::vector<unsigned char> make_contact_sheet(const unsigned char *rgb, int image_width,
-                                              const std::vector<NumberedTextBox> &boxes) {
+std::vector<unsigned char> make_contact_sheet(const std::vector<NumberedTextCrop> &crops) {
     std::vector<Tile> tiles;
-    tiles.reserve(boxes.size());
+    tiles.reserve(crops.size());
     int x = gap;
     int y = gap;
     int row_height = 0;
     int sheet_width = 0;
-    for (const auto &region : boxes) {
-        const auto &box = region.box;
-        const int width = std::max(64, box.right - box.left) + 2 * inset;
-        const int height = box.bottom - box.top + label_height + gap;
+    for (const auto &crop : crops) {
+        const int width = std::max(64, crop.image.width) + 2 * inset;
+        const int height = crop.image.height + label_height + gap;
         if (x > gap && x + width + gap > target_width) {
             x = gap;
             y += row_height + gap;
             row_height = 0;
         }
-        tiles.push_back({region, x, y, width, height});
+        tiles.push_back({crop, x, y, width, height});
         x += width + gap;
         sheet_width = std::max(sheet_width, x);
         row_height = std::max(row_height, height);
@@ -104,7 +102,7 @@ std::vector<unsigned char> make_contact_sheet(const unsigned char *rgb, int imag
         Gdiplus::SolidBrush ink(Gdiplus::Color(225, 234, 247));
         Gdiplus::Font font(L"Consolas", 17.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
         for (const auto &tile : tiles) {
-            const auto label = L"ID " + std::to_wstring(tile.region.id);
+            const auto label = L"ID " + std::to_wstring(tile.crop.id);
             check(graphics.DrawRectangle(&border, tile.x, tile.y, tile.width - 1, tile.height - 1));
             check(graphics.DrawString(label.c_str(), -1, &font,
                 Gdiplus::PointF(static_cast<float>(tile.x + 6), static_cast<float>(tile.y + 3)), &ink));
@@ -115,12 +113,12 @@ std::vector<unsigned char> make_contact_sheet(const unsigned char *rgb, int imag
     Gdiplus::BitmapData pixels{};
     check(bitmap.LockBits(&full, Gdiplus::ImageLockModeRead | Gdiplus::ImageLockModeWrite, PixelFormat24bppRGB, &pixels));
     for (const auto &tile : tiles) {
-        const auto &box = tile.region.box;
-        for (int row = 0; row < box.bottom - box.top; ++row) {
-            const auto *source = rgb + (static_cast<std::size_t>(box.top + row) * image_width + box.left) * 3;
+        const auto &image = tile.crop.image;
+        for (int row = 0; row < image.height; ++row) {
+            const auto *source = image.pixels.data() + static_cast<std::size_t>(row) * image.width * 3;
             auto *target = static_cast<unsigned char *>(pixels.Scan0) +
                 static_cast<std::ptrdiff_t>(tile.y + label_height + row) * pixels.Stride + (tile.x + inset) * 3;
-            for (int column = 0; column < box.right - box.left; ++column) {
+            for (int column = 0; column < image.width; ++column) {
                 target[0] = source[2];
                 target[1] = source[1];
                 target[2] = source[0];

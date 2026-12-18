@@ -12,6 +12,7 @@
 #include "contact_sheet.h"
 #include "det/det.h"
 #include "image/encoded_image.h"
+#include "image/image_preprocessor.h"
 #include "stb/stb_image.h"
 
 namespace {
@@ -73,53 +74,53 @@ ChatCompletionsResponse request(const ChatCompletionsClient &client, std::string
     return response;
 }
 
-std::string list_ids(const std::vector<NumberedTextBox> &boxes) {
+std::string list_ids(const std::vector<NumberedTextCrop> &crops) {
     std::string ids;
-    for (const auto &box : boxes) {
+    for (const auto &crop : crops) {
         if (!ids.empty()) {
             ids += ", ";
         }
-        ids += std::to_string(box.id);
+        ids += std::to_string(crop.id);
     }
     return ids;
 }
 
-std::vector<NumberedTextBox> recognize_batch(const ChatCompletionsClient &client, const unsigned char *rgb,
-                                            OcrResult &result, const std::vector<NumberedTextBox> &boxes,
+std::vector<NumberedTextCrop> recognize_batch(const ChatCompletionsClient &client, OcrResult &result,
+                                            const std::vector<NumberedTextCrop> &crops,
                                             std::vector<std::optional<std::string>> &texts, OcrTimings *timings) {
-    const auto png = make_contact_sheet(rgb, result.page.image_width, boxes);
-    const auto instruction = contact_sheet_instruction + list_ids(boxes) + ".";
+    const auto png = make_contact_sheet(crops);
+    const auto instruction = contact_sheet_instruction + list_ids(crops) + ".";
     const auto response = request(client, instruction, png, result, timings);
     const auto body = Json::parse(response.text, nullptr, false);
     if (!body.is_object() || !body.contains("items") || !body["items"].is_array()) {
-        return boxes;
+        return crops;
     }
 
-    std::vector<std::size_t> appearances(boxes.size());
-    std::vector<std::optional<std::string>> recognized(boxes.size());
+    std::vector<std::size_t> appearances(crops.size());
+    std::vector<std::optional<std::string>> recognized(crops.size());
     for (const auto &item : body["items"]) {
         if (!item.is_object() || !item.contains("id") || !item["id"].is_number_integer()) {
             continue;
         }
         const auto id = item["id"].get<std::uint64_t>();
-        const auto expected = std::find_if(boxes.begin(), boxes.end(), [id](const NumberedTextBox &box) {
-            return box.id == id;
+        const auto expected = std::find_if(crops.begin(), crops.end(), [id](const NumberedTextCrop &crop) {
+            return crop.id == id;
         });
-        if (expected == boxes.end()) {
+        if (expected == crops.end()) {
             continue;
         }
-        const auto index = static_cast<std::size_t>(expected - boxes.begin());
+        const auto index = static_cast<std::size_t>(expected - crops.begin());
         ++appearances[index];
         if (item.contains("text") && item["text"].is_string()) {
             recognized[index] = item["text"].get<std::string>();
         }
     }
-    std::vector<NumberedTextBox> unresolved;
-    for (std::size_t i = 0; i < boxes.size(); ++i) {
+    std::vector<NumberedTextCrop> unresolved;
+    for (std::size_t i = 0; i < crops.size(); ++i) {
         if (appearances[i] == 1 && recognized[i]) {
-            texts[boxes[i].id - 1] = std::move(recognized[i]);
+            texts[crops[i].id - 1] = std::move(recognized[i]);
         } else {
-            unresolved.push_back(boxes[i]);
+            unresolved.push_back(crops[i]);
         }
     }
     return unresolved;
@@ -188,39 +189,43 @@ OcrResult MultimodalOcrBackend::recognize_with_detector(const std::filesystem::p
         throw std::runtime_error("cannot decode OCR image: " + image_path.u8string());
     }
     const auto start = timings ? Clock::now() : Clock::time_point{};
-    const auto detected = detection_->detector.detect(image.get(), page.image_width, page.image_height);
+    const auto detected = detection_->detector.detect_quads(image.get(), page.image_width, page.image_height);
     if (timings) {
         timings->page_detection.elapsed = Clock::now() - start;
         timings->page_detection.calls = 1;
     }
 
-    std::vector<NumberedTextBox> boxes;
-    boxes.reserve(detected.size());
-    for (const auto &box : detected) {
-        if (box.left < box.right && box.top < box.bottom) {
-            boxes.push_back({boxes.size() + 1, box});
+    const ImagePreprocessor preprocessor;
+    std::vector<std::optional<std::string>> texts(detected.size());
+    page.regions.reserve(detected.size());
+    for (std::size_t begin = 0; begin < detected.size(); begin += max_boxes_per_request) {
+        const auto end = std::min(begin + max_boxes_per_request, detected.size());
+        std::vector<RgbImage> images;
+        std::vector<NumberedTextCrop> batch;
+        images.reserve(end - begin);
+        batch.reserve(end - begin);
+        for (auto index = begin; index < end; ++index) {
+            const auto &region = detected[index];
+            auto rectified = preprocessor.rectify_text(image.get(), page.image_width, page.image_height, region.crop);
+            const auto bounds = TextBox::from_quad(region.crop, 0.0f);
+            const OcrCropGeometry crop{{bounds.left, bounds.top, bounds.right, bounds.bottom}, region.crop,
+                                       rectified.image.width, rectified.image.height, rectified.crop_to_source};
+            page.regions.push_back({region.detection, {}, {{region.detection, crop, {}, -1.0f, false, false}}});
+            images.push_back(std::move(rectified.image));
+            batch.push_back({index + 1, images.back()});
         }
-    }
-    std::vector<std::optional<std::string>> texts(boxes.size());
-    for (std::size_t begin = 0; begin < boxes.size(); begin += max_boxes_per_request) {
-        const auto end = std::min(begin + max_boxes_per_request, boxes.size());
-        const std::vector<NumberedTextBox> batch(boxes.begin() + begin, boxes.begin() + end);
-        auto unresolved = recognize_batch(client_, image.get(), result, batch, texts, timings);
+        auto unresolved = recognize_batch(client_, result, batch, texts, timings);
         if (!unresolved.empty()) {
-            unresolved = recognize_batch(client_, image.get(), result, unresolved, texts, timings);
+            unresolved = recognize_batch(client_, result, unresolved, texts, timings);
             if (!unresolved.empty()) {
                 throw std::runtime_error("multimodal OCR could not resolve input IDs " + list_ids(unresolved));
             }
         }
     }
-    page.regions.reserve(boxes.size());
-    for (const auto &region : boxes) {
-        const auto &box = region.box;
-        auto text = std::move(texts[region.id - 1].value());
-        const bool accepted = !text.empty();
-        const auto crop = OcrCropGeometry::from_rectangle({box.left, box.top, box.right, box.bottom});
-        OcrRecognition recognition{box, crop, std::move(text), -1.0f, accepted, false};
-        page.regions.push_back({box, {}, {std::move(recognition)}});
+    for (std::size_t index = 0; index < texts.size(); ++index) {
+        auto &recognition = page.regions[index].recognitions.front();
+        recognition.text = std::move(texts[index].value());
+        recognition.accepted = !recognition.text.empty();
     }
     return result;
 }

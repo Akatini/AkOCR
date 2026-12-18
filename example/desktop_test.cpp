@@ -103,6 +103,38 @@ void test_long_translation_fits() {
            "long translation changed the next line");
 }
 
+void test_translation_near_angled_text() {
+    constexpr int width = 160;
+    constexpr int height = 120;
+    RgbImage source{width, height, std::vector<unsigned char>(width * height * 3, 255)};
+    const auto ink = [&](OcrRect bounds) {
+        for (int y = bounds.top; y < bounds.bottom; ++y) {
+            std::fill_n(source.pixels.begin() + (y * width + bounds.left) * 3, (bounds.right - bounds.left) * 3, 32);
+        }
+    };
+    ink({52, 34, 64, 50});
+    ink({72, 34, 90, 50});
+    ink({141, 65, 146, 69});
+    const TextQuad neighbor{{{91, 103}, {145, 57}, {153, 68}, {99, 114}}};
+    OcrResult recognition;
+    recognition.page.image_width = width;
+    recognition.page.image_height = height;
+    recognition.text_lines = {
+        {"OK", {{"OK", OcrGeometry{{50, 30, 94, 60}, {}, OcrGeometrySource::local_detector}, {}, {}}}},
+        {"Next", {{"Next", OcrGeometry{{91, 57, 153, 114}, neighbor, OcrGeometrySource::local_detector}, {}, {}}}}
+    };
+    const TextBaseline baseline{{50, 60}, {94, 60}, 0, false, {{0, 0}}};
+    auto result = source;
+    ImageTextEditor{}.replace_on_baselines(source, result, recognition, {baseline}, "Yes");
+    expect(result.pixels != source.pixels, "the nearby angled box blocked an otherwise safe replacement");
+    for (int y = 57; y < height; ++y) {
+        const auto first = (y * width + 115) * 3;
+        const auto end = (y + 1) * width * 3;
+        expect(std::equal(result.pixels.begin() + first, result.pixels.begin() + end, source.pixels.begin() + first),
+               "the replacement changed nearby angled text");
+    }
+}
+
 void drag_widget(QWidget &widget, const QPoint &from, const QPoint &to) {
     const auto destination = widget.mapToGlobal(to);
     QMouseEvent press(QEvent::MouseButtonPress, from, widget.mapToGlobal(from), Qt::LeftButton,
@@ -2352,6 +2384,7 @@ int main(int argc, char **argv) try {
     test_translated_result_annotation();
     out << "PASS: Qt capture, shortcuts, image selection, annotation, pin controls, translation status, OCR settings and text zoom\n";
     test_long_translation_fits();
+    test_translation_near_angled_text();
     out << "PASS: long translations shrink to fit without altering the next line\n";
 
     if (args.size() == 1) {

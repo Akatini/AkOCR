@@ -141,7 +141,7 @@ QString image_translation_failure_message(bool has_text, qsizetype skipped) {
     if (skipped > 0) {
         return QObject::tr("%1 处文字未能回贴，未生成译图。").arg(skipped);
     }
-    return has_text ? QObject::tr("原图文字没有变化，未生成译图。")
+    return has_text ? QObject::tr("本次识别到的文字与译文相同，未生成译图。")
                     : QObject::tr("没有识别到可翻译的文字。");
 }
 

@@ -420,6 +420,24 @@ struct BaselineArea {
     std::vector<OcrRect> ink_seeds;
 };
 
+bool separated_from_rectangle(const TextQuad &quad, const TextQuad &rectangle) {
+    // The rectangle's axes are checked by the bounds test. Check the quad's edge normals as well.
+    for (std::size_t index = 0; index < quad.size(); ++index) {
+        const auto &start = quad[index];
+        const auto &end = quad[(index + 1) % quad.size()];
+        const auto project = [&](ImagePoint point) {
+            return point.y * (end.x - start.x) - point.x * (end.y - start.y);
+        };
+        const auto less = [&](ImagePoint a, ImagePoint b) { return project(a) < project(b); };
+        const auto [quad_min, quad_max] = std::minmax_element(quad.begin(), quad.end(), less);
+        const auto [rect_min, rect_max] = std::minmax_element(rectangle.begin(), rectangle.end(), less);
+        if (less(*quad_max, *rect_min) || less(*rect_max, *quad_min)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recognition, const TextBaseline &baseline) {
     const double dx = baseline.end.x - baseline.start.x;
     const double dy = baseline.end.y - baseline.start.y;
@@ -437,7 +455,7 @@ BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recogni
         for (auto &point : quad) {
             point = transform_point(source_to_axis, point);
         }
-        return TextBox::from_quad(quad, 0);
+        return quad;
     };
 
     double left = 0;
@@ -452,7 +470,7 @@ BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recogni
         if (!fragment.geometry) {
             throw std::invalid_argument("baseline fragment has no geometry");
         }
-        const auto box = project(*fragment.geometry);
+        const auto box = TextBox::from_quad(project(*fragment.geometry), 0);
         ink_seeds.push_back({box.left, box.top, box.right, box.bottom});
         left = std::min(left, static_cast<double>(box.left));
         right = std::max(right, static_cast<double>(box.right));
@@ -492,8 +510,12 @@ BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recogni
                 })) {
                 continue;
             }
-            const auto box = project(*fragments[index].geometry);
+            const auto quad = project(*fragments[index].geometry);
+            const auto box = TextBox::from_quad(quad, 0);
             if (box.left >= right || box.right <= left || box.top >= bottom || box.bottom <= top) {
+                continue;
+            }
+            if (separated_from_rectangle(quad, rectangle_quad(left, top, right, bottom))) {
                 continue;
             }
             // A nearby line can consume the extra margin without touching the text being replaced.
