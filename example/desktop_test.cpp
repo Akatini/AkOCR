@@ -380,6 +380,14 @@ void test_image_selection() {
            result && result->toPlainText().contains("missing-detector.onnx"),
            "switching tasks did not complete the requested page in the workbench");
 
+    window->show_result(DesktopTask::translate_image, QStringLiteral("翻译结果"), "translation without an image", {}, 2);
+    auto *failure = splitter->widget(1)->findChild<QPlainTextEdit *>();
+    const auto *failure_status = window->findChild<QLabel *>("imageSelectionStatus");
+    expect(image_tab->isChecked() && failure_status && failure_status->text() == QStringLiteral("译图失败") &&
+           failure && failure->toPlainText().contains(QStringLiteral("2 处文字未能回贴")) &&
+           !failure->toPlainText().contains("translation without an image"),
+           "an empty translated image did not show its own failure");
+
     QImage translated(image.size(), QImage::Format_RGB32);
     translated.fill(Qt::red);
     const auto show_translation = [&](const QString &text, const QImage &draft) {

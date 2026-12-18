@@ -265,9 +265,14 @@ void ImageSelectionWindow::show_busy() {
 void ImageSelectionWindow::show_result(DesktopTask task, const QString &title, const QString &text,
                                        const QImage &translated, qsizetype skipped, bool failed) {
     running_task_.reset();
-    task_results_[task_index(task)] = TaskResult{title, text, translated, skipped, failed};
-    if (task == DesktopTask::translate_image && !failed) {
-        task_results_[task_index(DesktopTask::translate_text)] = TaskResult{tr("翻译结果"), text, {}, 0, false};
+    auto &result = task_results_[task_index(task)];
+    if (task == DesktopTask::translate_image && translated.isNull() && !failed) {
+        result = TaskResult{tr("译图失败"), image_translation_failure_message(!text.isEmpty(), skipped), {}, 0, true};
+    } else {
+        result = TaskResult{title, text, translated, skipped, failed};
+        if (task == DesktopTask::translate_image && !failed && !text.isEmpty()) {
+            task_results_[task_index(DesktopTask::translate_text)] = TaskResult{tr("翻译结果"), text, {}, 0, false};
+        }
     }
     request_selected_task();
     display_result();

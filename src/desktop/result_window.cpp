@@ -133,6 +133,14 @@ QString task_progress_title(DesktopTask task) {
     return QObject::tr("正在处理");
 }
 
+QString image_translation_failure_message(bool has_text, qsizetype skipped) {
+    if (skipped > 0) {
+        return QObject::tr("%1 处文字未能回贴，未生成译图。").arg(skipped);
+    }
+    return has_text ? QObject::tr("原图文字没有变化，未生成译图。")
+                    : QObject::tr("没有识别到可翻译的文字。");
+}
+
 QDialog *show_task_progress(DesktopTask task) {
     auto *window = new QDialog;
     window->setAttribute(Qt::WA_DeleteOnClose);

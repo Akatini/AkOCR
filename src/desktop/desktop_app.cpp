@@ -66,21 +66,23 @@ DesktopApp::DesktopApp() {
             [this](const QString &text, const QString &error, const QImage &image, qsizetype skipped) {
         task_status_->setVisible(false);
         tray_.setToolTip(tr("ak_ocr 截屏"));
+        const bool image_task = pending_task_ == DesktopTask::translate_image;
         auto title = pending_task_ == DesktopTask::recognize ? tr("识别结果") : tr("翻译结果");
-        auto content = text.isEmpty() ? tr("没有识别到文字。") : text;
+        auto content = text.isEmpty() && !image_task ? tr("没有识别到文字。") : text;
         if (!error.isEmpty()) {
-            title = tr("处理失败");
+            title = image_task ? tr("译图失败") : tr("处理失败");
             content = error.contains("WinHTTP") && pending_task_ != DesktopTask::recognize
                 ? tr("请检查设置中的端口和本机 llama-server。\n\n") + error : error;
-        } else if (pending_task_ == DesktopTask::translate_image && image.isNull() && !text.isEmpty()) {
-            title = skipped > 0 ? tr("译文（%1 处未能回贴）").arg(skipped)
-                                : tr("译文（原图文字未发生变化）");
         }
         if (pending_selection_) {
             auto *selection = pending_selection_;
             pending_selection_ = nullptr;
             selection->show_result(pending_task_, title, content, image, skipped, !error.isEmpty());
             return;
+        }
+        if (image_task && image.isNull() && error.isEmpty()) {
+            title = tr("译图失败");
+            content = image_translation_failure_message(!text.isEmpty(), skipped);
         }
         const bool activate = (!overlay_ || !overlay_->isVisible()) && !QApplication::activeModalWidget();
         show_result(title, content, activate, pending_image_, image, skipped,
