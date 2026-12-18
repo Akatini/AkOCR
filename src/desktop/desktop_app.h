@@ -37,6 +37,7 @@ private:
     QSystemTrayIcon tray_;
     QMenu tray_menu_;
     QAction *capture_action_ = nullptr;
+    QAction *task_status_ = nullptr;
     QPointer<CaptureOverlay> overlay_;
     ImageSelectionWindow *image_selection_ = nullptr;
     ImageSelectionWindow *pending_selection_ = nullptr;

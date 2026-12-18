@@ -12,6 +12,7 @@
 #include <QImageReader>
 #include <QKeySequence>
 #include <QLabel>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSplitter>
@@ -67,6 +68,12 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     status_->hide();
     status_row_ = new QHBoxLayout;
     status_row_->addWidget(status_, 1);
+    progress_ = new QProgressBar(this);
+    progress_->setRange(0, 0);
+    progress_->setTextVisible(false);
+    progress_->setFixedWidth(96);
+    progress_->hide();
+    status_row_->addWidget(progress_);
     discard_ = new QPushButton(this);
     connect(discard_, &QPushButton::clicked, this, &ImageSelectionWindow::discard_result);
     status_row_->addWidget(discard_);
@@ -174,14 +181,15 @@ void ImageSelectionWindow::set_reference(QImage image, const QString &name, cons
     update_reference_actions();
 }
 
-void ImageSelectionWindow::set_processing(bool processing) {
+void ImageSelectionWindow::set_processing(bool processing, const QString &message) {
     processing_ = processing;
     choose_->setEnabled(!processing);
     paste_->setEnabled(!processing);
     actions_->setEnabled(!processing && !preview_->image().isNull());
+    progress_->setVisible(processing);
     update_reference_actions();
     if (processing) {
-        status_->setText(tr("正在处理…"));
+        status_->setText(message.isEmpty() ? tr("正在处理") : message);
         status_->show();
     }
 }

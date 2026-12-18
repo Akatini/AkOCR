@@ -355,7 +355,10 @@ void test_image_selection() {
     settings.detector = directory.filePath("missing-detector.onnx");
     settings.save();
     recognize->click();
-    expect(!recognize->isEnabled() && window->isVisible(), "image window did not stay open while processing");
+    auto *progress = window->findChild<QProgressBar *>();
+    const auto *status = window->findChild<QLabel *>("imageSelectionStatus");
+    expect(!recognize->isEnabled() && window->isVisible() && progress && progress->isVisible() &&
+           status && status->text() == QStringLiteral("正在识别"), "workbench did not display inline progress");
     QEventLoop loop;
     QTimer poll;
     QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
@@ -365,7 +368,7 @@ void test_image_selection() {
     QTimer::singleShot(3000, &loop, &QEventLoop::quit);
     loop.exec();
     auto *result = window->findChild<QPlainTextEdit *>();
-    expect(recognize->isEnabled() && result && result->toPlainText().contains("missing-detector.onnx"),
+    expect(recognize->isEnabled() && !progress->isVisible() && result && result->toPlainText().contains("missing-detector.onnx"),
            "recognition failure did not appear inside the image selection window");
 
     QImage translated(image.size(), QImage::Format_RGB32);
@@ -1136,9 +1139,9 @@ bool test_text_zoom(QPlainTextEdit &editor) {
     return waited_for_step && enlarged && point_size() == initial && editor.toPlainText() == text;
 }
 
-void test_capture_translation_feedback() {
+void test_capture_task_feedback(const QString &action, const QString &title) {
     const QTemporaryDir directory;
-    expect(directory.isValid(), "cannot isolate a failing screenshot translation");
+    expect(directory.isValid(), "cannot isolate a failing screenshot job");
     auto settings = DesktopSettings::load();
     auto missing_model = settings;
     missing_model.backend = DesktopOcrBackend::local;
@@ -1159,32 +1162,39 @@ void test_capture_translation_feedback() {
     drag_widget(*overlay, {40, 40}, {179, 109});
     auto *panel = overlay->findChild<CapturePanel *>();
     expect(panel && panel->isVisible(), "the screenshot actions did not open");
-    panel_button(*panel, QStringLiteral("译图"))->click();
+    panel_button(*panel, action)->click();
     settings.save();
 
     QPointer<QDialog> result;
+    QAction *tray_status = nullptr;
     for (auto *window : QApplication::topLevelWidgets()) {
         if (auto *dialog = qobject_cast<QDialog *>(window); dialog && dialog->isVisible() &&
-            dialog->findChild<QProgressBar *>()) {
+            dialog->windowTitle() == title && dialog->findChild<QProgressBar *>()) {
             result = dialog;
-            break;
+        }
+        if (auto *menu = qobject_cast<QMenu *>(window)) {
+            for (auto *item : menu->actions()) {
+                if (item->text() == title && item->isVisible()) {
+                    tray_status = item;
+                }
+            }
         }
     }
-    expect(result && !overlay->isVisible(), "the screenshot translation did not show immediate progress");
+    expect(result && tray_status && !overlay->isVisible(), "the screenshot job did not show immediate progress");
     QEventLoop loop;
     QObject::connect(result, &QWidget::windowTitleChanged, &loop, &QEventLoop::quit);
     QTimer::singleShot(3000, &loop, &QEventLoop::quit);
     loop.exec();
     const auto *error = result->findChild<QPlainTextEdit *>();
-    expect(result->isVisible() && !result->findChild<QProgressBar *>() && error &&
+    expect(result->isVisible() && !result->findChild<QProgressBar *>() && !tray_status->isVisible() && error &&
            error->toPlainText().contains(QStringLiteral("找不到检测模型")),
-           "the screenshot translation did not display its failure in the progress window");
+           "the screenshot job did not clear progress and display its failure");
     result->close();
 }
 
 void test_result_viewer() {
     const auto title = QStringLiteral("Test OCR result viewer");
-    auto *progress = show_image_translation_progress();
+    auto *progress = show_task_progress(DesktopTask::recognize);
     show_result(title, QStringLiteral("OCR result\n").repeated(80), false, {}, {}, 0, progress);
     for (auto *window : QApplication::topLevelWidgets()) {
         if (window->windowTitle() == title) {
@@ -1211,7 +1221,7 @@ void test_translated_result_annotation() {
     original.fill(Qt::blue);
     QImage translated(original.size(), original.format());
     translated.fill(Qt::white);
-    auto *result = show_image_translation_progress();
+    auto *result = show_task_progress(DesktopTask::translate_image);
     show_result(QStringLiteral("翻译结果"), QStringLiteral("译文示例"), true, original, translated, 0, result);
     auto *tabs = result->findChild<QTabBar *>();
     auto *preview = result->findChild<ImagePreview *>();
@@ -1680,7 +1690,9 @@ int main(int argc, char **argv) try {
     test_ocr_config_migration();
     test_ocr_settings();
     test_capture_shortcut();
-    test_capture_translation_feedback();
+    test_capture_task_feedback(QStringLiteral("识别"), QStringLiteral("正在识别"));
+    test_capture_task_feedback(QStringLiteral("翻译"), QStringLiteral("正在翻译"));
+    test_capture_task_feedback(QStringLiteral("译图"), QStringLiteral("正在生成译图"));
     test_result_viewer();
     test_translated_result_annotation();
     out << "PASS: Qt capture, shortcuts, image selection, annotation, pin controls, translation status, OCR settings and text zoom\n";

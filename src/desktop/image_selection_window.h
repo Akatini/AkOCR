@@ -10,11 +10,11 @@
 class ImagePreview;
 class QHBoxLayout;
 class QLabel;
+class QProgressBar;
 class QPushButton;
 class QShortcut;
 class QSplitter;
 class QVBoxLayout;
-enum class DesktopTask;
 
 class ImageSelectionWindow final : public QWidget {
     Q_OBJECT
@@ -22,7 +22,7 @@ class ImageSelectionWindow final : public QWidget {
 public:
     ImageSelectionWindow();
     void load_image(const QString &path);
-    void set_processing(bool processing);
+    void set_processing(bool processing, const QString &message = {});
     void show_result(const QString &title, const QString &text, const QImage &translated, qsizetype skipped);
     void show_busy();
 
@@ -46,6 +46,7 @@ private:
     QPushButton *paste_;
     QLabel *filename_;
     QLabel *status_;
+    QProgressBar *progress_;
     QWidget *actions_;
     QPushButton *discard_;
     QPushButton *stage_;

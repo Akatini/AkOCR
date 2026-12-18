@@ -47,6 +47,9 @@ unsigned int chord_virtual_key(const RAWKEYBOARD &key) {
 
 DesktopApp::DesktopApp() {
     tray_.setIcon(tray_icon());
+    task_status_ = tray_menu_.addAction(QString{});
+    task_status_->setEnabled(false);
+    task_status_->setVisible(false);
     capture_action_ = tray_menu_.addAction(tr("截屏"), this, &DesktopApp::capture);
     tray_menu_.addAction(tr("图片工作台…"), this, &DesktopApp::show_image_selection);
     tray_menu_.addAction(tr("设置…"), this, &DesktopApp::settings);
@@ -61,6 +64,8 @@ DesktopApp::DesktopApp() {
     });
     connect(&jobs_, &DesktopJobs::completed, this,
             [this](const QString &text, const QString &error, const QImage &image, qsizetype skipped) {
+        task_status_->setVisible(false);
+        tray_.setToolTip(tr("ak_ocr 截屏"));
         auto title = pending_task_ == DesktopTask::recognize ? tr("识别结果") : tr("翻译结果");
         auto content = text.isEmpty() ? tr("没有识别到文字。") : text;
         if (!error.isEmpty()) {
@@ -207,9 +212,7 @@ void DesktopApp::capture() {
         connect(overlay, &CaptureOverlay::task_requested, this, [this, overlay](DesktopTask task, const QImage &image) {
             if (submit_image(image, task)) {
                 overlay->close();
-                if (task == DesktopTask::translate_image) {
-                    pending_result_ = show_image_translation_progress();
-                }
+                pending_result_ = show_task_progress(task);
             }
         });
         overlay_->show();
@@ -231,8 +234,12 @@ bool DesktopApp::submit_image(const QImage &image, DesktopTask task, ImageSelect
     pending_task_ = task;
     pending_image_ = !selection && task == DesktopTask::translate_image ? image : QImage{};
     pending_selection_ = selection;
+    const auto status = task_progress_title(task);
+    task_status_->setText(status);
+    task_status_->setVisible(true);
+    tray_.setToolTip(tr("ak_ocr · %1").arg(status));
     if (selection) {
-        selection->set_processing(true);
+        selection->set_processing(true, status);
     }
     return true;
 }

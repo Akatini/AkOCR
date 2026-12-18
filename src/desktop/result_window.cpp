@@ -1,5 +1,6 @@
 #include "result_window.h"
 
+#include "desktop_jobs.h"
 #include "image_windows.h"
 #include "zoomable_text_edit.h"
 
@@ -123,14 +124,23 @@ ResultView create_result_view(QWidget &parent, const QString &text, const QImage
     return view;
 }
 
-QDialog *show_image_translation_progress() {
+QString task_progress_title(DesktopTask task) {
+    switch (task) {
+    case DesktopTask::recognize: return QObject::tr("正在识别");
+    case DesktopTask::translate_text: return QObject::tr("正在翻译");
+    case DesktopTask::translate_image: return QObject::tr("正在生成译图");
+    }
+    return QObject::tr("正在处理");
+}
+
+QDialog *show_task_progress(DesktopTask task) {
     auto *window = new QDialog;
     window->setAttribute(Qt::WA_DeleteOnClose);
-    window->setWindowTitle(QObject::tr("正在生成译图"));
+    window->setWindowTitle(task_progress_title(task));
     auto *layout = new QVBoxLayout(window);
     auto *status = new QWidget(window);
     auto *status_layout = new QVBoxLayout(status);
-    status_layout->addWidget(new QLabel(QObject::tr("正在识别并翻译截图…"), status));
+    status_layout->addWidget(new QLabel(QObject::tr("关闭此窗口后，任务仍会继续。"), status));
     auto *progress = new QProgressBar(status);
     progress->setRange(0, 0);
     progress->setTextVisible(false);

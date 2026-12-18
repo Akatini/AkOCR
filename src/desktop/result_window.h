@@ -7,6 +7,7 @@ class ImagePreview;
 class QDialog;
 class QTabBar;
 class QWidget;
+enum class DesktopTask;
 
 struct ResultView {
     QWidget *content = nullptr;
@@ -18,7 +19,8 @@ struct ResultView {
 
 ResultView create_result_view(QWidget &parent, const QString &text, const QImage &original, const QImage &translated,
                               qsizetype skipped, ImagePreview *reference = nullptr, const QString &image_label = {});
-QDialog *show_image_translation_progress();
+QString task_progress_title(DesktopTask task);
+QDialog *show_task_progress(DesktopTask task);
 void show_result(const QString &title, const QString &text, bool activate,
                  const QImage &original = {}, const QImage &translated = {}, qsizetype skipped = 0,
                  QDialog *window = nullptr);
