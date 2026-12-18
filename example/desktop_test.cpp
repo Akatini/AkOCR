@@ -1204,65 +1204,77 @@ bool test_text_zoom(QPlainTextEdit &editor, Qt::KeyboardModifiers modifiers) {
     return waited_for_step && enlarged && point_size() == initial && editor.toPlainText() == text;
 }
 
-void test_capture_task_feedback(const QString &action, const QString &title) {
+void test_capture_task_feedback() {
     const QTemporaryDir directory;
     expect(directory.isValid(), "cannot isolate a failing screenshot job");
     const auto settings = DesktopSettings::load();
     const auto configured = task_fixture_settings(directory);
-    auto missing_model = configured;
-    missing_model.detector.clear();
-    missing_model.save();
     DesktopApp desktop;
-    desktop.capture();
-    QApplication::processEvents();
+    QPointer<QDialog> previous;
+    for (const auto task : {DesktopTask::recognize, DesktopTask::translate_text, DesktopTask::translate_image}) {
+        auto missing_model = configured;
+        missing_model.detector.clear();
+        missing_model.save();
+        const auto action = task == DesktopTask::recognize ? QStringLiteral("识别")
+            : task == DesktopTask::translate_text ? QStringLiteral("翻译") : QStringLiteral("译图");
+        const auto title = task_progress_title(task);
+        desktop.capture();
+        QApplication::processEvents();
+        desktop.capture();
 
-    CaptureOverlay *overlay = nullptr;
-    for (auto *window : QApplication::topLevelWidgets()) {
-        if (auto *capture = qobject_cast<CaptureOverlay *>(window); capture && capture->isVisible()) {
-            overlay = capture;
-            break;
+        CaptureOverlay *overlay = nullptr;
+        for (auto *window : QApplication::topLevelWidgets()) {
+            if (auto *capture = qobject_cast<CaptureOverlay *>(window); capture && capture->isVisible()) {
+                expect(!overlay, "opening capture twice created a second overlay");
+                overlay = capture;
+            }
         }
-    }
-    expect(overlay, "the desktop did not open a capture overlay");
-    drag_widget(*overlay, {40, 40}, {179, 109});
-    auto *panel = overlay->findChild<CapturePanel *>();
-    expect(panel && panel->isVisible(), "the screenshot actions did not open");
-    auto *task = panel_button(*panel, action);
-    expect_disabled_hint(*task, QStringLiteral("检测模型"));
-    task->click();
-    expect(overlay->isVisible(), "an unavailable screenshot action closed the capture");
-    configured.save();
-    panel->hide();
-    panel->show();
-    expect(task->isEnabled(), "the screenshot action did not update when its configuration was restored");
-    task->click();
-    settings.save();
+        expect(overlay, "the desktop did not open a capture overlay");
+        drag_widget(*overlay, {40, 40}, {179, 109});
+        auto *panel = overlay->findChild<CapturePanel *>();
+        expect(panel && panel->isVisible(), "the screenshot actions did not open");
+        auto *button = panel_button(*panel, action);
+        expect_disabled_hint(*button, QStringLiteral("检测模型"));
+        button->click();
+        expect(overlay->isVisible(), "an unavailable screenshot action closed the capture");
+        configured.save();
+        panel->hide();
+        panel->show();
+        expect(button->isEnabled(), "the screenshot action did not update when its configuration was restored");
+        button->click();
+        settings.save();
 
-    QPointer<QDialog> result;
-    QAction *tray_status = nullptr;
-    for (auto *window : QApplication::topLevelWidgets()) {
-        if (auto *dialog = qobject_cast<QDialog *>(window); dialog && dialog->isVisible() &&
-            dialog->windowTitle() == title && dialog->findChild<QProgressBar *>()) {
-            result = dialog;
-        }
-        if (auto *menu = qobject_cast<QMenu *>(window)) {
-            for (auto *item : menu->actions()) {
-                if (item->text() == title && item->isVisible()) {
-                    tray_status = item;
+        QPointer<QDialog> result;
+        QAction *tray_status = nullptr;
+        for (auto *window : QApplication::topLevelWidgets()) {
+            if (auto *dialog = qobject_cast<QDialog *>(window); dialog && dialog->isVisible() &&
+                dialog->windowTitle() == title && dialog->findChild<QProgressBar *>()) {
+                result = dialog;
+            }
+            if (auto *menu = qobject_cast<QMenu *>(window)) {
+                for (auto *item : menu->actions()) {
+                    if (item->text() == title && item->isVisible()) {
+                        tray_status = item;
+                    }
                 }
             }
         }
+        expect(result && tray_status && !overlay->isVisible(), "the screenshot job did not show immediate progress");
+        expect(!previous || result == previous, "the screenshot job did not reuse the previous result window");
+        QEventLoop loop;
+        QObject::connect(result, &QWidget::windowTitleChanged, &loop, &QEventLoop::quit);
+        QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+        loop.exec();
+        const auto *error = result->findChild<QPlainTextEdit *>();
+        expect(result->isVisible() && !result->findChild<QProgressBar *>() && !tray_status->isVisible() && error &&
+               error->toPlainText().contains("invalid-detector.onnx"),
+               "the screenshot job did not clear progress and display its failure");
+        previous = result;
+        if (task == DesktopTask::translate_text) {
+            result->showMinimized();
+        }
     }
-    expect(result && tray_status && !overlay->isVisible(), "the screenshot job did not show immediate progress");
-    QEventLoop loop;
-    QObject::connect(result, &QWidget::windowTitleChanged, &loop, &QEventLoop::quit);
-    QTimer::singleShot(3000, &loop, &QEventLoop::quit);
-    loop.exec();
-    const auto *error = result->findChild<QPlainTextEdit *>();
-    expect(result->isVisible() && !result->findChild<QProgressBar *>() && !tray_status->isVisible() && error &&
-           error->toPlainText().contains("invalid-detector.onnx"),
-           "the screenshot job did not clear progress and display its failure");
-    result->close();
+    previous->close();
 }
 
 void test_result_viewer() {
@@ -1912,9 +1924,7 @@ int main(int argc, char **argv) try {
     test_ocr_config_migration();
     test_ocr_settings();
     test_capture_shortcut();
-    test_capture_task_feedback(QStringLiteral("识别"), QStringLiteral("正在识别"));
-    test_capture_task_feedback(QStringLiteral("翻译"), QStringLiteral("正在翻译"));
-    test_capture_task_feedback(QStringLiteral("译图"), QStringLiteral("正在生成译图"));
+    test_capture_task_feedback();
     test_result_viewer();
     test_translated_result_annotation();
     out << "PASS: Qt capture, shortcuts, image selection, annotation, pin controls, translation status, OCR settings and text zoom\n";

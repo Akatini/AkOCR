@@ -144,50 +144,70 @@ QString image_translation_failure_message(bool has_text, qsizetype skipped) {
                     : QObject::tr("没有识别到可翻译的文字。");
 }
 
-QDialog *show_task_progress(DesktopTask task) {
-    auto *window = new QDialog;
-    window->setAttribute(Qt::WA_DeleteOnClose);
+namespace {
+
+QWidget *replace_page(QDialog *&window) {
+    if (!window || window->isHidden()) {
+        window = new QDialog;
+        window->setAttribute(Qt::WA_DeleteOnClose);
+        new QVBoxLayout(window);
+    }
+    auto *layout = window->layout();
+    if (auto *previous = layout->takeAt(0)) {
+        delete previous->widget();
+        delete previous;
+    }
+    auto *page = new QWidget(window);
+    layout->addWidget(page);
+    return page;
+}
+
+void present(QDialog &window, bool activate) {
+    window.setAttribute(Qt::WA_ShowWithoutActivating, !activate);
+    if (activate && window.isMinimized()) {
+        window.showNormal();
+    } else {
+        window.show();
+    }
+    if (activate) {
+        window.raise();
+        window.activateWindow();
+    }
+}
+
+} // namespace
+
+QDialog *show_task_progress(DesktopTask task, QDialog *window) {
+    const bool new_window = !window || window->isHidden();
+    auto *status = replace_page(window);
     window->setWindowTitle(task_progress_title(task));
-    auto *layout = new QVBoxLayout(window);
-    auto *status = new QWidget(window);
     auto *status_layout = new QVBoxLayout(status);
+    status_layout->setContentsMargins(0, 0, 0, 0);
     status_layout->addWidget(new QLabel(QObject::tr("关闭此窗口后，任务仍会继续。"), status));
     auto *progress = new QProgressBar(status);
     progress->setRange(0, 0);
     progress->setTextVisible(false);
     status_layout->addWidget(progress);
-    layout->addWidget(status);
-    window->resize(350, window->sizeHint().height());
-    window->show();
-    window->raise();
-    window->activateWindow();
+    if (new_window) {
+        window->resize(350, window->sizeHint().height());
+    }
+    present(*window, true);
     return window;
 }
 
-void show_result(const QString &title, const QString &text, bool activate,
-                 const QImage &original, const QImage &translated, qsizetype skipped, QDialog *window,
-                 DesktopJobs *selection_jobs) {
-    QVBoxLayout *layout;
-    if (window) {
-        layout = static_cast<QVBoxLayout *>(window->layout());
-        if (auto *status = layout->takeAt(0)) {
-            delete status->widget();
-            delete status;
-        }
-    } else {
-        window = new QDialog;
-        window->setAttribute(Qt::WA_DeleteOnClose);
-        layout = new QVBoxLayout(window);
-    }
-    window->setAttribute(Qt::WA_ShowWithoutActivating, !activate);
-    window->setWindowTitle(title);
-    const auto view = create_result_view(*window, text, original, translated, skipped);
+QDialog *show_result(const QString &title, const QString &text, bool activate,
+                     const QImage &original, const QImage &translated, qsizetype skipped, QDialog *window,
+                     DesktopJobs *selection_jobs) {
+    auto *page = replace_page(window);
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(0, 0, 0, 0);
+    const auto view = create_result_view(*page, text, original, translated, skipped);
     if (view.navigation) {
         layout->addWidget(view.navigation, 0, Qt::AlignLeft);
     }
     if (selection_jobs && translated.isNull() && DesktopSettings::load().auto_translate_selection) {
         auto *source = static_cast<QPlainTextEdit *>(view.content);
-        auto *splitter = new QSplitter(Qt::Horizontal, window);
+        auto *splitter = new QSplitter(Qt::Horizontal, page);
         splitter->setChildrenCollapsible(false);
         splitter->addWidget(source);
         const auto prepare = [jobs = QPointer<DesktopJobs>(selection_jobs)](
@@ -209,21 +229,19 @@ void show_result(const QString &title, const QString &text, bool activate,
         layout->addWidget(view.content, 1);
     }
     if (!view.notice.isEmpty()) {
-        layout->addWidget(new QLabel(view.notice, window));
+        layout->addWidget(new QLabel(view.notice, page));
     }
-    auto *close = new QPushButton(QObject::tr("关闭"), window);
+    auto *close = new QPushButton(QObject::tr("关闭"), page);
     QObject::connect(close, &QPushButton::clicked, window, &QDialog::close);
     auto *footer = new QHBoxLayout;
     footer->addWidget(view.actions, 1);
     footer->addWidget(close);
     layout->addLayout(footer);
-    window->resize(translated.isNull() ? QSize(540, 330) : QSize(720, 510));
-    window->show();
-    if (activate) {
-        if (window->isMinimized()) {
-            window->showNormal();
-        }
-        window->raise();
-        window->activateWindow();
+    if (!window->property("hasTaskResult").toBool()) {
+        window->resize(translated.isNull() ? QSize(540, 330) : QSize(720, 510));
+        window->setProperty("hasTaskResult", true);
     }
+    present(*window, activate);
+    window->setWindowTitle(title);
+    return window;
 }

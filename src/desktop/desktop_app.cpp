@@ -89,10 +89,8 @@ DesktopApp::DesktopApp() {
         const bool activate = (!overlay_ || !overlay_->isVisible()) && !QApplication::activeModalWidget();
         auto *selection_jobs = pending_task_ == DesktopTask::recognize && error.isEmpty() && !text.isEmpty()
             ? &jobs_ : nullptr;
-        show_result(title, content, activate, pending_image_, image, skipped,
-                    pending_result_ && pending_result_->isVisible() ? pending_result_.data() : nullptr,
-                    selection_jobs);
-        pending_result_ = nullptr;
+        result_window_ = show_result(title, content, activate, pending_image_, image, skipped,
+                                     result_window_.data(), selection_jobs);
         pending_image_ = {};
     });
     qApp->installNativeEventFilter(this);
@@ -108,7 +106,7 @@ DesktopApp::~DesktopApp() {
     qApp->removeNativeEventFilter(this);
     delete overlay_.data();
     delete image_selection_;
-    delete pending_result_.data();
+    delete result_window_.data();
 }
 
 bool DesktopApp::nativeEventFilter(const QByteArray &type, void *message, qintptr *) {
@@ -220,7 +218,7 @@ void DesktopApp::capture() {
         connect(overlay, &CaptureOverlay::task_requested, this, [this, overlay](DesktopTask task, const QImage &image) {
             if (submit_image(image, task)) {
                 overlay->close();
-                pending_result_ = show_task_progress(task);
+                result_window_ = show_task_progress(task, result_window_.data());
             }
         });
         overlay_->show();

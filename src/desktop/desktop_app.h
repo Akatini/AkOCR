@@ -41,7 +41,7 @@ private:
     QPointer<CaptureOverlay> overlay_;
     ImageSelectionWindow *image_selection_ = nullptr;
     ImageSelectionWindow *pending_selection_ = nullptr;
-    QPointer<QDialog> pending_result_;
+    QPointer<QDialog> result_window_;
     DesktopJobs jobs_;
     QImage pending_image_;
     DesktopTask pending_task_ = DesktopTask::recognize;
