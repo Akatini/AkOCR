@@ -2,7 +2,7 @@
 
 <img src="assets/doc_media/iris-icon.png" width="96" height="96" alt="AkOCR 的像素鸢尾花图标">
 
-AkOCR 是由 Akatini 开发的 Windows 截图与 OCR 工具，目前仍在开发中。可从托盘开始截图，也可在图片工作台打开或粘贴已有图片。两个入口都支持标注、识别、翻译和译图。
+AkOCR 是由 C++ 开发的 Windows 截图与 OCR 工具，目前仍在开发中。可从托盘开始截图，也可在图片工作台打开或粘贴已有图片。两个入口都支持标注、识别、翻译和译图。
 
 ![AkOCR 功能总览。多屏截图与图片工作台都支持标注、识别、译文和译图。识别与翻译的服务可独立配置。](assets/doc_media/overview.svg)
 
