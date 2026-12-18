@@ -1171,6 +1171,43 @@ void test_result_viewer() {
     throw std::runtime_error("OCR result window did not open");
 }
 
+void test_translated_result_annotation() {
+    QImage original(320, 200, QImage::Format_RGB32);
+    original.fill(Qt::blue);
+    QImage translated(original.size(), original.format());
+    translated.fill(Qt::white);
+    auto *result = show_image_translation_progress();
+    show_result(QStringLiteral("翻译结果"), QStringLiteral("译文示例"), true, original, translated, 0, result);
+    auto *tabs = result->findChild<QTabBar *>();
+    auto *preview = result->findChild<ImagePreview *>();
+    auto *annotate = panel_button(*result, QStringLiteral("标注"));
+    expect(tabs && tabs->count() == 3 && preview && annotate->isEnabled(), "the translated result did not offer annotation");
+
+    annotate->click();
+    auto *editor = QApplication::activeModalWidget();
+    auto *canvas = editor ? editor->findChild<QWidget *>("annotationCanvas") : nullptr;
+    expect(canvas, "the translated result did not open the annotation tools");
+    const auto center = canvas->rect().center();
+    drag_widget(*canvas, center - QPoint(30, 0), center + QPoint(30, 0));
+    panel_button(*editor, QStringLiteral("完成标注"))->click();
+    const auto edited = preview->image();
+    const auto sample = edited.rect().center();
+    expect(edited.size() == translated.size() && edited.pixelColor(sample) != Qt::white,
+           "finishing annotation did not update the translated preview");
+
+    tabs->setCurrentIndex(1);
+    expect(!annotate->isEnabled() && preview->image() == original, "annotation changed the original image or was offered on its tab");
+    tabs->setCurrentIndex(2);
+    expect(!annotate->isEnabled(), "the transcript offered image annotation");
+    tabs->setCurrentIndex(0);
+    expect(annotate->isEnabled() && preview->image() == edited, "switching tabs discarded the annotation");
+    panel_button(*result, QStringLiteral("复制当前项"))->click();
+    const auto copied = QApplication::clipboard()->image();
+    expect(copied.size() == edited.size() && copied.pixelColor(sample) == edited.pixelColor(sample),
+           "copying the translated result omitted the annotation");
+    result->close();
+}
+
 void test_restore_settings_from_tray() {
     DesktopApp desktop;
     QAction *settings_action = nullptr;
@@ -1609,6 +1646,7 @@ int main(int argc, char **argv) try {
     test_capture_shortcut();
     test_capture_translation_feedback();
     test_result_viewer();
+    test_translated_result_annotation();
     out << "PASS: Qt capture, shortcuts, image selection, annotation, pin controls, translation status, OCR settings and text zoom\n";
 
     if (args.size() == 1) {
