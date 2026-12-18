@@ -1,9 +1,11 @@
 #include "capture_overlay.h"
 
+#include "capture_color_picker.h"
 #include "capture_panel.h"
 #include "image_windows.h"
 
 #include <QCloseEvent>
+#include <QCursor>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -20,9 +22,9 @@ constexpr int minimum_size = 3;
 
 } // namespace
 
-CaptureOverlay::CaptureOverlay(QScreen &screen, QImage screenshot)
+CaptureOverlay::CaptureOverlay(QScreen &screen, QImage screenshot, CaptureColorFormat color_format)
     : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
-      screenshot_(std::move(screenshot)) {
+      screenshot_(std::move(screenshot)), color_picker_(new CaptureColorPicker(color_format, this)) {
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowTitle(tr("AkOCR 截屏"));
     setScreen(&screen);
@@ -32,6 +34,7 @@ CaptureOverlay::CaptureOverlay(QScreen &screen, QImage screenshot)
 }
 
 void CaptureOverlay::clear_selection() {
+    color_picker_->hide();
     if (annotation_) {
         annotation_->close();
         annotation_ = nullptr;
@@ -47,9 +50,37 @@ void CaptureOverlay::clear_selection() {
     update();
 }
 
+bool CaptureOverlay::copy_color() const {
+    if (!color_picker_->isVisible()) {
+        return false;
+    }
+    color_picker_->copy_color();
+    return true;
+}
+
+bool CaptureOverlay::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == panel_ && event->type() == QEvent::Enter) {
+        color_picker_->hide();
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
 void CaptureOverlay::closeEvent(QCloseEvent *event) {
     QWidget::closeEvent(event);
     emit dismissed();
+}
+
+void CaptureOverlay::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    update_color_picker(mapFromGlobal(QCursor::pos()));
+}
+
+void CaptureOverlay::enterEvent(QEnterEvent *event) {
+    update_color_picker(event->position());
+}
+
+void CaptureOverlay::leaveEvent(QEvent *) {
+    color_picker_->hide();
 }
 
 void CaptureOverlay::paintEvent(QPaintEvent *) {
@@ -81,6 +112,11 @@ void CaptureOverlay::paintEvent(QPaintEvent *) {
 void CaptureOverlay::keyPressEvent(QKeyEvent *event) {
     if (event->key() == Qt::Key_Escape) {
         close();
+    } else if (event->key() == Qt::Key_C && event->modifiers() == Qt::NoModifier && !annotation_) {
+        if (!copy_color()) {
+            emit color_copy_requested();
+        }
+        event->accept();
     } else {
         QWidget::keyPressEvent(event);
     }
@@ -116,6 +152,7 @@ void CaptureOverlay::mousePressEvent(QMouseEvent *event) {
         panel_->hide();
     }
     setFocus();
+    update_color_picker(event->position());
     update();
 }
 
@@ -127,6 +164,7 @@ void CaptureOverlay::mouseMoveEvent(QMouseEvent *event) {
     } else {
         update_cursor(position);
     }
+    update_color_picker(event->position());
 }
 
 void CaptureOverlay::mouseReleaseEvent(QMouseEvent *event) {
@@ -146,6 +184,7 @@ void CaptureOverlay::mouseReleaseEvent(QMouseEvent *event) {
         show_selection_actions();
     }
     update_cursor(position);
+    update_color_picker(event->position());
     update();
 }
 
@@ -219,14 +258,42 @@ void CaptureOverlay::update_selection(const QPoint &position) {
     }
 }
 
-QRect CaptureOverlay::selection_pixels() const {
+QPoint CaptureOverlay::capture_pixel(const QPointF &position) const {
     const double sx = static_cast<double>(screenshot_.width()) / width();
     const double sy = static_cast<double>(screenshot_.height()) / height();
-    const int left = qRound(selection_.left() * sx);
-    const int top = qRound(selection_.top() * sy);
-    const int right = qRound((selection_.right() + 1) * sx);
-    const int bottom = qRound((selection_.bottom() + 1) * sy);
-    return QRect(left, top, right - left, bottom - top);
+    return {qRound(position.x() * sx), qRound(position.y() * sy)};
+}
+
+QRect CaptureOverlay::selection_pixels() const {
+    const auto start = capture_pixel(selection_.topLeft());
+    const auto end = capture_pixel(selection_.bottomRight() + QPoint(1, 1));
+    return QRect(start, QSize(end.x() - start.x(), end.y() - start.y()));
+}
+
+void CaptureOverlay::update_color_picker(const QPointF &position) {
+    if (annotation_ || screenshot_.isNull() || !QRectF(rect()).contains(position)) {
+        color_picker_->hide();
+        return;
+    }
+    const auto mapped = capture_pixel(position);
+    const QPoint pixel(qBound(0, mapped.x(), screenshot_.width() - 1),
+                       qBound(0, mapped.y(), screenshot_.height() - 1));
+    // Windows Qt screen origins use virtual desktop pixel coordinates even under mixed scaling.
+    const auto coordinates = selection_.isEmpty() ? screen()->geometry().topLeft() + pixel
+                                                  : pixel - selection_pixels().topLeft();
+    const auto size = CaptureColorPicker::sample_size();
+    const QRect area(pixel - QPoint(size.width() / 2, size.height() / 2), size);
+    auto sample = screenshot_.copy(area);
+    sample.setDevicePixelRatio(1);
+    if (!annotated_screenshot_.isNull()) {
+        const auto marked = area.intersected(selection_pixels());
+        if (!marked.isEmpty()) {
+            QPainter painter(&sample);
+            painter.drawImage(marked.topLeft() - area.topLeft(), annotated_screenshot_, marked);
+        }
+    }
+    color_picker_->show_sample(std::move(sample), coordinates, position.toPoint(),
+                              panel_ && panel_->isVisible() ? panel_->geometry() : QRect{});
 }
 
 void CaptureOverlay::show_selection_actions() {
@@ -236,6 +303,7 @@ void CaptureOverlay::show_selection_actions() {
     const QRect desktop_area(mapToGlobal(selection_.topLeft()), selection_.size());
     if (!panel_) {
         panel_ = new CapturePanel(std::move(image), desktop_area, this);
+        panel_->installEventFilter(this);
         connect(panel_, &CapturePanel::dismissed, this, &QWidget::close);
         connect(panel_, &CapturePanel::saving_changed, this, &CaptureOverlay::saving_changed);
         connect(panel_, &CapturePanel::annotation_requested, this, &CaptureOverlay::annotate_selection);
@@ -252,6 +320,7 @@ void CaptureOverlay::annotate_selection() {
     if (annotation_ || panel_->image().isNull()) {
         return;
     }
+    color_picker_->hide();
     panel_->hide();
     annotation_ = open_capture_annotation(*this, selection_, panel_->image(), [this](QImage image) {
         annotation_ = nullptr;
@@ -266,6 +335,7 @@ void CaptureOverlay::annotate_selection() {
         }
         show_selection_actions();
         setFocus();
+        update_color_picker(mapFromGlobal(QCursor::pos()));
         update();
     });
     update();

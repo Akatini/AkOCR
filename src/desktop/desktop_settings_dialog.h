@@ -72,6 +72,7 @@ private:
     QSpinBox *listen_port_;
     QLineEdit *model_;
     CaptureShortcutEdit *hotkey_;
+    QComboBox *capture_color_format_;
     QCheckBox *pin_image_glow_;
     QCheckBox *launch_at_login_;
     QPushButton *start_;

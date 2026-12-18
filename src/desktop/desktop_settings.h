@@ -7,6 +7,7 @@
 
 enum class DesktopOcrBackend { local, cloud_ocr, multimodal, multimodal_with_detector };
 enum class DesktopTranslationBackend { local, language_model };
+enum class CaptureColorFormat { rgb, hsv };
 
 struct DesktopTranslationSettings {
     static constexpr int default_port = 17860;
@@ -30,6 +31,7 @@ struct DesktopSettings {
     DesktopTranslationSettings translation;
     bool pin_image_glow = true;
     bool auto_translate_selection = true;
+    CaptureColorFormat capture_color_format = CaptureColorFormat::rgb;
 
     static QString migrate_ocr_config(const QString &application_directory);
     static DesktopSettings load();

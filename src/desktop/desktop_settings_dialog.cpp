@@ -261,6 +261,12 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     auto *hotkey_hint = new QLabel(tr("点击输入框后同时按下组合键，例如 Ctrl+Alt+A 或 Ctrl+A+B。"));
     hotkey_hint->setWordWrap(true);
     capture->addRow(QString{}, hotkey_hint);
+    capture_color_format_ = new QComboBox;
+    capture_color_format_->setObjectName("captureColorFormat");
+    capture_color_format_->addItem(QStringLiteral("RGB"), static_cast<int>(CaptureColorFormat::rgb));
+    capture_color_format_->addItem(QStringLiteral("HSV"), static_cast<int>(CaptureColorFormat::hsv));
+    capture_color_format_->setCurrentIndex(capture_color_format_->findData(static_cast<int>(preferences.capture_color_format)));
+    capture->addRow(tr("取色格式"), capture_color_format_);
     pin_image_glow_ = new QCheckBox(tr("显示淡蓝光边"));
     pin_image_glow_->setChecked(preferences.pin_image_glow);
     capture->addRow(tr("悬浮贴图"), pin_image_glow_);
@@ -510,7 +516,8 @@ DesktopSettings DesktopSettingsDialog::preferences() const {
             detector_->text().trimmed(), recognizer_->text().trimmed(), dictionary_->text().trimmed(),
             config_directory_, provider_->currentData().toString(),
             language_->currentText(), hotkey_->shortcut(), translation(), pin_image_glow_->isChecked(),
-            auto_translate_selection_->isChecked()};
+            auto_translate_selection_->isChecked(),
+            static_cast<CaptureColorFormat>(capture_color_format_->currentData().toInt())};
 }
 
 DesktopTranslationSettings DesktopSettingsDialog::translation() const {

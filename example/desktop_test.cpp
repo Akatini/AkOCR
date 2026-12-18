@@ -172,7 +172,7 @@ void test_capture() {
     screen.setPixelColor(260, 204, Qt::yellow);
     auto *primary = QApplication::primaryScreen();
     expect(primary != nullptr, "Qt did not create a test screen");
-    CaptureOverlay overlay(*primary, screen);
+    CaptureOverlay overlay(*primary, screen, CaptureColorFormat::rgb);
     overlay.setAttribute(Qt::WA_DeleteOnClose, false);
     overlay.resize(640, 360);
     overlay.show();
@@ -241,6 +241,51 @@ void test_capture() {
     expect(!overlay.isVisible(), "Escape did not dismiss the selection and toolbar");
 }
 
+void test_capture_color_picker() {
+    auto *screen = QApplication::primaryScreen();
+    expect(screen, "the color picker test needs a screen");
+    QImage screenshot(800, 600, QImage::Format_RGB32);
+    screenshot.setDevicePixelRatio(2);
+    screenshot.fill(Qt::black);
+    screenshot.setPixelColor(200, 160, QColor(0, 128, 255));
+
+    for (const auto format : {CaptureColorFormat::rgb, CaptureColorFormat::hsv}) {
+        CaptureOverlay overlay(*screen, screenshot, format);
+        overlay.setAttribute(Qt::WA_DeleteOnClose, false);
+        overlay.resize(400, 300);
+        overlay.show();
+        const auto hover = [&](const QPoint &point) {
+            QMouseEvent move(QEvent::MouseMove, point, overlay.mapToGlobal(point), Qt::NoButton,
+                             Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(&overlay, &move);
+        };
+        hover({100, 80});
+        auto *picker = overlay.findChild<QWidget *>("captureColorPicker");
+        expect(picker && picker->isVisible() && overlay.rect().contains(picker->geometry()),
+               "the pointer sample was not visible inside the capture overlay");
+        auto *coordinates = picker->findChild<QLabel *>("capturePickerCoordinates");
+        auto *color = picker->findChild<QLabel *>("capturePickerColor");
+        const auto global = screen->geometry().topLeft() + QPoint(200, 160);
+        expect(coordinates && coordinates->text() == QStringLiteral("(%1, %2)").arg(global.x()).arg(global.y()),
+               "the pointer position did not use the desktop pixel coordinates");
+        const auto expected = format == CaptureColorFormat::hsv ? QStringLiteral("209°, 100%, 100%")
+                                                                : QStringLiteral("0, 128, 255");
+        expect(color && color->text().endsWith(expected), "the sampler did not read the high DPI source pixel");
+        QKeyEvent copy(QEvent::KeyPress, Qt::Key_C, Qt::NoModifier);
+        QApplication::sendEvent(&overlay, &copy);
+        expect(QApplication::clipboard()->text() == expected, "C did not copy the selected color format");
+        drag_widget(overlay, {90, 70}, {150, 120});
+        hover({100, 80});
+        expect(coordinates->text() == "(20, 20)" && color->text().endsWith(expected),
+               "the sample was not relative to the cropped image");
+        drag_widget(overlay, {120, 95}, {130, 105});
+        hover({100, 80});
+        expect(coordinates->text() == "(0, 0)", "moving the selection did not move the coordinate origin");
+        hover({399, 299});
+        expect(overlay.rect().contains(picker->geometry()), "the sampler extended past the screen edge");
+    }
+}
+
 void test_capture_multiple_screens() {
     const auto screens = QApplication::screens();
     if (QApplication::platformName() != "windows" || screens.size() < 2) {
@@ -278,6 +323,19 @@ void test_capture_multiple_screens() {
         }
     }
     expect(primary && secondary, "capture did not have a primary and secondary overlay");
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(primary, &leave);
+    const QPoint sample_point(30, 30);
+    QMouseEvent move(QEvent::MouseMove, sample_point, secondary->mapToGlobal(sample_point),
+                     Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(secondary, &move);
+    auto *sample = secondary->findChild<QLabel *>("capturePickerColor");
+    expect(sample && sample->isVisible(), "the color picker did not follow the pointer to a secondary display");
+    QApplication::clipboard()->setText({});
+    QKeyEvent copy_color(QEvent::KeyPress, Qt::Key_C, Qt::NoModifier);
+    QApplication::sendEvent(primary, &copy_color);
+    expect(QApplication::clipboard()->text() == sample->text().section("  ", 1),
+           "C did not copy from the display under the pointer");
     drag_widget(*primary, {40, 40}, {179, 109});
     auto *first = primary->findChild<CapturePanel *>();
     expect(first && first->isVisible(), "the primary display did not allow selection");
@@ -320,7 +378,7 @@ void test_capture_annotation() {
     QImage screenshot(1280, 720, QImage::Format_RGB32);
     screenshot.setDevicePixelRatio(2);
     screenshot.fill(Qt::white);
-    CaptureOverlay overlay(*QApplication::primaryScreen(), screenshot);
+    CaptureOverlay overlay(*QApplication::primaryScreen(), screenshot, CaptureColorFormat::rgb);
     overlay.setAttribute(Qt::WA_DeleteOnClose, false);
     overlay.resize(640, 360);
     overlay.show();
@@ -669,7 +727,7 @@ void test_image_selection() {
     if (QApplication::platformName() == "offscreen") {
         QImage screenshot(240, 160, QImage::Format_RGB32);
         screenshot.fill(Qt::blue);
-        CaptureOverlay capture(*QApplication::primaryScreen(), screenshot);
+        CaptureOverlay capture(*QApplication::primaryScreen(), screenshot, CaptureColorFormat::rgb);
         capture.setAttribute(Qt::WA_DeleteOnClose, false);
         capture.resize(screenshot.size());
         capture.show();
@@ -1786,13 +1844,24 @@ void test_ocr_settings() {
 
 void test_capture_shortcut() {
     auto settings = DesktopSettings::load();
+    expect(settings.capture_color_format == CaptureColorFormat::rgb, "the capture color format did not default to RGB");
     settings.hotkey = CaptureShortcut::from_string("Ctrl+A");
     DesktopJobs jobs;
     DesktopSettingsDialog dialog(settings, jobs);
     dialog.show();
     dialog.focus_hotkey();
     auto *recorder = dialog.findChild<QLineEdit *>("captureShortcut");
+    auto *color_format = dialog.findChild<QComboBox *>("captureColorFormat");
     expect(recorder && recorder->isVisible(), "the screenshot shortcut recorder is missing");
+    expect(color_format && color_format->isVisible() && color_format->currentText() == "RGB",
+           "the screenshot tab did not show the current color format");
+    color_format->setCurrentIndex(color_format->findData(static_cast<int>(CaptureColorFormat::hsv)));
+    auto capture_settings = settings;
+    capture_settings.capture_color_format = dialog.preferences().capture_color_format;
+    capture_settings.save();
+    expect(DesktopSettings::load().capture_color_format == CaptureColorFormat::hsv,
+           "the selected color format was not saved");
+    settings.save();
     expect(dialog.preferences().hotkey.to_string() == "Ctrl+A", "the existing screenshot shortcut did not load");
 
     const auto send_key = [recorder](QEvent::Type type, Qt::Key key, Qt::KeyboardModifiers modifiers, bool repeat = false) {
@@ -2151,7 +2220,7 @@ void capture_readme_screens(const QString &project_path) {
         painter.drawImage(image_origin, card);
         painter.end();
 
-        CaptureOverlay overlay(*QApplication::primaryScreen(), background);
+        CaptureOverlay overlay(*QApplication::primaryScreen(), background, CaptureColorFormat::rgb);
         overlay.setAttribute(Qt::WA_DeleteOnClose, false);
         overlay.setGeometry(0, 0, background.width(), background.height());
         overlay.show();
@@ -2248,6 +2317,7 @@ int main(int argc, char **argv) try {
         return 0;
     }
     test_capture();
+    test_capture_color_picker();
     test_capture_multiple_screens();
     test_capture_annotation();
     test_image_selection();

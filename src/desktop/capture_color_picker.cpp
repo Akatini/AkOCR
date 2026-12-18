@@ -1,0 +1,111 @@
+#include "capture_color_picker.h"
+
+#include "desktop_settings.h"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QLabel>
+#include <QPainter>
+#include <QVBoxLayout>
+
+#include <utility>
+
+namespace {
+
+constexpr int cell_size = 12;
+const QRect preview(8, 8, 13 * cell_size, 7 * cell_size);
+
+} // namespace
+
+QSize CaptureColorPicker::sample_size() {
+    return preview.size() / cell_size;
+}
+
+CaptureColorPicker::CaptureColorPicker(CaptureColorFormat format, QWidget *parent)
+    : QWidget(parent), format_(format), coordinates_label_(new QLabel(this)), color_label_(new QLabel(this)) {
+    setObjectName("captureColorPicker");
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setFixedSize(172, 157);
+    setStyleSheet("QLabel { color: #f4f8ff; background: transparent; font-size: 12px; }"
+                  "QLabel#capturePickerColor { font-weight: 600; }"
+                  "QLabel#capturePickerHint { color: #c2cedf; font-size: 11px; }");
+    coordinates_label_->setObjectName("capturePickerCoordinates");
+    color_label_->setObjectName("capturePickerColor");
+    auto *hint = new QLabel(tr("按 C 复制颜色值"), this);
+    hint->setObjectName("capturePickerHint");
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(8, preview.bottom() + 5, 8, 6);
+    layout->setSpacing(1);
+    layout->addWidget(coordinates_label_, 0, Qt::AlignHCenter);
+    layout->addWidget(color_label_, 0, Qt::AlignHCenter);
+    layout->addWidget(hint, 0, Qt::AlignHCenter);
+    hide();
+}
+
+void CaptureColorPicker::show_sample(QImage magnified, const QPoint &coordinates,
+                                     const QPoint &cursor, const QRect &toolbar) {
+    magnified_ = std::move(magnified);
+    color_ = magnified_.pixelColor(sample_size().width() / 2, sample_size().height() / 2);
+    if (format_ == CaptureColorFormat::hsv) {
+        color_text_ = QStringLiteral("%1°, %2%, %3%").arg(qMax(0, color_.hsvHue()))
+            .arg(qRound(color_.hsvSaturationF() * 100)).arg(qRound(color_.valueF() * 100));
+    } else {
+        color_text_ = QStringLiteral("%1, %2, %3").arg(color_.red()).arg(color_.green()).arg(color_.blue());
+    }
+    coordinates_label_->setText(QStringLiteral("(%1, %2)").arg(coordinates.x()).arg(coordinates.y()));
+    color_label_->setText((format_ == CaptureColorFormat::hsv ? QStringLiteral("HSV  ") : QStringLiteral("RGB  "))
+                          + color_text_);
+
+    constexpr int gap = 18;
+    const auto bounds = parentWidget()->rect();
+    const int left = cursor.x() - gap - width();
+    const int right = cursor.x() + gap;
+    const int above = cursor.y() - gap - height();
+    const int below = cursor.y() + gap;
+    const bool fits_right = right + width() <= bounds.width();
+    const bool fits_below = below + height() <= bounds.height();
+    QPoint position(fits_right ? right : left, fits_below ? below : above);
+    if (QRect(position, size()).intersects(toolbar)) {
+        for (const QPoint alternate : {QPoint(position.x(), fits_below ? above : below),
+                                       QPoint(fits_right ? left : right, position.y()),
+                                       QPoint(fits_right ? left : right, fits_below ? above : below)}) {
+            const QRect candidate(alternate, size());
+            if (bounds.contains(candidate) && !candidate.intersects(toolbar)) {
+                position = alternate;
+                break;
+            }
+        }
+    }
+    move(qBound(0, position.x(), qMax(0, bounds.width() - width())),
+         qBound(0, position.y(), qMax(0, bounds.height() - height())));
+    show();
+    update();
+}
+
+void CaptureColorPicker::copy_color() const {
+    QApplication::clipboard()->setText(color_text_);
+}
+
+void CaptureColorPicker::paintEvent(QPaintEvent *) {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QColor("#56667d"));
+    painter.setBrush(QColor("#202c3d"));
+    painter.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 8, 8);
+
+    painter.fillRect(preview, QColor("#35435a"));
+    painter.drawImage(preview, magnified_);
+    const QRect center(preview.topLeft() + QPoint(preview.width() / 2 - cell_size / 2,
+                                                  preview.height() / 2 - cell_size / 2),
+                       QSize(cell_size, cell_size));
+    const QColor crosshair(62, 151, 255, 115);
+    painter.fillRect(center.x() + cell_size / 2, preview.top(), 1, preview.height(), crosshair);
+    painter.fillRect(preview.left(), center.y() + cell_size / 2, preview.width(), 1, crosshair);
+    painter.fillRect(center, color_);
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    painter.setPen(QColor("#1b2432"));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRect(center.adjusted(0, 0, -1, -1));
+    painter.setPen(Qt::white);
+    painter.drawRect(center.adjusted(1, 1, -2, -2));
+}

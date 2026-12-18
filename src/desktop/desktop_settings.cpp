@@ -114,7 +114,8 @@ DesktopSettings DesktopSettings::load() {
             translation_protocol
         },
         saved.value("capture/pin_image_glow", true).toBool(),
-        saved.value("ocr/auto_translate_selection", true).toBool()
+        saved.value("ocr/auto_translate_selection", true).toBool(),
+        saved.value("capture/color_format").toString() == "hsv" ? CaptureColorFormat::hsv : CaptureColorFormat::rgb
     };
 }
 
@@ -130,6 +131,7 @@ void DesktopSettings::save() const {
     target.setValue("translation/language", language);
     target.setValue("capture/hotkey", hotkey.to_string());
     target.setValue("capture/pin_image_glow", pin_image_glow);
+    target.setValue("capture/color_format", capture_color_format == CaptureColorFormat::hsv ? "hsv" : "rgb");
     target.setValue("translation/listen_port", translation.listen_port);
     target.remove("translation/mode");
     target.remove("translation/existing_port");

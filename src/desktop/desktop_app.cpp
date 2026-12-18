@@ -192,13 +192,14 @@ void DesktopApp::capture() {
         if (!capture_overlays_.isEmpty() || QApplication::activeModalWidget()) {
             return;
         }
+        const auto color_format = DesktopSettings::load().capture_color_format;
         // Grab all screens before any overlay can appear in a screenshot.
         for (auto *screen : QGuiApplication::screens()) {
             auto screenshot = screen->grabWindow(0).toImage();
             if (screenshot.isNull()) {
                 continue;
             }
-            auto *overlay = new CaptureOverlay(*screen, std::move(screenshot));
+            auto *overlay = new CaptureOverlay(*screen, std::move(screenshot), color_format);
             capture_overlays_.append(overlay);
             connect(overlay, &CaptureOverlay::dismissed, this, [this, overlay] {
                 if (capture_overlays_.contains(overlay)) {
@@ -209,6 +210,13 @@ void DesktopApp::capture() {
                 for (const auto &other : capture_overlays_) {
                     if (other && other != overlay) {
                         other->clear_selection();
+                    }
+                }
+            });
+            connect(overlay, &CaptureOverlay::color_copy_requested, this, [this] {
+                for (const auto &candidate : capture_overlays_) {
+                    if (candidate && candidate->copy_color()) {
+                        break;
                     }
                 }
             });
