@@ -88,7 +88,8 @@ DesktopSettings DesktopSettings::load() {
             executable_override,
             saved.value("translation/model").toString()
         },
-        saved.value("capture/pin_image_glow", true).toBool()
+        saved.value("capture/pin_image_glow", true).toBool(),
+        saved.value("ocr/auto_translate_selection", true).toBool()
     };
 }
 
@@ -100,6 +101,7 @@ void DesktopSettings::save() const {
     target.setValue("ocr/recognizer", recognizer);
     target.setValue("ocr/dictionary", dictionary);
     target.setValue("ocr/supplier", provider);
+    target.setValue("ocr/auto_translate_selection", auto_translate_selection);
     target.setValue("translation/language", language);
     target.setValue("capture/hotkey", hotkey.to_string());
     target.setValue("capture/pin_image_glow", pin_image_glow);

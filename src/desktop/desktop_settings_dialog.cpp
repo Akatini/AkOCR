@@ -271,6 +271,11 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
 }
 
 void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSettings &preferences) {
+    auto_translate_selection_ = new QCheckBox(tr("划选文字后自动翻译"));
+    auto_translate_selection_->setObjectName("ocrAutoTranslateSelection");
+    auto_translate_selection_->setChecked(preferences.auto_translate_selection);
+    form.addRow(tr("识别结果"), auto_translate_selection_);
+
     backend_ = new QComboBox;
     backend_->setObjectName("ocrSource");
     backend_->addItems({tr("本地 OCR"), tr("云服务")});
@@ -458,7 +463,8 @@ DesktopSettings DesktopSettingsDialog::preferences() const {
     return {backend, static_cast<OcrExecutionProvider>(device_->currentIndex()),
             detector_->text().trimmed(), recognizer_->text().trimmed(), dictionary_->text().trimmed(),
             config_directory_, provider_->currentData().toString(),
-            language_->currentText().trimmed(), hotkey_->shortcut(), translation(), pin_image_glow_->isChecked()};
+            language_->currentText().trimmed(), hotkey_->shortcut(), translation(), pin_image_glow_->isChecked(),
+            auto_translate_selection_->isChecked()};
 }
 
 DesktopTranslationSettings DesktopSettingsDialog::translation() const {

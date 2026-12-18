@@ -1372,6 +1372,10 @@ void test_ocr_settings() {
     DesktopJobs jobs;
     DesktopSettingsDialog dialog(settings, jobs);
     dialog.show();
+    auto *auto_translate = dialog.findChild<QCheckBox *>("ocrAutoTranslateSelection");
+    expect(auto_translate && auto_translate->isVisible() && auto_translate->isChecked(),
+           "automatic selection translation was not enabled by default");
+    auto_translate->setChecked(false);
     auto *detector = dialog.findChild<QLineEdit *>("ocrDetector");
     auto *recognizer = dialog.findChild<QLineEdit *>("ocrRecognizer");
     auto *dictionary = dialog.findChild<QLineEdit *>("ocrDictionary");
@@ -1382,6 +1386,12 @@ void test_ocr_settings() {
     dictionary->setText(directory.filePath("my-dictionary.txt"));
     dialog.preferences().save();
     const auto reloaded = DesktopSettings::load();
+    DesktopSettingsDialog saved_dialog(reloaded, jobs);
+    auto *saved_auto_translate = saved_dialog.findChild<QCheckBox *>("ocrAutoTranslateSelection");
+    expect(!reloaded.auto_translate_selection && saved_auto_translate && !saved_auto_translate->isChecked(),
+           "automatic selection translation did not stay disabled after saving");
+    auto_translate->setChecked(true);
+    dialog.preferences().save();
     expect(reloaded.detector == detector->text() && reloaded.recognizer == recognizer->text() &&
            reloaded.dictionary == dictionary->text(), "OCR file choices did not persist independently");
     expect(reloaded.config == app_config && saved.value("ocr/config") == directory.filePath("old-config"),
@@ -1663,6 +1673,7 @@ void test_selection_translation() {
     auto local = settings;
     local.translation.mode = DesktopTranslationMode::existing;
     local.translation.existing_port = endpoint.serverPort();
+    local.auto_translate_selection = true;
     local.save();
     DesktopJobs jobs;
     auto *window = show_task_progress(DesktopTask::recognize);
@@ -1696,9 +1707,23 @@ void test_selection_translation() {
     select(original.indexOf('\n') + 1, original.size());
     expect(wait_until([&] { return first_cancelled && output->toPlainText() == "Latest translation"; }) &&
            requests == 2 && !loading->isVisible(), "replacing the selection did not cancel the old request");
+    QApplication::processEvents();
+    expect(source->mapToGlobal(QPoint()).y() == output->mapToGlobal(QPoint()).y(),
+           "the translated text did not align with the original");
     select(0, 0);
     expect(panel->isHidden(), "clearing the selection did not hide the translation pane");
     window->close();
+
+    local.auto_translate_selection = false;
+    local.save();
+    auto *disabled_window = show_task_progress(DesktopTask::recognize);
+    show_result(QStringLiteral("识别结果"), original, false, {}, {}, 0, disabled_window, &jobs);
+    auto *disabled_source = disabled_window->findChild<QPlainTextEdit *>();
+    expect(disabled_source && !disabled_window->findChild<QWidget *>("selectionTranslation"),
+           "disabling automatic translation did not remove the selection pane");
+    disabled_source->selectAll();
+    expect(disabled_source->textCursor().hasSelection(), "disabling translation prevented selecting recognized text");
+    disabled_window->close();
     settings.save();
 }
 

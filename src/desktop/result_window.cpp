@@ -184,7 +184,7 @@ void show_result(const QString &title, const QString &text, bool activate,
     if (view.navigation) {
         layout->addWidget(view.navigation, 0, Qt::AlignLeft);
     }
-    if (selection_jobs && translated.isNull()) {
+    if (selection_jobs && translated.isNull() && DesktopSettings::load().auto_translate_selection) {
         auto *source = static_cast<QPlainTextEdit *>(view.content);
         auto *splitter = new QSplitter(Qt::Horizontal, window);
         splitter->setChildrenCollapsible(false);

@@ -21,7 +21,6 @@ SelectionTranslation::SelectionTranslation(QPlainTextEdit &source, DesktopJobs &
     setObjectName("selectionTranslation");
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->addWidget(new QLabel(tr("选区译文"), this));
     auto *loading_layout = new QVBoxLayout(loading_);
     loading_->setObjectName("selectionTranslationLoading");
     loading_layout->addStretch();

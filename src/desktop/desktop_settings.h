@@ -32,6 +32,7 @@ struct DesktopSettings {
     CaptureShortcut hotkey;
     DesktopTranslationSettings translation;
     bool pin_image_glow = true;
+    bool auto_translate_selection = true;
 
     static QString migrate_ocr_config(const QString &application_directory);
     static DesktopSettings load();

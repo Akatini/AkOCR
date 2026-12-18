@@ -57,6 +57,7 @@ private:
     QComboBox *cloud_type_;
     QComboBox *provider_;
     QCheckBox *local_detection_;
+    QCheckBox *auto_translate_selection_;
     QLabel *provider_status_;
     QPushButton *edit_provider_;
     QPushButton *edit_credentials_;
