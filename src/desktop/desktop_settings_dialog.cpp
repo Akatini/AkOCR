@@ -271,11 +271,6 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
 }
 
 void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSettings &preferences) {
-    auto_translate_selection_ = new QCheckBox(tr("划选文字后自动翻译"));
-    auto_translate_selection_->setObjectName("ocrAutoTranslateSelection");
-    auto_translate_selection_->setChecked(preferences.auto_translate_selection);
-    form.addRow(tr("识别结果"), auto_translate_selection_);
-
     backend_ = new QComboBox;
     backend_->setObjectName("ocrSource");
     backend_->addItems({tr("本地 OCR"), tr("云服务")});
@@ -327,6 +322,11 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
     auto *model_status = new QLabel;
     model_status->setWordWrap(true);
     form.addRow(model_status);
+
+    auto_translate_selection_ = new QCheckBox(tr("划选文字后自动翻译"));
+    auto_translate_selection_->setObjectName("ocrAutoTranslateSelection");
+    auto_translate_selection_->setChecked(preferences.auto_translate_selection);
+    form.addRow(tr("识别结果"), auto_translate_selection_);
 
     const auto update_rows = [this, &form, detector, recognizer, dictionary, model_status] {
         const bool local = backend_->currentIndex() == 0;
