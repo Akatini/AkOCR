@@ -1,6 +1,7 @@
 #include "port_argument.h"
 #include "translation/context.h"
 #include "translation/engine.h"
+#include "translation/text_policy.h"
 #include "utf8_argument.h"
 
 #include <charconv>
@@ -103,6 +104,51 @@ void run_tests(const TranslationEngine &translator) {
                                      default_context_bytes);
     expect_translation(translator, context.make_request(1, u8"简体中文"),
                        "Automatic paragraph context", u8"分支");
+
+    for (const auto source : {u8"请将 useGPU 设为 true，然后点击 Save Changes。",
+                              u8"请将 useGPU 设为 true，然后点击 sAvE cHaNgEs。"}) {
+        const auto mixed = translator.translate(source, u8"简体中文");
+        if (mixed.find("useGPU") == std::string::npos || mixed.find("Save Changes") != std::string::npos ||
+            mixed.find("sAvE cHaNgEs") != std::string::npos || mixed.find(u8"保存") == std::string::npos) {
+            throw std::runtime_error("mixed-language label translation failed: " + mixed);
+        }
+        std::cout << "PASS mixed-language label: " << mixed << '\n';
+    }
+}
+
+void run_text_policy_tests() {
+    using namespace translation_text;
+    const auto offline = TranslationEngine::local(1);
+    constexpr auto chinese = u8"关闭应用前请保存 README.md。";
+    expect_translation(offline, {chinese, u8"简体中文"}, "skip text already in target language", chinese);
+    if (can_keep_original(u8"請開啟設定。", u8"简体中文") ||
+        can_keep_original(u8"请打开设置。", u8"繁體中文") ||
+        can_keep_original(u8"設定を開く。", u8"简体中文") ||
+        can_keep_original("FILE", "English") ||
+        can_keep_original(u8"请点 SAVE CHANGES。", u8"简体中文") ||
+        can_keep_original(u8"请 cLiCk。", u8"简体中文") ||
+        can_keep_original(u8"微笑 friends.SoIsay。", u8"简体中文")) {
+        throw std::runtime_error("mixed or ambiguous text was incorrectly skipped");
+    }
+
+    const std::string input = "Open GitHub, README.md and https://example.org/Api/v2 in v2.4.1.";
+    if (protected_terms(input) != "GitHub | README.md | https://example.org/Api/v2 | v2.4.1" ||
+        restore_term_case(input, u8"打开 github 和 readme.md，访问 https://example.org/api/v2。") !=
+            u8"打开 GitHub 和 README.md，访问 https://example.org/Api/v2。" ||
+        restore_term_case("GitHub github", "GITHUB") != "GITHUB") {
+        throw std::runtime_error("case-sensitive term preservation failed");
+    }
+    const std::string result = u8"点击 SAVE CHANGES，然后打开 README.md。";
+    const auto phrases = untranslated_english_phrases(result, result, u8"简体中文");
+    if (normalize_english_case(u8"请 sAvE cHaNgEs, 保留 useGPU。", u8"简体中文") !=
+            u8"请 save changes, 保留 useGPU。" ||
+        phrases.size() != 1 || phrases.front().lowercase_text != "save changes" ||
+        phrases.front().start != result.find("SAVE CHANGES") ||
+        !untranslated_english_phrases(u8"使用 Visual Studio。", u8"使用 Visual Studio。", u8"简体中文").empty() ||
+        !untranslated_english_phrases(u8"请点 Save Changes。", "Click Save Changes.", u8"简体中文").empty()) {
+        throw std::runtime_error("mixed-language phrase detection failed");
+    }
+    std::cout << "PASS mixed-language and case-preservation policy\n";
 }
 
 } // namespace
@@ -112,10 +158,12 @@ int wmain(int argc, wchar_t **argv) {
     try {
         if (argc == 2 && std::wstring_view(argv[1]) == L"--test-context") {
             run_context_tests();
+            run_text_policy_tests();
             return 0;
         }
         if (argc == 3 && std::wstring_view(argv[1]) == L"--test") {
             run_context_tests();
+            run_text_policy_tests();
             const auto translator = TranslationEngine::local(parse_port(utf8_argument(argv[2])));
             run_tests(translator);
             return 0;

@@ -6,6 +6,7 @@
 #include "image/encoded_image.h"
 #include "image/text_baseline.h"
 #include "ocr_translation_layout.h"
+#include "translation/text_policy.h"
 
 namespace {
 
@@ -45,6 +46,8 @@ ImageTranslationResult OcrApplication::translate_image(const std::filesystem::pa
     const auto baselines = estimate_text_baselines(source, recognition);
     const auto blocks = translate_ocr_blocks(recognition, baselines, target_language, translator, max_context_bytes);
     ImageTranslationResult result{source, format_translated_ocr_text(blocks), 0, {}};
+    result.already_in_target_language = !blocks.empty() && std::all_of(blocks.begin(), blocks.end(),
+        [&](const auto &block) { return translation_text::can_keep_original(block.original, target_language); });
     for (const auto &block : blocks) {
         if (block.translated == block.original) {
             continue;

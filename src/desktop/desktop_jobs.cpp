@@ -183,7 +183,7 @@ bool DesktopJobs::submit(QImage image, DesktopTask task, DesktopSettings options
                     const auto result = app.translate_image(path, options.language.toStdString(), translator);
                     text = QString::fromStdString(result.text);
                     skipped = static_cast<qsizetype>(result.skipped.size());
-                    if (result.edited_lines > 0) {
+                    if (result.edited_lines > 0 || result.already_in_target_language) {
                         const auto &rgb = result.image;
                         translated_image = QImage(rgb.pixels.data(), rgb.width, rgb.height,
                                                   static_cast<qsizetype>(rgb.width) * 3, QImage::Format_RGB888).copy();

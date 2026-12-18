@@ -1,10 +1,12 @@
 #include "local_backend.h"
 
 #include "engine.h"
+#include "text_policy.h"
 
 #include <windows.h>
 #include <winhttp.h>
 
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -78,19 +80,47 @@ std::string post_completion(std::uint16_t port, std::string &payload) {
 
 std::string LocalTranslationBackend::translate(const TranslationRequest &request) const {
     auto payload = completion_payload(request);
-    return completion_text(post_completion(port_, payload));
+    const auto translated = completion_text(post_completion(port_, payload));
+    const auto phrases = translation_text::untranslated_english_phrases(request.text, translated, request.target_language);
+    std::string result = translated;
+    // Bound extra local calls for dense screenshots with many short labels.
+    const auto count = std::min<std::size_t>(phrases.size(), 2);
+    for (auto index = count; index > 0; --index) {
+        const auto &phrase = phrases[index - 1];
+        try {
+            auto phrase_payload = completion_payload({phrase.lowercase_text, request.target_language});
+            const auto replacement = completion_text(post_completion(port_, phrase_payload));
+            if (translation_text::can_keep_original(replacement, request.target_language)) {
+                result.replace(phrase.start, phrase.lowercase_text.size(), replacement);
+            }
+        } catch (const std::runtime_error &) {
+            // A failed supplemental request must not discard the complete first response.
+        } catch (const Json::exception &) {
+        }
+    }
+    return result;
 }
 
 std::string LocalTranslationBackend::completion_payload(const TranslationRequest &request) {
     std::string prompt;
-    if (request.context.find_first_not_of(" \t\r\n") == std::string::npos) {
-        prompt = u8"将以下文本翻译为" + request.target_language + u8"，只输出译文。\n\n";
-        prompt.append(request.text);
+    const auto terms = translation_text::protected_terms(request.text);
+    const bool mixed = translation_text::mixes_han_and_latin(request.text);
+    const bool has_context = request.context.find_first_not_of(" \t\r\n") != std::string::npos;
+    if (!has_context) {
+        prompt = u8"将以下文本翻译为" + request.target_language + u8"，只输出译文。";
     } else {
         prompt = u8"【背景信息】\n" + request.context +
                  u8"\n【背景结束】\n\n请结合背景信息。将以下待翻译文本翻译为" + request.target_language +
-                 u8"。只输出待翻译文本的译文，保留正文的信息和条件。\n\n【待翻译文本】\n" + request.text;
+                 u8"。只输出待翻译文本的译文，保留正文的信息和条件。";
     }
+    if (mixed) {
+        prompt += u8"\n同一句混用多种语言时，保留已是目标语言的部分和技术缩写，翻译其他语言的普通词句，包括全大写的普通词。";
+    }
+    if (!terms.empty()) {
+        prompt += u8"\n保留以下词项及其大小写：" + terms;
+    }
+    prompt += has_context || mixed || !terms.empty() ? u8"\n\n【待翻译文本】\n" : "\n\n";
+    prompt += translation_text::normalize_english_case(request.text, request.target_language);
 
     return Json{
         {"messages", Json::array({{{"role", "user"}, {"content", prompt}}})},

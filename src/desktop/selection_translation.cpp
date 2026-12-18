@@ -7,6 +7,7 @@
 #include "translation/engine.h"
 #include "translation/local_backend.h"
 #include "translation/model_backend.h"
+#include "translation/text_policy.h"
 #include "zoomable_text_edit.h"
 
 #include <QLabel>
@@ -81,6 +82,10 @@ void SelectionTranslation::translate_selection() {
         return;
     }
     const auto settings = DesktopSettings::load();
+    if (translation_text::can_keep_original(selection_.toStdString(), settings.language.toStdString())) {
+        show_text(selection_);
+        return;
+    }
     if (settings.translation.backend != DesktopTranslationBackend::local) {
         if (const auto reason = translation_configuration_error(settings); !reason.isEmpty()) {
             show_text(reason);
@@ -125,7 +130,9 @@ void SelectionTranslation::request_translation(quint16 port, const QString &lang
                 return;
             }
             try {
-                show_text(QString::fromStdString(LocalTranslationBackend::completion_text(reply->readAll().toStdString())));
+                auto translation = LocalTranslationBackend::completion_text(reply->readAll().toStdString());
+                show_text(QString::fromStdString(translation_text::restore_term_case(selection_.toStdString(),
+                                                                                   std::move(translation))));
             } catch (const std::exception &error) {
                 show_text(tr("翻译失败。%1").arg(QString::fromUtf8(error.what())));
             }
@@ -169,8 +176,9 @@ void SelectionTranslation::request_model_translation(const DesktopSettings &sett
                 return;
             }
             try {
-                show_text(QString::fromStdString(
-                    ModelTranslationBackend::response_text(protocol, status, reply->readAll().toStdString())));
+                auto translation = ModelTranslationBackend::response_text(protocol, status, reply->readAll().toStdString());
+                show_text(QString::fromStdString(translation_text::restore_term_case(selection_.toStdString(),
+                                                                                   std::move(translation))));
             } catch (const std::exception &error) {
                 show_text(tr("翻译失败。%1").arg(QString::fromUtf8(error.what())));
             }

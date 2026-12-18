@@ -22,6 +22,7 @@ struct ImageTranslationResult {
     std::string text;
     std::size_t edited_lines = 0;
     std::vector<ImageTranslationIssue> skipped;
+    bool already_in_target_language = false;
 };
 
 class OcrApplication {

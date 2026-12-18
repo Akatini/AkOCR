@@ -10,6 +10,7 @@
 
 #include "ocr/result.h"
 #include "translation/context.h"
+#include "translation/text_policy.h"
 
 namespace {
 
@@ -19,6 +20,7 @@ struct Row {
     std::size_t line_index;
     std::vector<TextBaselineFragment> fragments;
     bool rejoined = false;
+    translation_text::Script script = translation_text::Script::other;
 };
 
 using Region = std::vector<Row>;
@@ -197,6 +199,10 @@ bool continues_block(const Row &previous, const Row &next) {
         (starts_list_item(previous.text) && ends_sentence(previous.text))) {
         return false;
     }
+    if (previous.script != next.script && previous.script != translation_text::Script::other &&
+        next.script != translation_text::Script::other) {
+        return false;
+    }
     const auto &a = *previous.bounds;
     const auto &b = *next.bounds;
     const double line_height = std::max(height(a), height(b));
@@ -255,6 +261,7 @@ std::vector<std::vector<Block>> make_regions(const std::vector<OcrTextLine> &lin
     std::vector<Region> regions;
     for (auto &line : make_rows(lines, baselines)) {
         for (auto &row : line) {
+            row.script = translation_text::script(row.text);
             auto index = regions.size();
             if (row.bounds) {
                 index = nearest_region(regions, *row.bounds);
