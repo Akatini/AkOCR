@@ -240,11 +240,15 @@ private:
         } else if (event->button() == Qt::RightButton) {
             QMenu menu(this);
             auto *annotate = menu.addAction(tr("标注"));
+            auto *outline = menu.addAction(glow_enabled_ ? tr("关闭描边") : tr("开启描边"));
             menu.addAction(tr("复制"), this, [this] { QApplication::clipboard()->setImage(image_); });
             menu.addAction(tr("保存"), this, [this] { save_desktop_image(*this, image_); });
             menu.addAction(tr("关闭贴图"), this, &QWidget::close);
-            if (menu.exec(event->globalPosition().toPoint()) == annotate) {
+            auto *chosen = menu.exec(event->globalPosition().toPoint());
+            if (chosen == annotate) {
                 begin_annotation();
+            } else if (chosen == outline) {
+                set_glow(!glow_enabled_);
             }
         }
     }

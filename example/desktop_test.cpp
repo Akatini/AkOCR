@@ -1014,6 +1014,29 @@ std::unique_ptr<QWidget> open_pin(const QImage &image) {
     throw std::runtime_error("pinned image did not open");
 }
 
+bool trigger_pin_action(QWidget &pin, const QString &action_name) {
+    bool found = false;
+    QTimer::singleShot(0, &pin, [&] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        if (!menu) return;
+        for (auto *action : menu->actions()) {
+            if (action->text() == action_name) {
+                found = true;
+                menu->setActiveAction(action);
+                QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                QApplication::sendEvent(menu, &enter);
+                break;
+            }
+        }
+        if (menu->isVisible()) menu->close();
+    });
+    const auto position = pin.contentsRect().center();
+    QMouseEvent press(QEvent::MouseButtonPress, position, pin.mapToGlobal(position),
+                      Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+    QApplication::sendEvent(&pin, &press);
+    return found;
+}
+
 void test_pinned_image_controls(bool verify_screen = false) {
     const QColor image_color(248, 70, 155);
     QImage image(150, 100, QImage::Format_RGB32);
@@ -1178,27 +1201,7 @@ void test_pinned_image_annotation(bool verify_screen = false) {
     const auto content = pin->contentsRect();
     expect(content.width() > initial_size.width(), "the pin did not enlarge before annotation");
 
-    const auto open_menu = [&](const QString &action_name) {
-        QTimer::singleShot(0, pin.get(), [&] {
-            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
-            if (!menu) return;
-            for (auto *action : menu->actions()) {
-                if (action->text() == action_name) {
-                    menu->setActiveAction(action);
-                    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-                    QApplication::sendEvent(menu, &enter);
-                    break;
-                }
-            }
-            if (menu->isVisible()) menu->close();
-        });
-        const auto menu_pos = pin->contentsRect().center();
-        QMouseEvent press(QEvent::MouseButtonPress, menu_pos, pin->mapToGlobal(menu_pos),
-                          Qt::RightButton, Qt::RightButton, Qt::NoModifier);
-        QApplication::sendEvent(pin.get(), &press);
-    };
-
-    open_menu(QStringLiteral("标注"));
+    expect(trigger_pin_action(*pin, QStringLiteral("标注")), "the pin menu did not offer annotation");
     QPointer<QWidget> canvas = pin->findChild<QWidget *>("annotationCanvas");
     auto *toolbar = pin->findChild<QWidget *>("pinAnnotationToolbar");
     expect(canvas && toolbar && canvas->isVisible() && toolbar->isVisible() && canvas->window() == pin.get(),
@@ -1256,20 +1259,20 @@ void test_pinned_image_annotation(bool verify_screen = false) {
     expect(pin->isVisible() && !toolbar->isVisible() && pin->geometry() == pin_bounds, "finishing changed or closed the pin");
     check_pixel(ink);
 
-    open_menu(QStringLiteral("复制"));
+    expect(trigger_pin_action(*pin, QStringLiteral("复制")), "the pin menu did not offer copy");
     const auto copied = QApplication::clipboard()->image();
     expect(copied.size() == image.size() && copied.pixelColor(image.width() / 2, image.height() / 2) == ink,
            "copying the edited pin did not preserve the annotation and source resolution");
 
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    open_menu(QStringLiteral("标注"));
+    expect(trigger_pin_action(*pin, QStringLiteral("标注")), "the pin menu did not reopen annotation");
     canvas = pin->findChild<QWidget *>("annotationCanvas");
     toolbar = pin->findChild<QWidget *>("pinAnnotationToolbar");
     expect(canvas && toolbar && canvas->isVisible() && toolbar->isVisible(), "the pin could not reopen annotation");
     drag_widget(*canvas, {canvas->width() / 4, y / 2}, {canvas->width() * 3 / 4, y / 2});
     panel_button(*toolbar, QStringLiteral("取消"))->click();
     expect(!toolbar->isVisible() && pin->isVisible(), "cancelling annotation closed the pin or left the toolbar visible");
-    open_menu(QStringLiteral("复制"));
+    expect(trigger_pin_action(*pin, QStringLiteral("复制")), "the pin menu did not offer copy after cancelling annotation");
     expect(QApplication::clipboard()->image() == copied, "cancelling annotation modified the edited pin");
     const QPoint offset(21, 17);
     drag_widget(*pin, sample, sample + offset);
@@ -1283,7 +1286,7 @@ void test_pinned_image_annotation(bool verify_screen = false) {
     wait(500);
     const auto expanded = pin->geometry();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    open_menu(QStringLiteral("标注"));
+    expect(trigger_pin_action(*pin, QStringLiteral("标注")), "the pin menu did not offer annotation on the expanded image");
     toolbar = pin->findChild<QWidget *>("pinAnnotationToolbar");
     expect(toolbar && toolbar->isVisible() && !toolbar->frameGeometry().intersects(pin->frameGeometry()),
            "the annotation toolbar overlapped the expanded pin");
@@ -1296,7 +1299,7 @@ void test_pinned_image_glow() {
     expect(settings.pin_image_glow, "pinned-image glow was disabled by default");
     DesktopJobs jobs;
     DesktopSettingsDialog dialog(settings, jobs);
-    auto *checkbox = dialog.findChild<QCheckBox *>();
+    auto *checkbox = dialog.findChild<QCheckBox *>("pinImageGlow");
     expect(checkbox && checkbox->isChecked(), "pinned-image glow setting is missing");
 
     QImage image(100, 80, QImage::Format_RGB32);
@@ -1312,15 +1315,27 @@ void test_pinned_image_glow() {
     expect(inner_edge.blue() > inner_edge.red() && inner_edge.alpha() > outer_edge.alpha(), "glow did not fade outward");
     expect(rendered.pixelColor(content.topLeft()) == QColor(Qt::white), "glow covered the image pixels");
 
+    const auto image_position = window->mapToGlobal(content.topLeft());
+    expect(trigger_pin_action(*window, QStringLiteral("关闭描边")) && window->contentsMargins() == QMargins(),
+           "the pin menu did not turn off the default outline");
+    expect(window->size() == content.size() && window->mapToGlobal(QPoint()) == image_position,
+           "removing the outline moved or resized the pinned image");
+    expect(trigger_pin_action(*window, QStringLiteral("开启描边")) && window->contentsRect() == content &&
+           window->mapToGlobal(content.topLeft()) == image_position, "restoring the outline changed the image frame");
+    expect(DesktopSettings::load().pin_image_glow, "the pin menu changed the default outline setting");
+
     checkbox->setChecked(false);
     dialog.preferences().save();
     expect(!DesktopSettings::load().pin_image_glow, "glow setting was not saved");
-    const auto image_position = window->mapToGlobal(content.topLeft());
     set_pinned_image_glow(false);
     expect(window->contentsRect() == window->rect() && window->size() == content.size() &&
            window->mapToGlobal(QPoint()) == image_position, "disabling glow changed the position or size of the pinned image");
     window.reset();
-    expect(open_pin(image)->contentsMargins() == QMargins(), "new pin ignored the saved glow setting");
+    auto without_glow = open_pin(image);
+    expect(without_glow->contentsMargins() == QMargins(), "new pin ignored the saved glow setting");
+    expect(trigger_pin_action(*without_glow, QStringLiteral("开启描边")) &&
+           without_glow->contentsMargins() != QMargins(), "the pin menu did not offer an outline when disabled by default");
+    expect(!DesktopSettings::load().pin_image_glow, "enabling a pin outline changed the default setting");
 }
 
 bool test_text_zoom(QPlainTextEdit &editor, Qt::KeyboardModifiers modifiers) {

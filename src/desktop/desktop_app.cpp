@@ -347,10 +347,12 @@ void DesktopApp::settings() {
         modal->activateWindow();
         return;
     }
-    DesktopSettingsDialog dialog(DesktopSettings::load(), jobs_, startup_settings::enabled());
+    const auto initial_preferences = DesktopSettings::load();
+    auto pin_image_glow = initial_preferences.pin_image_glow;
+    DesktopSettingsDialog dialog(initial_preferences, jobs_, startup_settings::enabled());
     // A registered shortcut can consume its final key before the recorder sees it.
     unregister_single_hotkey();
-    connect(&dialog, &DesktopSettingsDialog::save_requested, this, [this, &dialog](bool start_service) {
+    connect(&dialog, &DesktopSettingsDialog::save_requested, this, [this, &dialog, &pin_image_glow](bool start_service) {
         const auto preferences = dialog.preferences();
         const auto previous_hotkey = hotkey_;
         if (!set_hotkey(preferences.hotkey)) {
@@ -366,7 +368,10 @@ void DesktopApp::settings() {
             return;
         }
         preferences.save();
-        set_pinned_image_glow(preferences.pin_image_glow);
+        if (pin_image_glow != preferences.pin_image_glow) {
+            pin_image_glow = preferences.pin_image_glow;
+            set_pinned_image_glow(pin_image_glow);
+        }
         if (start_service) {
             unregister_single_hotkey();
             dialog.start_service();

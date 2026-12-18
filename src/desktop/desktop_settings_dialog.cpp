@@ -268,6 +268,7 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     capture_color_format_->setCurrentIndex(capture_color_format_->findData(static_cast<int>(preferences.capture_color_format)));
     capture->addRow(tr("取色格式"), capture_color_format_);
     pin_image_glow_ = new QCheckBox(tr("显示淡蓝光边"));
+    pin_image_glow_->setObjectName("pinImageGlow");
     pin_image_glow_->setChecked(preferences.pin_image_glow);
     capture->addRow(tr("悬浮贴图"), pin_image_glow_);
 
