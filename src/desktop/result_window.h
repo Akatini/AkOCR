@@ -4,6 +4,7 @@
 #include <QString>
 
 class ImagePreview;
+class QDialog;
 class QTabBar;
 class QWidget;
 
@@ -17,5 +18,7 @@ struct ResultView {
 
 ResultView create_result_view(QWidget &parent, const QString &text, const QImage &original, const QImage &translated,
                               qsizetype skipped, ImagePreview *reference = nullptr, const QString &image_label = {});
+QDialog *show_image_translation_progress();
 void show_result(const QString &title, const QString &text, bool activate,
-                 const QImage &original = {}, const QImage &translated = {}, qsizetype skipped = 0);
+                 const QImage &original = {}, const QImage &translated = {}, qsizetype skipped = 0,
+                 QDialog *window = nullptr);

@@ -9,6 +9,7 @@
 #include <QtCore/qt_windows.h>
 #include <QApplication>
 #include <QCursor>
+#include <QDialog>
 #include <QMessageBox>
 #include <QPainter>
 #include <QScreen>
@@ -70,10 +71,12 @@ DesktopApp::DesktopApp() {
         if (pending_selection_) {
             pending_selection_->show_result(title, content, image, skipped);
         } else {
-            const bool activate = !overlay_ || !overlay_->isVisible();
-            show_result(title, content, activate, pending_image_, image, skipped);
+            const bool activate = (!overlay_ || !overlay_->isVisible()) && !QApplication::activeModalWidget();
+            show_result(title, content, activate, pending_image_, image, skipped,
+                        pending_result_ && pending_result_->isVisible() ? pending_result_.data() : nullptr);
         }
         pending_selection_ = nullptr;
+        pending_result_ = nullptr;
         pending_image_ = {};
     });
     qApp->installNativeEventFilter(this);
@@ -89,6 +92,7 @@ DesktopApp::~DesktopApp() {
     qApp->removeNativeEventFilter(this);
     delete overlay_.data();
     delete image_selection_;
+    delete pending_result_.data();
 }
 
 bool DesktopApp::nativeEventFilter(const QByteArray &type, void *message, qintptr *) {
@@ -200,6 +204,9 @@ void DesktopApp::capture() {
         connect(overlay, &CaptureOverlay::task_requested, this, [this, overlay](DesktopTask task, const QImage &image) {
             if (submit_image(image, task)) {
                 overlay->close();
+                if (task == DesktopTask::translate_image) {
+                    pending_result_ = show_image_translation_progress();
+                }
             }
         });
         overlay_->show();

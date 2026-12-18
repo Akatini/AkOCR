@@ -145,11 +145,13 @@ bool DesktopJobs::submit(QImage image, DesktopTask task, DesktopSettings options
                     text = QString::fromStdString(app.translate_image_text(path, options.language.toStdString(), translator));
                 } else {
                     const auto result = app.translate_image(path, options.language.toStdString(), translator);
-                    const auto &rgb = result.image;
-                    translated_image = QImage(rgb.pixels.data(), rgb.width, rgb.height,
-                                              static_cast<qsizetype>(rgb.width) * 3, QImage::Format_RGB888).copy();
                     text = QString::fromStdString(result.text);
                     skipped = static_cast<qsizetype>(result.skipped.size());
+                    if (!text.isEmpty()) {
+                        const auto &rgb = result.image;
+                        translated_image = QImage(rgb.pixels.data(), rgb.width, rgb.height,
+                                                  static_cast<qsizetype>(rgb.width) * 3, QImage::Format_RGB888).copy();
+                    }
                 }
             }
         } catch (const std::exception &exception) {

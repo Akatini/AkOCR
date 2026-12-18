@@ -145,6 +145,7 @@ std::uint16_t TranslationService::prepare(const DesktopTranslationSettings &opti
     }
     if (process_.state() == QProcess::NotRunning) {
         QTcpSocket port_check;
+        port_check.setProxy(QNetworkProxy::NoProxy);
         if (!port_check.bind(QHostAddress::LocalHost, static_cast<quint16>(port), QAbstractSocket::DontShareAddress)) {
             throw std::runtime_error(tr("无法使用监听端口 %1，请换一个端口。%2").arg(port)
                                          .arg(port_check.errorString()).toStdString());

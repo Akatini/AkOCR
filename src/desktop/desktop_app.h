@@ -13,6 +13,7 @@
 
 class CaptureOverlay;
 class ImageSelectionWindow;
+class QDialog;
 class QWindow;
 
 class DesktopApp final : public QObject, public QAbstractNativeEventFilter {
@@ -39,6 +40,7 @@ private:
     QPointer<CaptureOverlay> overlay_;
     ImageSelectionWindow *image_selection_ = nullptr;
     ImageSelectionWindow *pending_selection_ = nullptr;
+    QPointer<QDialog> pending_result_;
     DesktopJobs jobs_;
     QImage pending_image_;
     DesktopTask pending_task_ = DesktopTask::recognize;

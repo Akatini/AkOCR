@@ -9,6 +9,7 @@
 #include <QDialog>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QTabBar>
@@ -107,13 +108,42 @@ ResultView create_result_view(QWidget &parent, const QString &text, const QImage
     return view;
 }
 
-void show_result(const QString &title, const QString &text, bool activate,
-                 const QImage &original, const QImage &translated, qsizetype skipped) {
+QDialog *show_image_translation_progress() {
     auto *window = new QDialog;
     window->setAttribute(Qt::WA_DeleteOnClose);
+    window->setWindowTitle(QObject::tr("正在生成译图"));
+    auto *layout = new QVBoxLayout(window);
+    auto *status = new QWidget(window);
+    auto *status_layout = new QVBoxLayout(status);
+    status_layout->addWidget(new QLabel(QObject::tr("正在识别并翻译截图…"), status));
+    auto *progress = new QProgressBar(status);
+    progress->setRange(0, 0);
+    progress->setTextVisible(false);
+    status_layout->addWidget(progress);
+    layout->addWidget(status);
+    window->resize(350, window->sizeHint().height());
+    window->show();
+    window->raise();
+    window->activateWindow();
+    return window;
+}
+
+void show_result(const QString &title, const QString &text, bool activate,
+                 const QImage &original, const QImage &translated, qsizetype skipped, QDialog *window) {
+    QVBoxLayout *layout;
+    if (window) {
+        layout = static_cast<QVBoxLayout *>(window->layout());
+        if (auto *status = layout->takeAt(0)) {
+            delete status->widget();
+            delete status;
+        }
+    } else {
+        window = new QDialog;
+        window->setAttribute(Qt::WA_DeleteOnClose);
+        layout = new QVBoxLayout(window);
+    }
     window->setAttribute(Qt::WA_ShowWithoutActivating, !activate);
     window->setWindowTitle(title);
-    auto *layout = new QVBoxLayout(window);
     const auto view = create_result_view(*window, text, original, translated, skipped);
     if (view.navigation) {
         layout->addWidget(view.navigation, 0, Qt::AlignLeft);
@@ -130,4 +160,11 @@ void show_result(const QString &title, const QString &text, bool activate,
     layout->addLayout(footer);
     window->resize(translated.isNull() ? QSize(540, 330) : QSize(720, 510));
     window->show();
+    if (activate) {
+        if (window->isMinimized()) {
+            window->showNormal();
+        }
+        window->raise();
+        window->activateWindow();
+    }
 }

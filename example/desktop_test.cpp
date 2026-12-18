@@ -14,7 +14,9 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QNetworkProxy>
 #include <QPlainTextEdit>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollBar>
@@ -1099,12 +1101,60 @@ bool test_text_zoom(QPlainTextEdit &editor) {
     return waited_for_step && enlarged && point_size() == initial && editor.toPlainText() == text;
 }
 
+void test_capture_translation_feedback() {
+    const QTemporaryDir directory;
+    expect(directory.isValid(), "cannot isolate a failing screenshot translation");
+    auto settings = DesktopSettings::load();
+    auto missing_model = settings;
+    missing_model.backend = DesktopOcrBackend::local;
+    missing_model.detector = directory.filePath("missing_detector.onnx");
+    missing_model.save();
+    DesktopApp desktop;
+    desktop.capture();
+    QApplication::processEvents();
+
+    CaptureOverlay *overlay = nullptr;
+    for (auto *window : QApplication::topLevelWidgets()) {
+        if (auto *capture = qobject_cast<CaptureOverlay *>(window); capture && capture->isVisible()) {
+            overlay = capture;
+            break;
+        }
+    }
+    expect(overlay, "the desktop did not open a capture overlay");
+    drag_widget(*overlay, {40, 40}, {179, 109});
+    auto *panel = overlay->findChild<CapturePanel *>();
+    expect(panel && panel->isVisible(), "the screenshot actions did not open");
+    panel_button(*panel, QStringLiteral("译图"))->click();
+    settings.save();
+
+    QPointer<QDialog> result;
+    for (auto *window : QApplication::topLevelWidgets()) {
+        if (auto *dialog = qobject_cast<QDialog *>(window); dialog && dialog->isVisible() &&
+            dialog->findChild<QProgressBar *>()) {
+            result = dialog;
+            break;
+        }
+    }
+    expect(result && !overlay->isVisible(), "the screenshot translation did not show immediate progress");
+    QEventLoop loop;
+    QObject::connect(result, &QWidget::windowTitleChanged, &loop, &QEventLoop::quit);
+    QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+    loop.exec();
+    const auto *error = result->findChild<QPlainTextEdit *>();
+    expect(result->isVisible() && !result->findChild<QProgressBar *>() && error &&
+           error->toPlainText().contains(QStringLiteral("找不到检测模型")),
+           "the screenshot translation did not display its failure in the progress window");
+    result->close();
+}
+
 void test_result_viewer() {
     const auto title = QStringLiteral("Test OCR result viewer");
-    show_result(title, QStringLiteral("OCR result\n").repeated(80), false);
+    auto *progress = show_image_translation_progress();
+    show_result(title, QStringLiteral("OCR result\n").repeated(80), false, {}, {}, 0, progress);
     for (auto *window : QApplication::topLevelWidgets()) {
         if (window->windowTitle() == title) {
             auto *text = window->findChild<QPlainTextEdit *>();
+            expect(window == progress && !window->findChild<QProgressBar *>(), "the result did not replace progress");
             expect(text && text->isReadOnly() && test_text_zoom(*text), "read-only result text did not zoom");
             text->verticalScrollBar()->setValue(0);
             const auto point = text->viewport()->rect().center();
@@ -1557,6 +1607,7 @@ int main(int argc, char **argv) try {
     test_ocr_config_migration();
     test_ocr_settings();
     test_capture_shortcut();
+    test_capture_translation_feedback();
     test_result_viewer();
     out << "PASS: Qt capture, shortcuts, image selection, annotation, pin controls, translation status, OCR settings and text zoom\n";
 
@@ -1566,6 +1617,7 @@ int main(int argc, char **argv) try {
     if (args[1] == "--service") {
         expect(args.size() == 3 || args.size() == 4, "usage: ak_ocr_desktop_test --service GGUF_MODEL [PORT]");
         const int port = args.size() == 4 ? args[3].toInt() : DesktopTranslationSettings::default_port;
+        QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::HttpProxy, "127.0.0.1", 1));
         test_translation_service(args[2], port);
         out << "PASS: bundled translation, external connection and occupied port check\n";
         return 0;
