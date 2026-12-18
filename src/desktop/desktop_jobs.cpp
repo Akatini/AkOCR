@@ -23,7 +23,7 @@ DesktopJobs::~DesktopJobs() {
     thread_.wait();
 }
 
-OcrEngine &DesktopJobs::engine_for(const DesktopSettings &options) {
+OcrEngine &DesktopJobs::engine_for(const DesktopSettings &options, DesktopTask task) {
     const auto path_for = [](const QString &path, const QString &label) {
         const QFileInfo file(path);
         if (!file.isFile()) {
@@ -61,7 +61,8 @@ OcrEngine &DesktopJobs::engine_for(const DesktopSettings &options) {
             }
             const auto &instance = config.multimodal.at(name);
             const auto &provider = providers.multimodal.at(name);
-            if (options.backend == DesktopOcrBackend::multimodal_with_detector) {
+            if (options.backend == DesktopOcrBackend::multimodal_with_detector ||
+                (task == DesktopTask::translate_image && QFileInfo(options.detector).isFile())) {
                 engine.reset(new OcrEngine(OcrEngine::multimodal_with_detector(instance, provider,
                                              path_for(options.detector, tr("检测模型")))));
             } else {
@@ -135,7 +136,7 @@ bool DesktopJobs::submit(QImage image, DesktopTask task, DesktopSettings options
             if (!image.save(filename, "PNG")) {
                 throw std::runtime_error("无法写入截图");
             }
-            OcrApplication app(engine_for(options));
+            OcrApplication app(engine_for(options, task));
             const std::filesystem::path path(filename.toStdWString());
             if (task == DesktopTask::recognize) {
                 text = QString::fromStdString(app.recognize_image(path).text);
@@ -147,7 +148,7 @@ bool DesktopJobs::submit(QImage image, DesktopTask task, DesktopSettings options
                     const auto result = app.translate_image(path, options.language.toStdString(), translator);
                     text = QString::fromStdString(result.text);
                     skipped = static_cast<qsizetype>(result.skipped.size());
-                    if (!text.isEmpty()) {
+                    if (result.edited_lines > 0) {
                         const auto &rgb = result.image;
                         translated_image = QImage(rgb.pixels.data(), rgb.width, rgb.height,
                                                   static_cast<qsizetype>(rgb.width) * 3, QImage::Format_RGB888).copy();

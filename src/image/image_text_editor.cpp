@@ -315,6 +315,23 @@ InkRegion read_ink(const RgbImage &source, const OcrCropGeometry &crop, bool on_
         }
     }
 
+    if (!erase_mask.empty()) {
+        // Subpixel antialiasing can make a pale fringe more frequent than the solid stroke.
+        std::vector<Color> stroke_samples;
+        for (std::size_t i = 0; i < pixels.size(); ++i) {
+            if (erase_mask[i]) {
+                stroke_samples.push_back(color_at(source, pixels[i].offset));
+            }
+        }
+        const auto luminance = [](const Color &color) { return 77 * color[0] + 150 * color[1] + 29 * color[2]; };
+        const int background_luminance = luminance(background.color);
+        const auto strong = stroke_samples.end() - 1 - stroke_samples.size() / 20;
+        std::nth_element(stroke_samples.begin(), strong, stroke_samples.end(), [&](const auto &a, const auto &b) {
+            return std::abs(luminance(a) - background_luminance) < std::abs(luminance(b) - background_luminance);
+        });
+        ink.color = *strong;
+    }
+
     double left = std::numeric_limits<double>::infinity();
     double top = left;
     double right = -left;
@@ -443,10 +460,25 @@ BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recogni
         }
         original += fragment.text;
     }
+    const double core_left = std::floor(left);
+    const double core_right = std::ceil(right);
+    const double core_top = std::floor(top);
+    const double core_bottom = std::ceil(bottom);
     left = std::floor(left - 0.65 * height);
     right = std::ceil(right + 0.65 * height);
     top = std::floor(top - 0.7 * height);
     bottom = std::ceil(bottom + 0.7 * height);
+    if (vy == 0.0) {
+        const auto a = transform_point(source_to_axis, {0, 0});
+        const auto b = transform_point(source_to_axis, {static_cast<double>(source.width), static_cast<double>(source.height)});
+        left = std::max(left, std::ceil(std::min(a.x, b.x)));
+        right = std::min(right, std::floor(std::max(a.x, b.x)));
+        top = std::max(top, std::ceil(std::min(a.y, b.y)));
+        bottom = std::min(bottom, std::floor(std::max(a.y, b.y)));
+        if (left > core_left || right < core_right || top > core_top || bottom < core_bottom) {
+            throw std::invalid_argument("baseline area extends beyond the image");
+        }
+    }
     for (std::size_t row = 0; row < recognition.text_lines.size(); ++row) {
         const auto &fragments = recognition.text_lines[row].fragments;
         for (std::size_t index = 0; index < fragments.size(); ++index) {
@@ -457,7 +489,19 @@ BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recogni
                 continue;
             }
             const auto box = project(*fragments[index].geometry);
-            if (box.left < right && box.right > left && box.top < bottom && box.bottom > top) {
+            if (box.left >= right || box.right <= left || box.top >= bottom || box.bottom <= top) {
+                continue;
+            }
+            // A nearby line can consume the extra margin without touching the text being replaced.
+            if (box.top >= core_bottom) {
+                bottom = std::floor((core_bottom + box.top) / 2);
+            } else if (box.bottom <= core_top) {
+                top = std::ceil((core_top + box.bottom) / 2);
+            } else if (box.left >= core_right) {
+                right = std::floor((core_right + box.left) / 2);
+            } else if (box.right <= core_left) {
+                left = std::ceil((core_left + box.right) / 2);
+            } else {
                 throw std::invalid_argument("baseline area intersects nearby text");
             }
         }

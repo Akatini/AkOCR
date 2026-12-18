@@ -67,6 +67,9 @@ DesktopApp::DesktopApp() {
             title = tr("处理失败");
             content = error.contains("WinHTTP") && pending_task_ != DesktopTask::recognize
                 ? tr("请检查设置中的端口和本机 llama-server。\n\n") + error : error;
+        } else if (pending_task_ == DesktopTask::translate_image && image.isNull() && !text.isEmpty()) {
+            title = skipped > 0 ? tr("译文（%1 处未能回贴）").arg(skipped)
+                                : tr("译文（原图文字未发生变化）");
         }
         if (pending_selection_) {
             pending_selection_->show_result(title, content, image, skipped);

@@ -29,7 +29,7 @@ signals:
     void translation_service_checked(quint16 port, const QString &error);
 
 private:
-    OcrEngine &engine_for(const DesktopSettings &options);
+    OcrEngine &engine_for(const DesktopSettings &options, DesktopTask task);
     std::uint16_t prepare_translation(const DesktopTranslationSettings &options);
 
     QThread thread_;

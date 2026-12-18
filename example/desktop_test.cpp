@@ -1358,6 +1358,7 @@ void test_ocr_settings() {
     cloud_type->setCurrentIndex(1);
     expect(provider->count() == 1 && provider->currentText() == "Vision OCR" && local_detection->isVisible() &&
            dialog.preferences().backend == DesktopOcrBackend::multimodal, "multimodal list showed other service types");
+    expect(detector->isVisible(), "multimodal image translation did not expose its detector model");
     local_detection->setChecked(true);
     expect(detector->isVisible() && dialog.preferences().backend == DesktopOcrBackend::multimodal_with_detector,
            "multimodal OCR did not offer local text detection");

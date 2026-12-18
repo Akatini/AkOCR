@@ -299,7 +299,8 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
     edit_credentials_->setObjectName("editOcrCredentials");
     form.addRow(tr("供应商配置"), edit_provider_);
     form.addRow(tr("API 密钥"), edit_credentials_);
-    local_detection_ = new QCheckBox(tr("先使用本地检测模型定位文字"));
+    local_detection_ = new QCheckBox(tr("识别和纯文本翻译也使用本地检测"));
+    local_detection_->setToolTip(tr("译图会优先使用已选的检测模型定位文字。"));
     local_detection_->setObjectName("ocrLocalDetection");
     local_detection_->setChecked(preferences.backend == DesktopOcrBackend::multimodal_with_detector);
     form.addRow(tr("文字定位"), local_detection_);
@@ -332,7 +333,7 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
         form.setRowVisible(edit_provider_, !local);
         form.setRowVisible(edit_credentials_, !local);
         form.setRowVisible(local_detection_, cloud_model);
-        form.setRowVisible(detector.row, uses_detector);
+        form.setRowVisible(detector.row, local || cloud_model);
         form.setRowVisible(recognizer.row, local);
         form.setRowVisible(dictionary.row, local);
         edit_provider_->setEnabled(provider_->currentIndex() >= 0);
