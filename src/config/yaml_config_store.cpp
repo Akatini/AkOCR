@@ -11,6 +11,8 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include "net/https.h"
+
 namespace {
 
 YAML::Node load_config_map(const std::filesystem::path &path) {
@@ -92,8 +94,11 @@ void read_instances(const YAML::Node &root, const ConfigCategory &category, cons
             }
             instances.emplace(name, parse(entry.second, key, false));
         }
-    } else if (const auto legacy = config_section(root, legacy_section, path)) {
-        instances.emplace(category.legacy_instance, parse(legacy, legacy_section, true));
+    }
+    if (instances.count(category.legacy_instance) == 0) {
+        if (const auto legacy = config_section(root, legacy_section, path)) {
+            instances.emplace(category.legacy_instance, parse(legacy, legacy_section, true));
+        }
     }
 }
 
@@ -117,6 +122,7 @@ MultimodalOcrConfig parse_multimodal_settings(const YAML::Node &node, const std:
     MultimodalOcrConfig settings;
     read_optional_field(node, "api_key", settings.api_key);
     read_optional_field(node, "timeout_seconds", settings.timeout_seconds);
+    read_optional_field(node, "migrated_key_base_url", settings.migrated_key_base_url);
     validate_timeout(settings.timeout_seconds, instance);
     return settings;
 }
@@ -146,6 +152,23 @@ MultimodalOcrProviderConfig parse_chat_completions_provider(const YAML::Node &no
     read_optional_field(node, "max_tokens", settings.max_tokens);
     read_optional_field(node, "thinking", settings.thinking);
     read_optional_field(node, "display_name", settings.display_name);
+    net::parse_https_url(settings.base_url);
+    if (settings.max_tokens && *settings.max_tokens <= 0) {
+        throw std::invalid_argument(key + ".max_tokens must be positive");
+    }
+    if (settings.temperature && !(*settings.temperature >= 0 && *settings.temperature <= 2)) {
+        throw std::invalid_argument(key + ".temperature must be between 0 and 2");
+    }
+    return settings;
+}
+
+MultimodalOcrProviderConfig parse_anthropic_provider(const YAML::Node &node, const std::string &key,
+                                                    const std::filesystem::path &path) {
+    auto settings = parse_chat_completions_provider(node, key, path);
+    settings.protocol = MultimodalProtocol::anthropic;
+    if (settings.thinking || (settings.temperature && *settings.temperature > 1)) {
+        throw std::invalid_argument(key + " expects no thinking setting and temperature between 0 and 1");
+    }
     return settings;
 }
 
@@ -156,7 +179,8 @@ const std::map<std::string, ProviderParser<TencentOcrProviderConfig>> ocr_servic
     {"tencent_ocr", parse_tencent_provider}
 };
 const std::map<std::string, ProviderParser<MultimodalOcrProviderConfig>> multimodal_protocols{
-    {"chat_completions", parse_chat_completions_provider}
+    {"chat_completions", parse_chat_completions_provider},
+    {"anthropic_messages", parse_anthropic_provider}
 };
 
 template<typename Config>
@@ -183,6 +207,9 @@ void write_settings(YAML::Emitter &yaml, const TencentOcrConfig &settings) {
 
 void write_settings(YAML::Emitter &yaml, const MultimodalOcrConfig &settings) {
     yaml << YAML::Key << "api_key" << YAML::Value << YAML::DoubleQuoted << settings.api_key;
+    if (!settings.migrated_key_base_url.empty()) {
+        yaml << YAML::Key << "migrated_key_base_url" << YAML::Value << YAML::DoubleQuoted << settings.migrated_key_base_url;
+    }
 }
 
 template<typename Config>
@@ -281,7 +308,9 @@ void apply_overrides(std::map<std::string, Config> &base, std::map<std::string, 
 YAML::Node find_entry(const YAML::Node &root, const ConfigCategory &category, const std::string &name,
                       const char *legacy, const std::filesystem::path &path) {
     if (const auto group = config_section(root, category.key, path)) {
-        return group[name];
+        if (const auto entry = group[name]) {
+            return entry;
+        }
     }
     return name == category.legacy_instance ? config_section(root, legacy, path) : YAML::Node(YAML::NodeType::Undefined);
 }
@@ -340,6 +369,69 @@ OcrProvidersConfig load_ocr_providers_config(const std::filesystem::path &config
     return config;
 }
 
+void migrate_multimodal_protocol_config(const std::filesystem::path &directory, const std::string &legacy_name) {
+    if (legacy_name == "openai" || legacy_name == "anthropic") {
+        return;
+    }
+    const auto config = load_ocr_config(directory);
+    const auto legacy = config.multimodal.find(legacy_name);
+    if (legacy == config.multimodal.end() || legacy->second.api_key.empty()) {
+        return;
+    }
+    const auto target = config.multimodal.find("openai");
+    const auto user_path = override_path(directory, OcrYamlPart::credentials);
+    if ((target != config.multimodal.end() && !target->second.api_key.empty()) ||
+        (std::filesystem::exists(user_path) && YamlConfigStore(user_path).load().multimodal.count("openai") != 0)) {
+        return;
+    }
+
+    const auto local = override_path(directory, OcrYamlPart::provider);
+    auto root = std::filesystem::exists(local) ? load_config_map(local) : YAML::Node(YAML::NodeType::Map);
+    const auto legacy_section = legacy_multimodal_section(root);
+    const auto current = find_entry(root, multimodal, "openai", legacy_section, local);
+    const auto published = directory / "ocr.providers.yaml";
+    const auto defaults = load_config_map(published);
+    const auto previous = find_entry(root, multimodal, legacy_name, legacy_section, local);
+    auto provider = previous ? YAML::Clone(previous) : YAML::Node(YAML::NodeType::Undefined);
+    if (!provider) {
+        const auto old_default = find_entry(defaults, multimodal, legacy_name, legacy_multimodal_section(defaults), published);
+        if (old_default) {
+            provider = YAML::Clone(old_default);
+        }
+    }
+    if (!provider) {
+        if (legacy_name != "deepseek") {
+            return;
+        }
+        provider = YAML::Load(
+            "protocol: chat_completions\nbase_url: https://api.deepseek.com\nmodel: deepseek-flash\n"
+            "temperature: 0\nmax_tokens: 8192\nthinking: false\n");
+    }
+    if (const auto protocol = provider["protocol"]; protocol && protocol.as<std::string>() != "chat_completions") {
+        return;
+    }
+    auto migrated = YAML::Clone(provider);
+    migrated["protocol"] = "chat_completions";
+    migrated.remove("display_name");
+    const OcrProviderYamlStore store(directory);
+    if (current) {
+        // Retry a migration interrupted between writes without replacing a user-edited endpoint.
+        if (YAML::Dump(current) != YAML::Dump(migrated)) {
+            return;
+        }
+    } else {
+        store.save(OcrProviderKind::multimodal, "openai", OcrYamlPart::provider, YAML::Dump(migrated));
+    }
+
+    YAML::Emitter credentials;
+    credentials << YAML::BeginMap;
+    auto settings = legacy->second;
+    settings.migrated_key_base_url = migrated["base_url"].as<std::string>();
+    write_settings(credentials, settings);
+    credentials << YAML::Key << "timeout_seconds" << YAML::Value << legacy->second.timeout_seconds << YAML::EndMap;
+    store.save(OcrProviderKind::multimodal, "openai", OcrYamlPart::credentials, credentials.c_str());
+}
+
 void YamlConfigStore::save(const OcrConfig &config) const {
     YAML::Emitter yaml;
     yaml << YAML::BeginMap;
@@ -370,7 +462,8 @@ std::string OcrProviderYamlStore::load(OcrProviderKind kind, const std::string &
             timeout = settings.timeout_seconds;
         } else {
             const auto entry = config.multimodal.find(name);
-            const auto settings = entry == config.multimodal.end() ? MultimodalOcrConfig{} : entry->second;
+            auto settings = entry == config.multimodal.end() ? MultimodalOcrConfig{} : entry->second;
+            settings.migrated_key_base_url.clear();
             write_settings(yaml, settings);
             timeout = settings.timeout_seconds;
         }
@@ -411,7 +504,8 @@ std::optional<std::string> OcrProviderYamlStore::load_default_provider(OcrProvid
             throw std::invalid_argument("expected an OCR provider mapping: " + name);
         }
         auto result = YAML::Clone(node);
-        if (!root[category.key]) {
+        const auto group = config_section(root, category.key, path);
+        if (!group || !static_cast<const YAML::Node &>(group)[name]) {
             result["protocol"] = service ? "tencent_ocr" : "chat_completions";
             if (std::string_view(legacy) == "deepseek_ocr") {
                 const auto settings = parse_chat_completions_provider(node, legacy, path);
@@ -470,7 +564,7 @@ void OcrProviderYamlStore::save(OcrProviderKind kind, const std::string &name, O
         if (documents.size() != 1) {
             throw std::invalid_argument("expected one YAML document");
         }
-        const auto &node = documents.front();
+        auto node = documents.front();
         if (part == OcrYamlPart::provider && service) {
             validate_keys(node, {"protocol", "display_name", "host", "action", "api_version"});
             if (require_field(node, key, "protocol", path) != "tencent_ocr") {
@@ -479,16 +573,27 @@ void OcrProviderYamlStore::save(OcrProviderKind kind, const std::string &name, O
             parse_tencent_provider(node, key, path);
         } else if (part == OcrYamlPart::provider) {
             validate_keys(node, {"protocol", "display_name", "base_url", "model", "temperature", "max_tokens", "thinking"});
-            if (require_field(node, key, "protocol", path) != "chat_completions") {
-                throw std::invalid_argument("expected protocol: chat_completions");
+            const auto protocol = require_field(node, key, "protocol", path);
+            const auto parser = multimodal_protocols.find(protocol);
+            if (parser == multimodal_protocols.end() || (name == "openai" && protocol != "chat_completions") ||
+                (name == "anthropic" && protocol != "anthropic_messages")) {
+                throw std::invalid_argument("protocol does not match the multimodal OCR configuration");
             }
-            parse_chat_completions_provider(node, key, path);
+            parser->second(node, key, path);
         } else if (service) {
             validate_keys(node, {"secret_id", "secret_key", "region", "timeout_seconds"});
             parse_tencent_settings(node, key, false);
         } else {
-            validate_keys(node, {"api_key", "timeout_seconds"});
-            parse_multimodal_settings(node, key, false);
+            validate_keys(node, {"api_key", "timeout_seconds", "migrated_key_base_url"});
+            const auto settings = parse_multimodal_settings(node, key, false);
+            if (name == "openai" && settings.migrated_key_base_url.empty() && !settings.api_key.empty()) {
+                const auto config = load_ocr_config(directory_);
+                const auto previous = config.multimodal.find(name);
+                if (previous != config.multimodal.end() && previous->second.api_key == settings.api_key &&
+                    !previous->second.migrated_key_base_url.empty()) {
+                    node["migrated_key_base_url"] = previous->second.migrated_key_base_url;
+                }
+            }
         }
         auto root = std::filesystem::exists(path) ? load_config_map(path) : YAML::Node(YAML::NodeType::Map);
         config_section(root, category.key, path);

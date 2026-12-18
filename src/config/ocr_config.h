@@ -14,6 +14,7 @@ struct TencentOcrConfig {
 struct MultimodalOcrConfig {
     std::string api_key;
     int timeout_seconds = 30;
+    std::string migrated_key_base_url;
 };
 
 struct OcrConfig {
@@ -22,6 +23,7 @@ struct OcrConfig {
 };
 
 enum class OcrProviderKind { ocr_service, multimodal };
+enum class MultimodalProtocol { openai, anthropic };
 
 struct TencentOcrProviderConfig {
     std::string host;
@@ -37,6 +39,7 @@ struct MultimodalOcrProviderConfig {
     std::optional<int> max_tokens;
     std::optional<bool> thinking;
     std::string display_name;
+    MultimodalProtocol protocol = MultimodalProtocol::openai;
 };
 
 struct OcrProvidersConfig {

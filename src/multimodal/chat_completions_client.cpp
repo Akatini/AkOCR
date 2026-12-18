@@ -50,6 +50,40 @@ ChatCompletionsResponse parse_response(const net::HttpResponse &response) {
     }
 }
 
+ChatCompletionsResponse parse_messages_response(const net::HttpResponse &response) {
+    if (response.status != 200) {
+        throw std::runtime_error("Anthropic Messages HTTP " + std::to_string(response.status));
+    }
+    try {
+        const auto body = Json::parse(response.body);
+        if (body.at("stop_reason") != "end_turn") {
+            throw std::runtime_error("Anthropic Messages did not finish normally");
+        }
+        std::string text;
+        for (const auto &block : body.at("content").get_ref<const Json::array_t &>()) {
+            if (block.at("type") == "text") {
+                text += block.at("text").get<std::string>();
+            }
+        }
+        if (text.empty()) {
+            throw std::runtime_error("Anthropic Messages returned no text");
+        }
+        // Messages returns plain text even when the prompt requests JSON.
+        const auto first = text.find_first_not_of(" \t\r\n");
+        const auto last = text.find_last_not_of(" \t\r\n");
+        if (first != std::string::npos && text.compare(first, 3, "```") == 0 &&
+            last >= first + 6 && text.compare(last - 2, 3, "```") == 0) {
+            const auto newline = text.find('\n', first + 3);
+            if (newline != std::string::npos && newline < last - 2) {
+                text = text.substr(newline + 1, last - 3 - newline);
+            }
+        }
+        return {std::move(text), body.value("id", "")};
+    } catch (const Json::exception &) {
+        throw std::runtime_error("invalid Anthropic Messages response");
+    }
+}
+
 }
 
 ChatCompletionsClient::ChatCompletionsClient(const MultimodalOcrConfig &config,
@@ -72,11 +106,26 @@ ChatCompletionsClient::ChatCompletionsClient(const MultimodalOcrConfig &config,
         throw std::invalid_argument("multimodal OCR temperature must be between 0 and 2");
     }
     endpoint_ = net::parse_https_url(provider.base_url);
+    if (!config.migrated_key_base_url.empty()) {
+        const auto original = net::parse_https_url(config.migrated_key_base_url);
+        if (original.host != endpoint_.host || original.port != endpoint_.port) {
+            throw std::invalid_argument("the migrated API key belongs to the previous endpoint; enter the key for this endpoint");
+        }
+    }
     while (!endpoint_.path.empty() && endpoint_.path.back() == L'/') {
         endpoint_.path.pop_back();
     }
-    endpoint_.path += L"/chat/completions";
-    headers_ = "Content-Type: application/json; charset=utf-8\r\nAuthorization: Bearer " + config.api_key + "\r\n";
+    headers_ = "Content-Type: application/json; charset=utf-8\r\n";
+    if (provider_.protocol == MultimodalProtocol::anthropic) {
+        if (provider_.thinking || (provider_.temperature && *provider_.temperature > 1)) {
+            throw std::invalid_argument("Anthropic OCR expects no thinking setting and temperature between 0 and 1");
+        }
+        endpoint_.path += L"/messages";
+        headers_ += "anthropic-version: 2023-06-01\r\nx-api-key: " + config.api_key + "\r\n";
+    } else {
+        endpoint_.path += L"/chat/completions";
+        headers_ += "Authorization: Bearer " + config.api_key + "\r\n";
+    }
     timeout_ms_ = config.timeout_seconds * 1000;
 }
 
@@ -85,27 +134,32 @@ ChatCompletionsResponse ChatCompletionsClient::complete(std::string_view instruc
     if (image.empty() || image.size() > max_image_bytes) {
         throw std::invalid_argument("multimodal OCR image is empty or exceeds the upload limit");
     }
-    std::string data_url = std::string("data:") + image_mime_type(image) + ";base64,";
-    data_url += net::encode_base64(image);
-
-    const auto content = Json::array({
-        {{"type", "text"}, {"text", std::string(instruction)}},
-        {{"type", "image_url"}, {"image_url", {{"url", std::move(data_url)}}}}
-    });
+    const bool anthropic = provider_.protocol == MultimodalProtocol::anthropic;
+    const auto *mime = image_mime_type(image);
+    auto base64 = net::encode_base64(image);
+    Json image_content = anthropic
+        ? Json{{"type", "image"}, {"source", {{"type", "base64"}, {"media_type", mime}, {"data", std::move(base64)}}}}
+        : Json{{"type", "image_url"}, {"image_url", {{"url", std::string("data:") + mime + ";base64," + base64}}}};
+    const Json instruction_content{{"type", "text"}, {"text", std::string(instruction)}};
+    auto content = anthropic ? Json::array({std::move(image_content), instruction_content})
+                             : Json::array({instruction_content, std::move(image_content)});
     Json request{
         {"model", provider_.model},
-        {"response_format", {{"type", "json_object"}}},
-        {"messages", Json::array({{{"role", "user"}, {"content", content}}})}
+        {"messages", Json::array({{{"role", "user"}, {"content", std::move(content)}}})}
     };
+    if (!anthropic) {
+        request["response_format"] = {{"type", "json_object"}};
+    }
     if (provider_.thinking) {
         request["thinking"] = {{"type", *provider_.thinking ? "enabled" : "disabled"}};
     }
     if (provider_.temperature) {
         request["temperature"] = *provider_.temperature;
     }
-    if (provider_.max_tokens) {
-        request["max_tokens"] = *provider_.max_tokens;
+    if (anthropic || provider_.max_tokens) {
+        request["max_tokens"] = provider_.max_tokens.value_or(4096);
     }
     auto payload = request.dump();
-    return parse_response(net::post_https(endpoint_, headers_, payload, timeout_ms_));
+    const auto response = net::post_https(endpoint_, headers_, payload, timeout_ms_);
+    return anthropic ? parse_messages_response(response) : parse_response(response);
 }

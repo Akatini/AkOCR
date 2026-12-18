@@ -6,6 +6,9 @@ ocr_services:
     region: ""
     timeout_seconds: 15
 multimodal:
-  deepseek:
+  openai:
+    api_key: ""
+    timeout_seconds: 30
+  anthropic:
     api_key: ""
     timeout_seconds: 30

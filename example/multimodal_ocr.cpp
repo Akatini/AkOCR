@@ -21,7 +21,7 @@ int wmain(int argc, wchar_t **argv) try {
         throw std::invalid_argument("usage: multimodal_ocr_example <image> [instance] [--det]");
     }
     const std::filesystem::path input(argv[1]);
-    const std::string instance = positional == 3 ? utf8_argument(argv[2]) : "deepseek";
+    const std::string instance = positional == 3 ? utf8_argument(argv[2]) : "openai";
     wchar_t executable[MAX_PATH];
     const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
     if (length == 0 || length >= MAX_PATH) {

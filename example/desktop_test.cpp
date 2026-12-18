@@ -1344,6 +1344,25 @@ void test_ocr_config_migration() {
     expect(QFile::remove(root.filePath("app/config/ocr.providers.local.yaml")), "could not remove the migrated override");
     expect(DesktopSettings::migrate_ocr_config(app).isEmpty() && !root.exists("app/config/ocr.providers.local.yaml"),
            "migration restored an override after it was removed");
+
+    write("app/config/ocr.providers.yaml", "multimodal:\n  openai:\n    protocol: chat_completions\n"
+          "    base_url: https://api.openai.com/v1\n    model: default-model\n");
+    write("app/config/ocr.dev.yaml", "multimodal:\n  deepseek:\n    api_key: 'fixture-key'\n    timeout_seconds: 42\n");
+    write("app/config/ocr.user.yaml", "ocr_services:\n  tencent:\n    secret_id: 'fixture-id'\n");
+    expect(DesktopSettings::migrate_ocr_config(app).isEmpty(), "could not migrate a DeepSeek configuration");
+    const std::filesystem::path config_dir(root.filePath("app/config").toStdWString());
+    const auto providers = load_ocr_providers_config(config_dir);
+    const auto credentials = load_ocr_config(config_dir);
+    expect(providers.multimodal.at("openai").base_url == "https://api.deepseek.com" &&
+           providers.multimodal.at("openai").model == "deepseek-flash" &&
+           credentials.multimodal.at("openai").api_key == "fixture-key" &&
+           credentials.multimodal.at("openai").timeout_seconds == 42 &&
+           credentials.ocr_services.at("tencent").secret_id == "fixture-id", "migration lost configured values");
+    OcrProviderYamlStore(config_dir).reset_provider(OcrProviderKind::multimodal, "openai");
+    expect(DesktopSettings::migrate_ocr_config(app).isEmpty() &&
+           load_ocr_providers_config(config_dir).multimodal.at("openai").model == "default-model" &&
+           load_ocr_config(config_dir).multimodal.at("openai").api_key == "fixture-key",
+           "migration undid a template reset or the reset changed credentials");
 }
 
 void test_ocr_settings() {
@@ -1355,8 +1374,10 @@ void test_ocr_settings() {
     };
     const QByteArray published = "ocr_services:\n  sample:\n    display_name: Cloud OCR\n    protocol: tencent_ocr\n"
                                  "    host: ocr.example.test\n    action: GeneralAccurateOCR\n    api_version: '2018-11-19'\n"
-                                 "multimodal:\n  vision:\n    display_name: Vision OCR\n    protocol: chat_completions\n"
-                                 "    base_url: https://vision.example.test\n    model: vision\n";
+                                 "multimodal:\n  openai:\n    protocol: chat_completions\n"
+                                 "    base_url: https://vision.example.test\n    model: vision\n"
+                                 "  anthropic:\n    protocol: anthropic_messages\n"
+                                 "    base_url: https://anthropic.example.test/v1\n    model: claude\n";
     write("ocr.providers.yaml", published);
     write("ocr.dev.yaml", "ocr_services:\n  sample:\n    secret_id: legacy-id\n    secret_key: legacy-key\n");
     QSettings saved;
@@ -1437,7 +1458,8 @@ void test_ocr_settings() {
         expect(edited, "editor did not load and highlight the selected supplier's YAML");
     };
     cloud_type->setCurrentIndex(1);
-    expect(provider->count() == 1 && provider->currentText() == "Vision OCR" && local_detection->isVisible() &&
+    expect(provider->count() == 2 && provider->currentData() == "openai" &&
+           provider->itemData(1) == "anthropic" && local_detection->isVisible() &&
            dialog.preferences().backend == DesktopOcrBackend::multimodal, "multimodal list showed other service types");
     expect(detector->isVisible(), "multimodal image translation did not expose its detector model");
     local_detection->setChecked(true);
@@ -1445,12 +1467,15 @@ void test_ocr_settings() {
            "multimodal OCR did not offer local text detection");
     edit("editOcrProvider", "vision.example.test", "protocol: chat_completions\nbase_url: https://vision.example.test\nmodel: updated\n");
     edit("editOcrCredentials", "api_key:", "api_key: 'test-vision-key'\ntimeout_seconds: 20\n");
+    provider->setCurrentIndex(1);
+    edit("editOcrProvider", "anthropic.example.test",
+         "protocol: anthropic_messages\nbase_url: https://anthropic.example.test/v1\nmodel: updated-claude\n");
     dialog.preferences().save();
     auto reopened_settings = DesktopSettings::load();
     reopened_settings.config = directory.path();
     DesktopSettingsDialog reopened(reopened_settings, jobs);
     expect(reopened.findChild<QComboBox *>("ocrCloudType")->currentIndex() == 1 &&
-           reopened.preferences().provider == "vision", "reopening settings did not restore the cloud service type");
+           reopened.preferences().provider == "anthropic", "reopening settings did not restore the chosen protocol");
     cloud_type->setCurrentIndex(0);
     expect(provider->count() == 1 && provider->currentText() == "Cloud OCR" && !local_detection->isVisible() &&
            !detector->isVisible(), "cloud OCR retained multimodal options after switching service types");
@@ -1458,10 +1483,13 @@ void test_ocr_settings() {
     const std::filesystem::path path(directory.path().toStdWString());
     const auto providers = load_ocr_providers_config(path);
     const auto credentials = load_ocr_config(path);
-    expect(providers.multimodal.at("vision").model == "updated" && providers.ocr_services.at("sample").host == "ocr.example.test",
+    expect(providers.multimodal.at("openai").model == "updated" &&
+           providers.multimodal.at("anthropic").protocol == MultimodalProtocol::anthropic &&
+           providers.multimodal.at("anthropic").model == "updated-claude" &&
+           providers.ocr_services.at("sample").host == "ocr.example.test",
            "provider update did not preserve the other supplier");
     expect(credentials.ocr_services.at("sample").secret_id == "test-id" &&
-           credentials.multimodal.at("vision").api_key == "test-vision-key", "per-provider credentials did not persist");
+           credentials.multimodal.at("openai").api_key == "test-vision-key", "per-protocol credentials did not persist");
     QFile original(directory.filePath("ocr.providers.yaml"));
     expect(original.open(QIODevice::ReadOnly) && original.readAll() == published, "editor overwrote the shipped provider configuration");
     bool invalid_rejected = false;
@@ -1501,17 +1529,17 @@ void test_ocr_settings() {
         expect(restored, "reset did not restore the shipped YAML in the editor");
     };
     reset_provider(false);
-    expect(load_ocr_providers_config(path).multimodal.at("vision").model == "updated",
+    expect(load_ocr_providers_config(path).multimodal.at("openai").model == "updated",
            "cancelling the editor persisted a provider reset");
     reset_provider(true);
     const auto reset_providers = load_ocr_providers_config(path);
-    expect(reset_providers.multimodal.at("vision").model == "vision" && provider->currentText() == "Vision OCR" &&
+    expect(reset_providers.multimodal.at("openai").model == "vision" && provider->currentData() == "openai" &&
            reset_providers.ocr_services.at("sample").host == "local.example.test",
            "the saved reset did not restore just the selected supplier");
     QFile overrides(directory.filePath("ocr.providers.local.yaml"));
-    expect(overrides.open(QIODevice::ReadOnly) && !overrides.readAll().contains("vision:"),
+    expect(overrides.open(QIODevice::ReadOnly) && !overrides.readAll().contains("openai:"),
            "reset copied the default into the overrides instead of removing the override");
-    expect(load_ocr_config(path).multimodal.at("vision").api_key == "test-vision-key", "provider reset changed API credentials");
+    expect(load_ocr_config(path).multimodal.at("openai").api_key == "test-vision-key", "provider reset changed API credentials");
 }
 
 void test_capture_shortcut() {

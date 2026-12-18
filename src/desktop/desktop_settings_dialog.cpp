@@ -305,6 +305,8 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
         const bool local = backend_->currentIndex() == 0;
         const bool cloud_model = !local && cloud_kind() == OcrProviderKind::multimodal;
         const bool uses_detector = local || (cloud_model && local_detection_->isChecked());
+        static_cast<QLabel *>(form.labelForField(provider_))->setText(cloud_model ? tr("接口协议") : tr("供应商"));
+        static_cast<QLabel *>(form.labelForField(edit_provider_))->setText(cloud_model ? tr("接口配置") : tr("供应商配置"));
         form.setRowVisible(device_, local);
         form.setRowVisible(cloud_type_, !local);
         form.setRowVisible(provider_, !local);
@@ -362,6 +364,13 @@ OcrProviderKind DesktopSettingsDialog::cloud_kind() const {
 void DesktopSettingsDialog::refresh_providers(const QString &selected) {
     const QSignalBlocker blocked(provider_);
     provider_->clear();
+    if (cloud_kind() == OcrProviderKind::multimodal) {
+        provider_->addItem(tr("OpenAI 兼容"), QStringLiteral("openai"));
+        provider_->addItem(tr("Anthropic 兼容"), QStringLiteral("anthropic"));
+        provider_->setCurrentIndex(selected == "anthropic" ? 1 : 0);
+        provider_status_->clear();
+        return;
+    }
     try {
         const auto config = load_ocr_providers_config(std::filesystem::path(config_directory_.toStdWString()));
         int selection = -1;
@@ -376,11 +385,7 @@ void DesktopSettingsDialog::refresh_providers(const QString &selected) {
                 }
             }
         };
-        if (cloud_kind() == OcrProviderKind::ocr_service) {
-            add_providers(config.ocr_services);
-        } else {
-            add_providers(config.multimodal);
-        }
+        add_providers(config.ocr_services);
         provider_->setCurrentIndex(selection >= 0 ? selection : (selected.isEmpty() && provider_->count() > 0 ? 0 : -1));
         if (provider_->count() == 0) {
             provider_status_->setText(tr("配置目录中没有此类型的服务。"));
@@ -400,7 +405,8 @@ void DesktopSettingsDialog::edit_cloud_yaml(OcrYamlPart part) {
     const auto kind = cloud_kind();
     const OcrProviderYamlStore store(std::filesystem::path(config_directory_.toStdWString()));
     const bool provider_config = part == OcrYamlPart::provider;
-    const auto title = provider_config ? tr("供应商配置") : tr("API 密钥");
+    const auto title = !provider_config ? tr("API 密钥")
+        : kind == OcrProviderKind::multimodal ? tr("接口配置") : tr("供应商配置");
     try {
         QString defaults;
         if (provider_config) {

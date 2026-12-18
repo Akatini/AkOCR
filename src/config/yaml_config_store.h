@@ -18,6 +18,7 @@ private:
 
 OcrConfig load_ocr_config(const std::filesystem::path &config_dir);
 OcrProvidersConfig load_ocr_providers_config(const std::filesystem::path &config_dir);
+void migrate_multimodal_protocol_config(const std::filesystem::path &config_dir, const std::string &legacy_name);
 
 enum class OcrYamlPart { provider, credentials };
 

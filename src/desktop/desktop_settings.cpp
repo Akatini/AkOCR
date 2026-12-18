@@ -1,4 +1,5 @@
 #include "desktop_settings.h"
+#include "config/yaml_config_store.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -10,8 +11,28 @@ QString DesktopSettings::migrate_ocr_config(const QString &application_directory
     QSettings saved;
     const QDir executable(application_directory);
     const QDir destination(executable.filePath("config"));
+    const auto migrate_protocol = [&] {
+        if (saved.value("ocr/protocol_config_migrated").toString() == destination.absolutePath()) {
+            return QString{};
+        }
+        const auto backend = saved.value("ocr/backend").toInt();
+        const bool multimodal = backend == static_cast<int>(DesktopOcrBackend::multimodal) ||
+                                backend == static_cast<int>(DesktopOcrBackend::multimodal_with_detector);
+        const auto legacy = multimodal ? saved.value("ocr/supplier", saved.value("ocr/provider", "deepseek")).toString()
+                                       : QStringLiteral("deepseek");
+        try {
+            const std::filesystem::path directory(destination.absolutePath().toStdWString());
+            if (QFileInfo(destination.filePath("ocr.providers.yaml")).isFile()) {
+                migrate_multimodal_protocol_config(directory, legacy.isEmpty() ? "deepseek" : legacy.toStdString());
+                saved.setValue("ocr/protocol_config_migrated", destination.absolutePath());
+            }
+        } catch (const std::exception &) {
+            return destination.absolutePath();
+        }
+        return QString{};
+    };
     if (saved.value("ocr/config_migrated").toString() == destination.absolutePath()) {
-        return {};
+        return migrate_protocol();
     }
 
     auto parent = executable;
@@ -43,7 +64,7 @@ QString DesktopSettings::migrate_ocr_config(const QString &application_directory
         }
     }
     saved.setValue("ocr/config_migrated", destination.absolutePath());
-    return {};
+    return migrate_protocol();
 }
 
 DesktopSettings DesktopSettings::load() {
@@ -60,10 +81,12 @@ DesktopSettings DesktopSettings::load() {
     if (provider.isEmpty()) {
         if (backend == static_cast<int>(DesktopOcrBackend::cloud_ocr)) {
             provider = "tencent";
-        } else if (backend == static_cast<int>(DesktopOcrBackend::multimodal) ||
-                   backend == static_cast<int>(DesktopOcrBackend::multimodal_with_detector)) {
-            provider = "deepseek";
         }
+    }
+    provider = saved.value("ocr/supplier", provider).toString();
+    if (backend == static_cast<int>(DesktopOcrBackend::multimodal) ||
+        backend == static_cast<int>(DesktopOcrBackend::multimodal_with_detector)) {
+        provider = provider == "anthropic" ? QStringLiteral("anthropic") : QStringLiteral("openai");
     }
     const auto executable_override = saved.value("translation/executable").toString();
     const auto default_port = DesktopTranslationSettings::default_port;
@@ -77,7 +100,7 @@ DesktopSettings DesktopSettings::load() {
         saved.value("ocr/recognizer", legacy_models.filePath("PP-OCRv5_server_rec_infer.onnx")).toString(),
         saved.value("ocr/dictionary", legacy_models.filePath("ppocrv5_dict.txt")).toString(),
         executable.filePath("config"),
-        saved.value("ocr/supplier", provider).toString(),
+        provider,
         saved.value("translation/language", QStringLiteral("简体中文")).toString(),
         CaptureShortcut::from_string(saved.value("capture/hotkey", "Ctrl+Alt+A").toString()),
         {
