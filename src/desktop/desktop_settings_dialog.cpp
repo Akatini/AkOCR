@@ -160,11 +160,14 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
 
     auto *translate = add_page(*tabs_, tr("翻译"));
     language_ = new QComboBox;
-    language_->setEditable(true);
+    language_->setObjectName("translationLanguage");
     language_->addItems({tr("简体中文"), tr("繁體中文"), tr("英语"), tr("日语"), tr("韩语"), tr("法语"), tr("德语")});
-    language_->setCurrentText(preferences.language);
+    language_->setCurrentIndex(qMax(0, language_->findText(preferences.language.trimmed())));
     translate->addRow(tr("目标语言"), language_);
-    translate->addRow(tr("翻译服务"), new QLabel(tr("本地模型")));
+    auto *service = new QComboBox;
+    service->setObjectName("translationService");
+    service->addItem(tr("本地模型"));
+    translate->addRow(tr("翻译服务"), service);
     model_ = add_path(*translate, tr("翻译模型"), preferences.translation.model, tr("GGUF 模型 (*.gguf)")).edit;
 
     auto *port_row = new QWidget;
@@ -213,11 +216,6 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
     layout->addWidget(buttons);
     const auto request_save = [this](bool start) {
-        if (language_->currentText().trimmed().isEmpty()) {
-            tabs_->setCurrentWidget(language_->parentWidget());
-            language_->setFocus();
-            return;
-        }
         if (start && model_->text().trimmed().isEmpty()) {
             service_message_->setText(tr("请选择 GGUF 翻译模型。"));
             model_->setFocus();
@@ -438,7 +436,7 @@ DesktopSettings DesktopSettingsDialog::preferences() const {
     return {backend, static_cast<OcrExecutionProvider>(device_->currentIndex()),
             detector_->text().trimmed(), recognizer_->text().trimmed(), dictionary_->text().trimmed(),
             config_directory_, provider_->currentData().toString(),
-            language_->currentText().trimmed(), hotkey_->shortcut(), translation(), pin_image_glow_->isChecked(),
+            language_->currentText(), hotkey_->shortcut(), translation(), pin_image_glow_->isChecked(),
             auto_translate_selection_->isChecked()};
 }
 

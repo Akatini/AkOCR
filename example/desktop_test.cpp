@@ -1624,6 +1624,7 @@ void test_service_status() {
     });
     auto settings = DesktopSettings::load();
     settings.translation.listen_port = endpoint.serverPort();
+    settings.language = QStringLiteral("旧版自定义语言");
     DesktopJobs jobs;
     DesktopSettingsDialog dialog(settings, jobs);
     auto *tabs = dialog.findChild<QTabWidget *>();
@@ -1633,10 +1634,16 @@ void test_service_status() {
     expect(wait_for_service_status(dialog, QStringLiteral("所选模型未启动")),
            "an unrelated endpoint was shown as the bundled service");
     const auto *page = tabs->currentWidget();
+    const auto *service = page->findChild<QComboBox *>("translationService");
+    expect(service && !service->isEditable() && service->count() == 1 &&
+           service->currentText() == QStringLiteral("本地模型"), "translation service was not a dropdown");
+    auto *language = page->findChild<QComboBox *>("translationLanguage");
+    expect(language && !language->isEditable() && language->currentText() == QStringLiteral("简体中文"),
+           "the target language did not fall back to the supported list");
+    language->setCurrentText(QStringLiteral("英语"));
+    expect(dialog.preferences().language == QStringLiteral("英语"), "the selected target language was not captured");
     const auto labels = page->findChildren<QLabel *>();
-    expect(std::any_of(labels.begin(), labels.end(), [](const auto *label) {
-        return label->text() == QStringLiteral("本地模型");
-    }) && std::none_of(labels.begin(), labels.end(), [](const auto *label) {
+    expect(std::none_of(labels.begin(), labels.end(), [](const auto *label) {
         return label->text() == QStringLiteral("服务程序") || label->text() == QStringLiteral("连接端口");
     }), "translation settings still offered an external local service");
 }
