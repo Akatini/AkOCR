@@ -361,8 +361,9 @@ struct Change {
     Color color;
 };
 
-void collect_changes(const RgbImage &source, const RgbImage &output, const InkRegion &region,
+bool collect_changes(const RgbImage &source, const RgbImage &output, const InkRegion &region,
                      const GlyphMask *mask, bool on_baseline, std::vector<Change> &changes) {
+    bool painted = false;
     for (std::size_t index = 0; index < region.pixels.size(); ++index) {
         const auto &pixel = region.pixels[index];
         const auto original = color_at(source, pixel.offset);
@@ -373,10 +374,12 @@ void collect_changes(const RgbImage &source, const RgbImage &output, const InkRe
         if (!erase && new_alpha == 0) {
             continue;
         }
-        auto edited = erase ? region.background : original;
+        const auto base = erase ? region.background : original;
+        auto edited = base;
         for (std::size_t c = 0; c < region.ink.size(); ++c) {
             edited[c] = static_cast<int>(std::lround(edited[c] + new_alpha * (region.ink[c] - edited[c])));
         }
+        painted |= edited != base;
         if (edited == original) {
             continue;
         }
@@ -386,6 +389,7 @@ void collect_changes(const RgbImage &source, const RgbImage &output, const InkRe
         }
         changes.push_back({pixel.offset, edited});
     }
+    return painted;
 }
 
 void apply_changes(RgbImage &output, const std::vector<Change> &changes) {
@@ -607,7 +611,7 @@ std::wstring_view take_line(std::wstring_view &remaining, double width, double s
 std::optional<std::vector<LaidOutLine>> lay_out_paragraph(
     std::wstring_view remaining, const std::vector<BaselineArea> &areas, const std::vector<InkRegion> &regions,
     double scale, Gdiplus::Graphics &graphics, const Gdiplus::Font &measure_font,
-    const Gdiplus::FontFamily &font, INT font_style, double font_baseline) {
+    const Gdiplus::FontFamily &font, INT font_style, double font_baseline, bool allow_vertical_shift) {
     std::vector<LaidOutLine> lines;
     for (std::size_t row = 0; row < areas.size() && !remaining.empty(); ++row) {
         const auto &area = areas[row];
@@ -625,14 +629,19 @@ std::optional<std::vector<LaidOutLine>> lay_out_paragraph(
 
         Gdiplus::GraphicsPath path;
         const auto glyph = make_glyphs(path, text, font, font_style);
-        const double top = area.position.y + (glyph.Y - font_baseline) * scale;
+        const double height = glyph.Height * scale;
         const double first_y = row == 0 ? std::max(0.0, regions[row].top - 2) : 0;
         const double last_y = row + 1 == areas.size()
             ? std::min<double>(area.crop.height, regions[row].bottom + 2) : area.crop.height;
-        if (glyph.Width * scale > width || top < first_y || top + glyph.Height * scale > last_y) {
+        if (glyph.Width * scale > width || height > last_y - first_y) {
             return {};
         }
-        lines.push_back({text, left, top});
+        const double top = area.position.y + (glyph.Y - font_baseline) * scale;
+        const double fitted_top = std::clamp(top, first_y, std::max(first_y, last_y - height));
+        if (!allow_vertical_shift && top != fitted_top) {
+            return {};
+        }
+        lines.push_back({text, left, fitted_top});
     }
     if (!remaining.empty()) {
         return {};
@@ -737,6 +746,7 @@ std::optional<std::vector<Change>> compact_paragraph(
                 }
             }
             const auto box = TextBox::from_quad(polygon, 0);
+            bool painted = false;
             for (int py = box.top; py < box.bottom; ++py) {
                 for (int px = box.left; px < box.right; ++px) {
                     const auto local = transform_point(to_paragraph, {px + 0.5, py + 0.5});
@@ -753,12 +763,17 @@ std::optional<std::vector<Change>> compact_paragraph(
                         (!erased_pixel && color_distance(original, background) > 8)) {
                         return {};
                     }
-                    auto color = erased_pixel ? background : original;
+                    const auto base = erased_pixel ? background : original;
+                    auto color = base;
                     for (std::size_t i = 0; i < color.size(); ++i) {
                         color[i] = static_cast<int>(std::lround(color[i] + alpha * (ink[i] - color[i])));
                     }
+                    painted |= color != base;
                     changes.push_back({offset, color});
                 }
+            }
+            if (!painted) {
+                return {};
             }
         }
         return changes;
@@ -836,24 +851,36 @@ void ImageTextEditor::replace_on_baselines(const RgbImage &source, RgbImage &out
     const auto median = scales.begin() + scales.size() / 2;
     std::nth_element(scales.begin(), median, scales.end());
     const double original_scale = *median;
+    bool allow_vertical_shift = false;
     const auto layout_at = [&](double scale) {
-        return lay_out_paragraph(text, areas, regions, scale, graphics, measure_font, font, font_style, font_baseline);
+        return lay_out_paragraph(text, areas, regions, scale, graphics, measure_font, font, font_style,
+                                 font_baseline, allow_vertical_shift);
     };
     double scale = original_scale;
     auto layout = layout_at(scale);
     if (!layout) {
+        double upper = original_scale;
         scale = 0.7 * original_scale;
         layout = layout_at(scale);
         if (!layout) {
-            const auto compact = compact_paragraph(source, output, text, areas, regions, original_scale,
-                                                    font_baseline, graphics, measure_font, font, font_style);
-            if (!compact) {
-                throw std::invalid_argument("translation does not fit the paragraph at a readable size");
+            if (const auto compact = compact_paragraph(source, output, text, areas, regions, original_scale,
+                                                        font_baseline, graphics, measure_font, font, font_style)) {
+                apply_changes(output, *compact);
+                return;
             }
-            apply_changes(output, *compact);
-            return;
+            // Keep shrinking within the original line areas and move glyphs inside the available vertical band.
+            allow_vertical_shift = true;
+            scale = original_scale;
+            layout = layout_at(scale);
+            while (!layout && scale > std::numeric_limits<Gdiplus::REAL>::epsilon()) {
+                upper = scale;
+                scale *= 0.5;
+                layout = layout_at(scale);
+            }
+            if (!layout) {
+                throw std::invalid_argument("translation does not fit inside the original text area");
+            }
         }
-        double upper = original_scale;
         for (int attempt = 0; attempt < 9; ++attempt) {
             const double middle = (scale + upper) / 2;
             if (auto candidate = layout_at(middle)) {
@@ -875,7 +902,9 @@ void ImageTextEditor::replace_on_baselines(const RgbImage &source, RgbImage &out
         Gdiplus::GraphicsPath path;
         const auto glyph = make_glyphs(path, line.text, font, font_style);
         const auto mask = render_glyphs(path, glyph, line.x, line.y, scale);
-        collect_changes(source, output, regions[row], &mask, true, changes);
+        if (!collect_changes(source, output, regions[row], &mask, true, changes)) {
+            throw std::invalid_argument("translated text produces no visible pixels");
+        }
     }
     std::sort(changes.begin(), changes.end(), [](const auto &a, const auto &b) { return a.offset < b.offset; });
     if (std::adjacent_find(changes.begin(), changes.end(), [](const auto &a, const auto &b) {

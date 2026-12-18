@@ -35,6 +35,7 @@
 #include <QTimer>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -46,8 +47,11 @@
 #include "desktop_app.h"
 #include "desktop_jobs.h"
 #include "desktop_settings_dialog.h"
+#include "image/image_text_editor.h"
+#include "image/text_baseline.h"
 #include "image_selection_window.h"
 #include "image_windows.h"
+#include "ocr/result.h"
 #include "result_window.h"
 #include "translation_service.h"
 #include "translation/engine.h"
@@ -58,6 +62,37 @@ void expect(bool condition, const char *message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
+}
+
+void test_long_translation_fits() {
+    constexpr int width = 160;
+    constexpr int height = 96;
+    RgbImage source{width, height, std::vector<unsigned char>(width * height * 3, 255)};
+    const auto ink = [&](OcrRect bounds) {
+        for (int y = bounds.top; y < bounds.bottom; ++y) {
+            std::fill_n(source.pixels.begin() + (y * width + bounds.left) * 3, (bounds.right - bounds.left) * 3, 32);
+        }
+    };
+    ink({52, 34, 64, 50});
+    ink({72, 34, 90, 50});
+    ink({52, 76, 86, 84});
+    OcrResult recognition;
+    recognition.page.image_width = width;
+    recognition.page.image_height = height;
+    recognition.text_lines = {
+        {"OK", {{"OK", OcrGeometry{{50, 30, 94, 60}, {}, OcrGeometrySource::local_detector}, {}, {}}}},
+        {"Next", {{"Next", OcrGeometry{{50, 74, 90, 87}, {}, OcrGeometrySource::local_detector}, {}, {}}}}
+    };
+    const TextBaseline baseline{{50, 60}, {94, 60}, 0, false, {{0, 0}}};
+    auto result = source;
+    ImageTextEditor{}.replace_on_baselines(source, result, recognition, {baseline},
+                                           "This is a significantly longer translated label.");
+    const auto next_row = 74 * width * 3;
+    expect(result.pixels[(34 * width + 52) * 3] == 255, "long translation left the original strokes behind");
+    expect(std::any_of(result.pixels.begin(), result.pixels.begin() + next_row,
+                       [](unsigned char value) { return value != 255; }), "long translation erased the text without painting");
+    expect(std::equal(result.pixels.begin() + next_row, result.pixels.end(), source.pixels.begin() + next_row),
+           "long translation changed the next line");
 }
 
 void drag_widget(QWidget &widget, const QPoint &from, const QPoint &to) {
@@ -1649,6 +1684,8 @@ int main(int argc, char **argv) try {
     test_result_viewer();
     test_translated_result_annotation();
     out << "PASS: Qt capture, shortcuts, image selection, annotation, pin controls, translation status, OCR settings and text zoom\n";
+    test_long_translation_fits();
+    out << "PASS: long translations shrink to fit without altering the next line\n";
 
     if (args.size() == 1) {
         return 0;
