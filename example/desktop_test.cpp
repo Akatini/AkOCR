@@ -240,6 +240,81 @@ void test_capture() {
     expect(!overlay.isVisible(), "Escape did not dismiss the selection and toolbar");
 }
 
+void test_capture_multiple_screens() {
+    const auto screens = QApplication::screens();
+    if (QApplication::platformName() != "windows" || screens.size() < 2) {
+        return;
+    }
+
+    DesktopApp desktop;
+    const auto visible_overlays = [] {
+        QList<CaptureOverlay *> overlays;
+        for (auto *window : QApplication::topLevelWidgets()) {
+            if (auto *overlay = qobject_cast<CaptureOverlay *>(window); overlay && overlay->isVisible()) {
+                overlays.append(overlay);
+            }
+        }
+        return overlays;
+    };
+    desktop.capture();
+    QApplication::processEvents();
+    const auto overlays = visible_overlays();
+    expect(overlays.size() == screens.size(), "one capture did not open on every display");
+    desktop.capture();
+    QApplication::processEvents();
+    expect(visible_overlays().size() == overlays.size(), "starting capture again opened extra overlays");
+    CaptureOverlay *primary = nullptr;
+    CaptureOverlay *secondary = nullptr;
+    for (auto *screen : screens) {
+        const auto matches = [&](CaptureOverlay *overlay) { return overlay->screen() == screen; };
+        const auto found = std::find_if(overlays.begin(), overlays.end(), matches);
+        expect(found != overlays.end() && (*found)->geometry() == screen->geometry(),
+               "an overlay did not match its display");
+        if (screen == QApplication::primaryScreen()) {
+            primary = *found;
+        } else {
+            secondary = *found;
+        }
+    }
+    expect(primary && secondary, "capture did not have a primary and secondary overlay");
+    drag_widget(*primary, {40, 40}, {179, 109});
+    auto *first = primary->findChild<CapturePanel *>();
+    expect(first && first->isVisible(), "the primary display did not allow selection");
+    auto *previous = first;
+    for (auto *overlay : overlays) {
+        if (overlay != primary) {
+            drag_widget(*overlay, {40, 40}, {179, 109});
+            auto *panel = overlay->findChild<CapturePanel *>();
+            expect(panel && panel->isVisible() && !previous->isVisible(), "selection did not switch displays");
+            previous = panel;
+        }
+    }
+    auto *second = previous;
+    const auto expect_hidden = [&] { return visible_overlays().isEmpty(); };
+    bool hidden_while_saving = false;
+    QTimer::singleShot(0, second, [&] {
+        if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
+            hidden_while_saving = expect_hidden();
+            dialog->reject();
+        }
+    });
+    panel_button(*second, QStringLiteral("保存"))->click();
+    expect(hidden_while_saving && visible_overlays().size() == overlays.size() && second->isVisible(),
+           "cancelling save did not restore every capture overlay");
+    const auto expected = second->image();
+    panel_button(*second, QStringLiteral("复制"))->click();
+    expect(!expected.isNull() && QApplication::clipboard()->image() == expected && expect_hidden(),
+           "copying the secondary selection did not finish the capture on all screens");
+
+    desktop.capture();
+    QApplication::processEvents();
+    const auto restarted = visible_overlays();
+    expect(restarted.size() == screens.size(), "capture could not restart after using a secondary display");
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(restarted.back(), &escape);
+    expect(expect_hidden(), "Escape did not close every display's capture overlay");
+}
+
 void test_capture_annotation() {
     QImage screenshot(1280, 720, QImage::Format_RGB32);
     screenshot.setDevicePixelRatio(2);
@@ -1228,8 +1303,10 @@ void test_capture_task_feedback() {
         CaptureOverlay *overlay = nullptr;
         for (auto *window : QApplication::topLevelWidgets()) {
             if (auto *capture = qobject_cast<CaptureOverlay *>(window); capture && capture->isVisible()) {
-                expect(!overlay, "opening capture twice created a second overlay");
-                overlay = capture;
+                if (capture->screen() == QApplication::primaryScreen()) {
+                    expect(!overlay, "opening capture twice created a second overlay on the primary display");
+                    overlay = capture;
+                }
             }
         }
         expect(overlay, "the desktop did not open a capture overlay");
@@ -2062,6 +2139,7 @@ int main(int argc, char **argv) try {
         return 0;
     }
     test_capture();
+    test_capture_multiple_screens();
     test_capture_annotation();
     test_image_selection();
     test_annotation_width();

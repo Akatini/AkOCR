@@ -12,11 +12,16 @@ class CaptureOverlay final : public QWidget {
 
 public:
     explicit CaptureOverlay(QScreen &screen, QImage screenshot);
+    void clear_selection();
 
 signals:
+    void selection_started();
+    void dismissed();
+    void saving_changed(bool saving);
     void task_requested(DesktopTask task, const QImage &image);
 
 private:
+    void closeEvent(QCloseEvent *event) override;
     void paintEvent(QPaintEvent *) override;
     void keyPressEvent(QKeyEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;

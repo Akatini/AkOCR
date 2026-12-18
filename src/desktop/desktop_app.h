@@ -2,6 +2,7 @@
 
 #include <QAbstractNativeEventFilter>
 #include <QImage>
+#include <QList>
 #include <QMenu>
 #include <QObject>
 #include <QPointer>
@@ -28,6 +29,8 @@ public:
 private:
     bool nativeEventFilter(const QByteArray &type, void *message, qintptr *result) override;
     bool submit_image(const QImage &image, DesktopTask task, ImageSelectionWindow *selection = nullptr);
+    void activate_capture();
+    void close_capture(CaptureOverlay *dismissed = nullptr);
     void show_image_selection();
     void settings();
     bool set_hotkey(const CaptureShortcut &shortcut);
@@ -38,7 +41,7 @@ private:
     QMenu tray_menu_;
     QAction *capture_action_ = nullptr;
     QAction *task_status_ = nullptr;
-    QPointer<CaptureOverlay> overlay_;
+    QList<QPointer<CaptureOverlay>> capture_overlays_;
     ImageSelectionWindow *image_selection_ = nullptr;
     ImageSelectionWindow *pending_selection_ = nullptr;
     QPointer<QDialog> result_window_;

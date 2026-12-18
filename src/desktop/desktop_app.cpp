@@ -18,6 +18,8 @@
 #include <QTimer>
 #include <QWindow>
 
+#include <utility>
+
 namespace {
 
 QIcon tray_icon() {
@@ -85,7 +87,7 @@ DesktopApp::DesktopApp() {
             title = tr("译图失败");
             content = image_translation_failure_message(!text.isEmpty(), skipped);
         }
-        const bool activate = (!overlay_ || !overlay_->isVisible()) && !QApplication::activeModalWidget();
+        const bool activate = capture_overlays_.isEmpty() && !QApplication::activeModalWidget();
         auto *selection_jobs = pending_task_ == DesktopTask::recognize && error.isEmpty() && !text.isEmpty()
             ? &jobs_ : nullptr;
         result_window_ = show_result(title, content, activate, pending_image_, image, skipped,
@@ -103,7 +105,9 @@ DesktopApp::~DesktopApp() {
     unregister_single_hotkey();
     unregister_chord_hotkey();
     qApp->removeNativeEventFilter(this);
-    delete overlay_.data();
+    for (const auto &overlay : capture_overlays_) {
+        delete overlay.data();
+    }
     delete image_selection_;
     delete result_window_.data();
 }
@@ -194,37 +198,83 @@ void DesktopApp::capture() {
     if (QApplication::activeModalWidget()) {
         return;
     }
-    if (overlay_) {
-        overlay_->raise();
-        overlay_->activateWindow();
+    if (!capture_overlays_.isEmpty()) {
+        activate_capture();
         return;
     }
     QTimer::singleShot(0, this, [this] {
-        if (overlay_ || QApplication::activeModalWidget()) {
+        if (!capture_overlays_.isEmpty() || QApplication::activeModalWidget()) {
             return;
         }
-        auto *screen = QGuiApplication::screenAt(QCursor::pos());
-        if (!screen) {
-            screen = QGuiApplication::primaryScreen();
+        // Grab all screens before any overlay can appear in a screenshot.
+        for (auto *screen : QGuiApplication::screens()) {
+            auto screenshot = screen->grabWindow(0).toImage();
+            if (screenshot.isNull()) {
+                continue;
+            }
+            auto *overlay = new CaptureOverlay(*screen, std::move(screenshot));
+            capture_overlays_.append(overlay);
+            connect(overlay, &CaptureOverlay::dismissed, this, [this, overlay] {
+                if (capture_overlays_.contains(overlay)) {
+                    close_capture(overlay);
+                }
+            });
+            connect(overlay, &CaptureOverlay::selection_started, this, [this, overlay] {
+                for (const auto &other : capture_overlays_) {
+                    if (other && other != overlay) {
+                        other->clear_selection();
+                    }
+                }
+            });
+            connect(overlay, &CaptureOverlay::saving_changed, this, [this, overlay](bool saving) {
+                for (const auto &other : capture_overlays_) {
+                    if (other && other != overlay) {
+                        other->setVisible(!saving);
+                    }
+                }
+            });
+            connect(overlay, &CaptureOverlay::task_requested, this, [this](DesktopTask task, const QImage &image) {
+                if (submit_image(image, task)) {
+                    close_capture();
+                    result_window_ = show_task_progress(task, result_window_.data());
+                }
+            });
         }
-        const auto screenshot = screen ? screen->grabWindow(0).toImage() : QImage{};
-        if (screenshot.isNull()) {
+        if (capture_overlays_.isEmpty()) {
             tray_.showMessage(tr("无法截取屏幕"), tr("请解锁桌面后重试。"), QSystemTrayIcon::Warning);
             return;
         }
-        overlay_ = new CaptureOverlay(*screen, screenshot);
-        auto *overlay = overlay_.data();
-        connect(overlay, &CaptureOverlay::task_requested, this, [this, overlay](DesktopTask task, const QImage &image) {
-            if (submit_image(image, task)) {
-                overlay->close();
-                result_window_ = show_task_progress(task, result_window_.data());
-            }
-        });
-        overlay_->show();
-        overlay_->raise();
-        overlay_->activateWindow();
-        overlay_->setFocus();
+        for (const auto &overlay : capture_overlays_) {
+            overlay->show();
+        }
+        activate_capture();
     });
+}
+
+void DesktopApp::activate_capture() {
+    const auto *screen = QGuiApplication::screenAt(QCursor::pos());
+    CaptureOverlay *target = nullptr;
+    for (const auto &overlay : capture_overlays_) {
+        if (overlay && overlay->isVisible()) {
+            if (!target || overlay->screen() == screen) {
+                target = overlay;
+            }
+        }
+    }
+    if (target) {
+        target->raise();
+        target->activateWindow();
+        target->setFocus();
+    }
+}
+
+void DesktopApp::close_capture(CaptureOverlay *dismissed) {
+    const auto overlays = std::exchange(capture_overlays_, {});
+    for (const auto &overlay : overlays) {
+        if (overlay && overlay != dismissed) {
+            overlay->close();
+        }
+    }
 }
 
 bool DesktopApp::submit_image(const QImage &image, DesktopTask task, ImageSelectionWindow *selection) {
@@ -232,8 +282,12 @@ bool DesktopApp::submit_image(const QImage &image, DesktopTask task, ImageSelect
     const auto availability = check_task_availability(settings);
     if (selection) {
         selection->update_task_availability(availability);
-    } else if (auto *panel = overlay_ ? overlay_->findChild<CapturePanel *>() : nullptr) {
-        panel->update_task_availability(availability);
+    } else {
+        for (const auto &overlay : capture_overlays_) {
+            if (auto *panel = overlay ? overlay->findChild<CapturePanel *>() : nullptr) {
+                panel->update_task_availability(availability);
+            }
+        }
     }
     if (!availability.reason(task).isEmpty()) {
         return false;
@@ -265,9 +319,7 @@ void DesktopApp::show_image_selection() {
         modal->activateWindow();
         return;
     }
-    if (overlay_) {
-        overlay_->close();
-    }
+    close_capture();
     if (!image_selection_) {
         auto *window = new ImageSelectionWindow;
         image_selection_ = window;
@@ -326,8 +378,10 @@ void DesktopApp::settings() {
     if (image_selection_) {
         image_selection_->update_task_availability(availability);
     }
-    if (auto *panel = overlay_ ? overlay_->findChild<CapturePanel *>() : nullptr) {
-        panel->update_task_availability(availability);
+    for (const auto &overlay : capture_overlays_) {
+        if (auto *panel = overlay ? overlay->findChild<CapturePanel *>() : nullptr) {
+            panel->update_task_availability(availability);
+        }
     }
     if (!active_hotkey_ && !chord_window_ && !set_hotkey(settings.hotkey)) {
         tray_.showMessage(tr("无法启用截屏快捷键"), tr("仍可通过托盘菜单开始截屏。"), QSystemTrayIcon::Warning);

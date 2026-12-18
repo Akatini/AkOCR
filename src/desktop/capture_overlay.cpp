@@ -3,6 +3,7 @@
 #include "capture_panel.h"
 #include "image_windows.h"
 
+#include <QCloseEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -28,6 +29,27 @@ CaptureOverlay::CaptureOverlay(QScreen &screen, QImage screenshot)
     setGeometry(screen.geometry());
     setMouseTracking(true);
     setCursor(Qt::CrossCursor);
+}
+
+void CaptureOverlay::clear_selection() {
+    if (annotation_) {
+        annotation_->close();
+        annotation_ = nullptr;
+    }
+    if (panel_) {
+        panel_->hide();
+    }
+    selection_ = {};
+    previous_selection_ = {};
+    annotated_screenshot_ = {};
+    drag_ = Drag::none;
+    setCursor(Qt::CrossCursor);
+    update();
+}
+
+void CaptureOverlay::closeEvent(QCloseEvent *event) {
+    QWidget::closeEvent(event);
+    emit dismissed();
 }
 
 void CaptureOverlay::paintEvent(QPaintEvent *) {
@@ -75,6 +97,7 @@ void CaptureOverlay::mousePressEvent(QMouseEvent *event) {
     if (event->button() != Qt::LeftButton) {
         return;
     }
+    emit selection_started();
     const auto position = event->position().toPoint();
     previous_selection_ = selection_;
     anchor_ = position;
@@ -214,6 +237,7 @@ void CaptureOverlay::show_selection_actions() {
     if (!panel_) {
         panel_ = new CapturePanel(std::move(image), desktop_area, this);
         connect(panel_, &CapturePanel::dismissed, this, &QWidget::close);
+        connect(panel_, &CapturePanel::saving_changed, this, &CaptureOverlay::saving_changed);
         connect(panel_, &CapturePanel::annotation_requested, this, &CaptureOverlay::annotate_selection);
         connect(panel_, &CapturePanel::task_requested, this, [this](DesktopTask task) {
             emit task_requested(task, panel_->image());

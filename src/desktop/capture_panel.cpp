@@ -10,6 +10,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPointer>
 #include <QPushButton>
 #include <QScreen>
 #include <QShortcut>
@@ -115,13 +116,20 @@ void CapturePanel::closeEvent(QCloseEvent *event) {
 }
 
 void CapturePanel::save() {
+    const QPointer<CapturePanel> panel(this);
     auto *window_to_hide = window();
     window_to_hide->hide();
-    if (save_desktop_image(*this, image_)) {
+    emit saving_changed(true);
+    const auto saved = save_desktop_image(*this, image_);
+    if (!panel) {
+        return;
+    }
+    if (saved) {
         close();
     } else {
         window_to_hide->show();
         window_to_hide->activateWindow();
+        emit saving_changed(false);
     }
 }
 

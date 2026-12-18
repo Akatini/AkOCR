@@ -22,6 +22,7 @@ signals:
     void annotation_requested();
     void task_requested(DesktopTask task);
     void dismissed();
+    void saving_changed(bool saving);
 
 private:
     void closeEvent(QCloseEvent *event) override;
