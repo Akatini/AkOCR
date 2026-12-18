@@ -23,7 +23,6 @@ private:
 
     QProcess process_;
     QByteArray startup_log_;
-    QString executable_;
     QString model_;
     QString alias_;
     int port_ = 0;

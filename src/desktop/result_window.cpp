@@ -11,6 +11,7 @@
 #include <QDialog>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSplitter>
@@ -189,7 +190,16 @@ void show_result(const QString &title, const QString &text, bool activate,
         auto *splitter = new QSplitter(Qt::Horizontal, window);
         splitter->setChildrenCollapsible(false);
         splitter->addWidget(source);
-        auto *translation = new SelectionTranslation(*source, *selection_jobs, splitter);
+        const auto prepare = [jobs = QPointer<DesktopJobs>(selection_jobs)](
+                                 const DesktopTranslationSettings &options, QObject &context,
+                                 SelectionTranslation::ServiceReady ready) {
+            if (jobs) {
+                jobs->prepare_selection_translation(options, context, std::move(ready));
+            } else {
+                ready(0, QObject::tr("翻译服务不可用。"));
+            }
+        };
+        auto *translation = new SelectionTranslation(*source, prepare, splitter);
         splitter->addWidget(translation);
         translation->hide();
         splitter->setStretchFactor(0, 1);

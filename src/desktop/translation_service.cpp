@@ -75,8 +75,8 @@ void TranslationService::probe(QNetworkAccessManager &client, QObject &context, 
     get_status(client, context, port, "/health", [&client, &context, port, alias, finished = std::move(finished)]
                (const QJsonObject &health) {
         const bool healthy = health.value("status").toString() == "ok";
-        if (!healthy || alias.isEmpty()) {
-            finished(healthy);
+        if (!healthy) {
+            finished(false);
             return;
         }
         // Verify that the responding server was started for this model by this app.
@@ -115,32 +115,21 @@ void TranslationService::stop() {
 }
 
 std::uint16_t TranslationService::prepare(const DesktopTranslationSettings &options) {
-    const bool managed = options.mode == DesktopTranslationMode::managed;
-    const int port = options.port();
+    const int port = options.listen_port;
     if (port < 1 || port > 65535) {
         throw std::invalid_argument("翻译服务端口超出范围");
-    }
-    if (!managed) {
-        stop();
-        if (!model_ready(port, {})) {
-            throw std::runtime_error(tr("无法连接本机翻译服务（127.0.0.1:%1），请检查服务是否已启动。")
-                                         .arg(port).toStdString());
-        }
-        return static_cast<std::uint16_t>(port);
     }
     if (!QFileInfo(options.model).isFile()) {
         throw std::invalid_argument("请在设置中选择要启动的 GGUF 翻译模型。");
     }
     const QDir app_directory(QCoreApplication::applicationDirPath());
-    const QFileInfo executable = options.executable.isEmpty()
-        ? QFileInfo(app_directory.filePath("llama-server/llama-server.exe")) : QFileInfo(options.executable);
+    const QFileInfo executable(app_directory.filePath("llama-server/llama-server.exe"));
     if (!executable.isFile()) {
-        throw std::invalid_argument("找不到 llama-server.exe。请在设置中选择服务程序，或检查随应用提供的 llama-server 目录。");
+        throw std::invalid_argument("找不到随应用提供的 llama-server.exe，请检查应用目录下的 llama-server 文件夹。");
     }
-    const auto executable_path = executable.canonicalFilePath();
     const auto model_path = QFileInfo(options.model).canonicalFilePath();
     if (process_.state() != QProcess::NotRunning &&
-        (executable_path != executable_ || model_path != model_ || port != port_)) {
+        (model_path != model_ || port != port_)) {
         stop();
     }
     if (process_.state() == QProcess::NotRunning) {
@@ -151,13 +140,12 @@ std::uint16_t TranslationService::prepare(const DesktopTranslationSettings &opti
                                          .arg(port_check.errorString()).toStdString());
         }
         port_check.close();
-        executable_ = executable_path;
         model_ = model_path;
         port_ = port;
         alias_ = "ak-ocr-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
         startup_log_.clear();
-        process_.setWorkingDirectory(QFileInfo(executable_).absolutePath());
-        process_.start(executable_, {
+        process_.setWorkingDirectory(executable.absolutePath());
+        process_.start(executable.absoluteFilePath(), {
             "-m", model_, "--host", "127.0.0.1", "--port", QString::number(port_), "--alias", alias_,
             "--no-webui", "--reasoning", "off", "-np", "1", "-c", "4096"
         });

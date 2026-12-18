@@ -6,18 +6,12 @@
 #include "ocr/engine.h"
 
 enum class DesktopOcrBackend { local, cloud_ocr, multimodal, multimodal_with_detector };
-enum class DesktopTranslationMode { managed, existing };
 
 struct DesktopTranslationSettings {
     static constexpr int default_port = 17860;
 
-    DesktopTranslationMode mode = DesktopTranslationMode::managed;
     int listen_port = default_port;
-    int existing_port = default_port;
-    QString executable;
     QString model;
-
-    int port() const noexcept { return mode == DesktopTranslationMode::managed ? listen_port : existing_port; }
 };
 
 struct DesktopSettings {

@@ -81,7 +81,7 @@ std::uint16_t DesktopJobs::prepare_translation(const DesktopTranslationSettings 
         service_ = new TranslationService(worker_);
     }
     const auto port = service_->prepare(options);
-    const auto alias = options.mode == DesktopTranslationMode::managed ? service_->model_alias() : QString{};
+    const auto alias = service_->model_alias();
     QMetaObject::invokeMethod(this, [this, options, alias] {
         managed_translation_ = options;
         managed_alias_ = alias;
@@ -90,8 +90,7 @@ std::uint16_t DesktopJobs::prepare_translation(const DesktopTranslationSettings 
 }
 
 QString DesktopJobs::managed_alias_for(const DesktopTranslationSettings &options) const {
-    if (options.mode == DesktopTranslationMode::managed && options.listen_port == managed_translation_.listen_port &&
-        options.model == managed_translation_.model && options.executable == managed_translation_.executable) {
+    if (options.listen_port == managed_translation_.listen_port && options.model == managed_translation_.model) {
         return managed_alias_;
     }
     return {};

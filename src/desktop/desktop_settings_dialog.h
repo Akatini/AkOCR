@@ -62,10 +62,7 @@ private:
     QPushButton *edit_provider_;
     QPushButton *edit_credentials_;
     QComboBox *language_;
-    QComboBox *service_;
     QSpinBox *listen_port_;
-    QSpinBox *existing_port_;
-    QLineEdit *server_;
     QLineEdit *model_;
     CaptureShortcutEdit *hotkey_;
     QCheckBox *pin_image_glow_;

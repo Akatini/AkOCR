@@ -53,6 +53,7 @@
 #include "image_windows.h"
 #include "ocr/result.h"
 #include "result_window.h"
+#include "selection_translation.h"
 #include "translation_service.h"
 #include "translation/engine.h"
 
@@ -1622,17 +1623,22 @@ void test_service_status() {
         QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
     });
     auto settings = DesktopSettings::load();
-    settings.translation.mode = DesktopTranslationMode::existing;
-    settings.translation.existing_port = endpoint.serverPort();
+    settings.translation.listen_port = endpoint.serverPort();
     DesktopJobs jobs;
     DesktopSettingsDialog dialog(settings, jobs);
     auto *tabs = dialog.findChild<QTabWidget *>();
     expect(tabs && tabs->count() == 3, "settings tabs are missing");
     tabs->setCurrentIndex(1);
     dialog.show();
-    expect(wait_for_service_status(dialog, QStringLiteral("服务就绪")), "healthy endpoint did not show as ready");
-    endpoint.close();
-    expect(wait_for_service_status(dialog, QStringLiteral("服务未就绪")), "stopped endpoint still showed as ready");
+    expect(wait_for_service_status(dialog, QStringLiteral("所选模型未启动")),
+           "an unrelated endpoint was shown as the bundled service");
+    const auto *page = tabs->currentWidget();
+    const auto labels = page->findChildren<QLabel *>();
+    expect(std::any_of(labels.begin(), labels.end(), [](const auto *label) {
+        return label->text() == QStringLiteral("本地模型");
+    }) && std::none_of(labels.begin(), labels.end(), [](const auto *label) {
+        return label->text() == QStringLiteral("服务程序") || label->text() == QStringLiteral("连接端口");
+    }), "translation settings still offered an external local service");
 }
 
 void test_selection_translation() {
@@ -1649,9 +1655,7 @@ void test_selection_translation() {
                 return;
             }
             QByteArray response;
-            if (request.startsWith("GET /health ")) {
-                response = R"({"status":"ok"})";
-            } else if (request.contains("First selection")) {
+            if (request.contains("First selection")) {
                 socket->readAll();
                 ++requests;
                 QObject::connect(socket, &QTcpSocket::disconnected, &endpoint, [&] { first_cancelled = true; });
@@ -1670,22 +1674,22 @@ void test_selection_translation() {
     });
 
     const auto settings = DesktopSettings::load();
-    auto local = settings;
-    local.translation.mode = DesktopTranslationMode::existing;
-    local.translation.existing_port = endpoint.serverPort();
-    local.auto_translate_selection = true;
-    local.save();
-    DesktopJobs jobs;
-    auto *window = show_task_progress(DesktopTask::recognize);
     const QString original = "First selection\nSecond selection";
-    show_result(QStringLiteral("识别结果"), original, false, {}, {}, 0, window, &jobs);
+    QSplitter window;
+    auto *source = new QPlainTextEdit(original);
+    source->setReadOnly(true);
+    window.addWidget(source);
+    auto *panel = new SelectionTranslation(*source, [&endpoint](const auto &, QObject &, auto ready) {
+        ready(endpoint.serverPort(), {});
+    }, &window);
+    window.addWidget(panel);
+    panel->hide();
+    window.resize(650, 300);
+    window.show();
     QApplication::processEvents();
-    auto *splitter = window->findChild<QSplitter *>();
-    auto *source = splitter ? qobject_cast<QPlainTextEdit *>(splitter->widget(0)) : nullptr;
-    auto *panel = window->findChild<QWidget *>("selectionTranslation");
-    auto *loading = window->findChild<QWidget *>("selectionTranslationLoading");
-    auto *output = window->findChild<QPlainTextEdit *>("selectionTranslationText");
-    expect(source && panel && loading && output && panel->isHidden(), "selection translation did not start hidden");
+    auto *loading = panel->findChild<QWidget *>("selectionTranslationLoading");
+    auto *output = panel->findChild<QPlainTextEdit *>("selectionTranslationText");
+    expect(loading && output && panel->isHidden(), "selection translation did not start hidden");
     const auto select = [&](int first, int last) {
         auto cursor = source->textCursor();
         cursor.setPosition(first);
@@ -1712,10 +1716,11 @@ void test_selection_translation() {
            "the translated text did not align with the original");
     select(0, 0);
     expect(panel->isHidden(), "clearing the selection did not hide the translation pane");
-    window->close();
 
+    auto local = settings;
     local.auto_translate_selection = false;
     local.save();
+    DesktopJobs jobs;
     auto *disabled_window = show_task_progress(DesktopTask::recognize);
     show_result(QStringLiteral("识别结果"), original, false, {}, {}, 0, disabled_window, &jobs);
     auto *disabled_source = disabled_window->findChild<QPlainTextEdit *>();
@@ -1741,10 +1746,6 @@ void test_translation_service(const QString &model, int port) {
     expect(wait_for_service_status(dialog, QStringLiteral("服务就绪"), 40000), "managed model was not reported ready");
 
     TranslationService client(nullptr);
-    auto existing = managed;
-    existing.mode = DesktopTranslationMode::existing;
-    existing.existing_port = port;
-    expect(client.prepare(existing) == port, "could not connect in existing service mode");
     bool occupied_port_rejected = false;
     try {
         client.prepare(managed);
@@ -1835,11 +1836,11 @@ int main(int argc, char **argv) try {
         const int port = args.size() == 4 ? args[3].toInt() : DesktopTranslationSettings::default_port;
         QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::HttpProxy, "127.0.0.1", 1));
         test_translation_service(args[2], port);
-        out << "PASS: bundled translation, external connection and occupied port check\n";
+        out << "PASS: bundled translation and occupied port check\n";
         return 0;
     }
-    expect(args.size() == 3 || args.size() == 6,
-           "usage: ak_ocr_desktop_test [IMAGE OCR_MODELS [PORT LLAMA_SERVER GGUF_MODEL]]");
+    expect(args.size() == 3 || args.size() == 5,
+           "usage: ak_ocr_desktop_test [IMAGE OCR_MODELS [PORT GGUF_MODEL]]");
     const QImage image(args[1]);
     expect(!image.isNull(), "cannot open the test image");
     auto settings = DesktopSettings::load();
@@ -1854,9 +1855,8 @@ int main(int argc, char **argv) try {
     const auto recognized = run_job(jobs, image, DesktopTask::recognize, settings);
     expect(recognized.text.contains("Branch"), "expected Branch in OCR output");
     out << "PASS: desktop OCR worker\n" << Qt::flush;
-    if (args.size() == 6) {
-        settings.translation = {DesktopTranslationMode::managed, args[3].toInt(),
-                                DesktopTranslationSettings::default_port, args[4], args[5]};
+    if (args.size() == 5) {
+        settings.translation = {args[3].toInt(), args[4]};
         const auto words = run_job(jobs, image, DesktopTask::translate_text, settings);
         expect(words.text.contains(QStringLiteral("分支")), "expected a contextual translation of Branch");
         const auto translated = run_job(jobs, image, DesktopTask::translate_image, settings);

@@ -81,11 +81,7 @@ DesktopSettings DesktopSettings::load() {
         saved.value("translation/language", QStringLiteral("简体中文")).toString(),
         CaptureShortcut::from_string(saved.value("capture/hotkey", "Ctrl+Alt+A").toString()),
         {
-            saved.value("translation/mode").toString() == "existing" ? DesktopTranslationMode::existing
-                                                                     : DesktopTranslationMode::managed,
             qBound(1, saved.value("translation/listen_port", initial_listen_port).toInt(), 65535),
-            qBound(1, saved.value("translation/existing_port", legacy_port).toInt(), 65535),
-            executable_override,
             saved.value("translation/model").toString()
         },
         saved.value("capture/pin_image_glow", true).toBool(),
@@ -105,9 +101,9 @@ void DesktopSettings::save() const {
     target.setValue("translation/language", language);
     target.setValue("capture/hotkey", hotkey.to_string());
     target.setValue("capture/pin_image_glow", pin_image_glow);
-    target.setValue("translation/mode", translation.mode == DesktopTranslationMode::managed ? "managed" : "existing");
     target.setValue("translation/listen_port", translation.listen_port);
-    target.setValue("translation/existing_port", translation.existing_port);
-    target.setValue("translation/executable", translation.executable);
+    target.remove("translation/mode");
+    target.remove("translation/existing_port");
+    target.remove("translation/executable");
     target.setValue("translation/model", translation.model);
 }

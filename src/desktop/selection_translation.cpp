@@ -1,6 +1,6 @@
 #include "selection_translation.h"
 
-#include "desktop_jobs.h"
+#include "desktop_settings.h"
 #include "progress_spinner.h"
 #include "translation/engine.h"
 #include "translation/local_backend.h"
@@ -15,8 +15,8 @@
 #include <exception>
 #include <utility>
 
-SelectionTranslation::SelectionTranslation(QPlainTextEdit &source, DesktopJobs &jobs, QWidget *parent)
-    : QWidget(parent), source_(source), jobs_(&jobs), loading_(new QWidget(this)),
+SelectionTranslation::SelectionTranslation(QPlainTextEdit &source, PrepareService prepare_service, QWidget *parent)
+    : QWidget(parent), source_(source), prepare_service_(std::move(prepare_service)), loading_(new QWidget(this)),
       output_(new ZoomableTextEdit({}, this)) {
     setObjectName("selectionTranslation");
     auto *layout = new QVBoxLayout(this);
@@ -74,12 +74,12 @@ void SelectionTranslation::selection_changed() {
 }
 
 void SelectionTranslation::translate_selection() {
-    if (preparing_ || !jobs_) {
+    if (preparing_) {
         return;
     }
     preparing_ = true;
     const auto settings = DesktopSettings::load();
-    jobs_->prepare_selection_translation(settings.translation, *this,
+    prepare_service_(settings.translation, *this,
         [this, revision = revision_, language = settings.language](quint16 port, const QString &error) {
             preparing_ = false;
             if (revision != revision_) {

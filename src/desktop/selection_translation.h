@@ -1,17 +1,21 @@
 #pragma once
 
 #include <QNetworkAccessManager>
-#include <QPointer>
 #include <QTimer>
 #include <QWidget>
 
-class DesktopJobs;
+#include <functional>
+
+struct DesktopTranslationSettings;
 class QNetworkReply;
 class QPlainTextEdit;
 
 class SelectionTranslation final : public QWidget {
 public:
-    SelectionTranslation(QPlainTextEdit &source, DesktopJobs &jobs, QWidget *parent);
+    using ServiceReady = std::function<void(quint16, const QString &)>;
+    using PrepareService = std::function<void(const DesktopTranslationSettings &, QObject &, ServiceReady)>;
+
+    SelectionTranslation(QPlainTextEdit &source, PrepareService prepare_service, QWidget *parent);
     ~SelectionTranslation() override;
 
 private:
@@ -22,7 +26,7 @@ private:
     void show_text(const QString &text);
 
     QPlainTextEdit &source_;
-    QPointer<DesktopJobs> jobs_;
+    PrepareService prepare_service_;
     QWidget *loading_;
     QPlainTextEdit *output_;
     QNetworkAccessManager network_;

@@ -164,30 +164,19 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     language_->addItems({tr("简体中文"), tr("繁體中文"), tr("英语"), tr("日语"), tr("韩语"), tr("法语"), tr("德语")});
     language_->setCurrentText(preferences.language);
     translate->addRow(tr("目标语言"), language_);
-    service_ = new QComboBox;
-    service_->addItems({tr("应用启动本地模型"), tr("连接已有本地服务")});
-    service_->setCurrentIndex(static_cast<int>(preferences.translation.mode));
-    translate->addRow(tr("翻译服务"), service_);
-    const auto model = add_path(*translate, tr("翻译模型"), preferences.translation.model, tr("GGUF 模型 (*.gguf)"));
-    const auto server = add_path(*translate, tr("服务程序"), preferences.translation.executable, tr("程序 (*.exe)"));
-    model_ = model.edit;
-    server_ = server.edit;
-    server_->setPlaceholderText(tr("留空使用随应用提供的 llama-server"));
+    translate->addRow(tr("翻译服务"), new QLabel(tr("本地模型")));
+    model_ = add_path(*translate, tr("翻译模型"), preferences.translation.model, tr("GGUF 模型 (*.gguf)")).edit;
 
     auto *port_row = new QWidget;
     auto *port_layout = new QHBoxLayout(port_row);
     port_layout->setContentsMargins(0, 0, 0, 0);
     auto *port_label = new QLabel(tr("监听端口"));
-    const auto port_field = [port_layout](int value) {
-        auto *port = new QSpinBox;
-        port->setRange(1, 65535);
-        port->setValue(value);
-        port->setKeyboardTracking(false);
-        port_layout->addWidget(port);
-        return port;
-    };
-    listen_port_ = port_field(preferences.translation.listen_port);
-    existing_port_ = port_field(preferences.translation.existing_port);
+    listen_port_ = new QSpinBox;
+    listen_port_->setRange(1, 65535);
+    listen_port_->setValue(preferences.translation.listen_port);
+    listen_port_->setKeyboardTracking(false);
+    port_label->setBuddy(listen_port_);
+    port_layout->addWidget(listen_port_);
     port_layout->addSpacing(8);
     status_dot_ = new QLabel;
     status_dot_->setFixedSize(8, 8);
@@ -198,7 +187,7 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     port_layout->addStretch(1);
     translate->addRow(port_label, port_row);
 
-    start_ = new QPushButton;
+    start_ = new QPushButton(tr("保存并启动"));
     start_->setAutoDefault(false);
     auto *action_row = new QHBoxLayout;
     action_row->addWidget(start_);
@@ -229,7 +218,7 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
             language_->setFocus();
             return;
         }
-        if (start && translation().mode == DesktopTranslationMode::managed && model_->text().trimmed().isEmpty()) {
+        if (start && model_->text().trimmed().isEmpty()) {
             service_message_->setText(tr("请选择 GGUF 翻译模型。"));
             model_->setFocus();
             return;
@@ -242,21 +231,7 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
 
     probe_timer_.setSingleShot(true);
     connect(&probe_timer_, &QTimer::timeout, this, &DesktopSettingsDialog::probe_status);
-    const auto update_service = [this, translate, model, server, port_label] {
-        const bool managed = translation().mode == DesktopTranslationMode::managed;
-        translate->setRowVisible(model.row, managed);
-        translate->setRowVisible(server.row, managed);
-        listen_port_->setVisible(managed);
-        existing_port_->setVisible(!managed);
-        port_label->setText(managed ? tr("监听端口") : tr("连接端口"));
-        port_label->setBuddy(managed ? listen_port_ : existing_port_);
-        start_->setText(managed ? tr("保存并启动") : tr("保存并连接"));
-        queue_probe();
-    };
-    connect(service_, &QComboBox::currentIndexChanged, this, update_service);
     connect(listen_port_, &QSpinBox::valueChanged, this, &DesktopSettingsDialog::queue_probe);
-    connect(existing_port_, &QSpinBox::valueChanged, this, &DesktopSettingsDialog::queue_probe);
-    connect(server_, &QLineEdit::textChanged, this, &DesktopSettingsDialog::queue_probe);
     connect(model_, &QLineEdit::textChanged, this, &DesktopSettingsDialog::queue_probe);
     connect(&jobs_, &DesktopJobs::translation_service_checked, this, [this](quint16, const QString &error) {
         if (starting_) {
@@ -267,7 +242,7 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
             service_message_->setToolTip(error);
         }
     });
-    update_service();
+    queue_probe();
 }
 
 void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSettings &preferences) {
@@ -468,8 +443,7 @@ DesktopSettings DesktopSettingsDialog::preferences() const {
 }
 
 DesktopTranslationSettings DesktopSettingsDialog::translation() const {
-    return {static_cast<DesktopTranslationMode>(service_->currentIndex()), listen_port_->value(), existing_port_->value(),
-            server_->text().trimmed(), model_->text().trimmed()};
+    return {listen_port_->value(), model_->text().trimmed()};
 }
 
 void DesktopSettingsDialog::focus_hotkey() {
@@ -479,7 +453,7 @@ void DesktopSettingsDialog::focus_hotkey() {
 
 void DesktopSettingsDialog::start_service() {
     if (!jobs_.check_translation_service(translation())) {
-        service_message_->setText(tr("当前任务结束后可启动或连接服务。"));
+        service_message_->setText(tr("当前任务结束后可启动服务。"));
         service_message_->setToolTip({});
         return;
     }
@@ -489,7 +463,7 @@ void DesktopSettingsDialog::start_service() {
     probe_timer_.stop();
     service_message_->clear();
     service_message_->setToolTip({});
-    set_status(ServiceStatus::checking, translation().mode == DesktopTranslationMode::managed ? tr("正在启动…") : tr("正在连接…"));
+    set_status(ServiceStatus::checking, tr("正在启动…"));
 }
 
 void DesktopSettingsDialog::queue_probe() {
@@ -506,12 +480,12 @@ void DesktopSettingsDialog::queue_probe() {
 void DesktopSettingsDialog::probe_status() {
     const auto options = translation();
     const auto alias = jobs_.managed_alias_for(options);
-    if (options.mode == DesktopTranslationMode::managed && alias.isEmpty()) {
+    if (alias.isEmpty()) {
         set_status(ServiceStatus::unavailable, tr("所选模型未启动"));
         probe_timer_.start(1500);
         return;
     }
-    TranslationService::probe(*client_, *this, options.port(), alias, [this, generation = probe_generation_](bool ready) {
+    TranslationService::probe(*client_, *this, options.listen_port, alias, [this, generation = probe_generation_](bool ready) {
         if (generation == probe_generation_) {
             set_status(ready ? ServiceStatus::ready : ServiceStatus::unavailable, ready ? tr("服务就绪") : tr("服务未就绪"));
             probe_timer_.start(1500);
@@ -528,5 +502,5 @@ void DesktopSettingsDialog::set_status(ServiceStatus status, const QString &text
     }
     status_dot_->setStyleSheet(QString("background-color: %1; border-radius: 4px;").arg(color));
     status_text_->setText(text);
-    status_text_->setToolTip(QStringLiteral("127.0.0.1:%1").arg(translation().port()));
+    status_text_->setToolTip(QStringLiteral("127.0.0.1:%1").arg(listen_port_->value()));
 }
