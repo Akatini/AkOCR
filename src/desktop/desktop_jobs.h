@@ -11,6 +11,7 @@
 #include "desktop_settings.h"
 
 class TranslationService;
+class TranslationEngine;
 
 enum class DesktopTask { recognize, translate_text, translate_image };
 
@@ -34,6 +35,7 @@ signals:
 private:
     OcrEngine &engine_for(const DesktopSettings &options, DesktopTask task);
     std::uint16_t prepare_translation(const DesktopTranslationSettings &options);
+    TranslationEngine translator_for(const DesktopSettings &options);
 
     QThread thread_;
     QObject *worker_;

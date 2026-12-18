@@ -1723,6 +1723,14 @@ void test_service_status() {
     auto settings = DesktopSettings::load();
     settings.translation.listen_port = endpoint.serverPort();
     settings.language = QStringLiteral("旧版自定义语言");
+    const QTemporaryDir config;
+    expect(config.isValid(), "cannot isolate cloud translation settings");
+    const QDir deployed(settings.config);
+    const QDir isolated(config.path());
+    for (const auto *file : {"translation.yaml", "translation.providers.yaml"}) {
+        expect(QFile::copy(deployed.filePath(file), isolated.filePath(file)), "missing deployed translation defaults");
+    }
+    settings.config = config.path();
     DesktopJobs jobs;
     DesktopSettingsDialog dialog(settings, jobs);
     auto *tabs = dialog.findChild<QTabWidget *>();
@@ -1732,8 +1740,8 @@ void test_service_status() {
     expect(wait_for_service_status(dialog, QStringLiteral("所选模型未启动")),
            "an unrelated endpoint was shown as the bundled service");
     const auto *page = tabs->currentWidget();
-    const auto *service = page->findChild<QComboBox *>("translationService");
-    expect(service && !service->isEditable() && service->count() == 1 &&
+    auto *service = page->findChild<QComboBox *>("translationService");
+    expect(service && !service->isEditable() && service->count() == 2 &&
            service->currentText() == QStringLiteral("本地模型"), "translation service was not a dropdown");
     auto *language = page->findChild<QComboBox *>("translationLanguage");
     expect(language && !language->isEditable() && language->currentText() == QStringLiteral("简体中文"),
@@ -1744,6 +1752,22 @@ void test_service_status() {
     expect(std::none_of(labels.begin(), labels.end(), [](const auto *label) {
         return label->text() == QStringLiteral("服务程序") || label->text() == QStringLiteral("连接端口");
     }), "translation settings still offered an external local service");
+
+    service->setCurrentIndex(service->findData(static_cast<int>(DesktopTranslationBackend::cloud)));
+    const auto *provider = page->findChild<QComboBox *>("translationProvider");
+    const auto *status = page->findChild<QLabel *>("translationConfigStatus");
+    const auto *local_status = page->findChild<QLabel *>("translationServiceStatus");
+    expect(provider && provider->isVisible() && provider->currentText() == QStringLiteral("腾讯云文本翻译") &&
+           !local_status->isVisible(), "cloud translation did not switch to provider settings");
+    auto cloud = dialog.preferences();
+    expect(cloud.translation.backend == DesktopTranslationBackend::cloud && cloud.translation.provider == "tencent" &&
+           status && status->text().contains("SecretId"), "missing cloud credentials did not appear in settings");
+    const auto *credentials = page->findChild<QPushButton *>("editTranslationCredentials");
+    const auto *configuration = page->findChild<QPushButton *>("editTranslationProvider");
+    expect(credentials && credentials->isEnabled() && configuration && configuration->isEnabled(),
+           "cloud translation editors were not available");
+    service->setCurrentIndex(service->findData(static_cast<int>(DesktopTranslationBackend::local)));
+    expect(local_status->isVisible() && !provider->isVisible(), "switching back did not restore local translation settings");
 }
 
 void test_selection_translation() {

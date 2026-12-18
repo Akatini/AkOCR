@@ -2,7 +2,7 @@
 file(GLOB SRCS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/*/*.cpp"
 )
-list(FILTER SRCS EXCLUDE REGEX "/(translation|desktop)/[^/]+$")
+list(FILTER SRCS EXCLUDE REGEX "/(translation|desktop|net)/[^/]+$")
 
 add_library(ak_ocr_lib STATIC ${SRCS})
 find_package(Threads REQUIRED)
@@ -31,6 +31,10 @@ if(NOT TARGET nlohmann_json::nlohmann_json)
   FetchContent_MakeAvailable(nlohmann_json)
 endif()
 
+add_library(ak_net_lib STATIC net/https.cpp net/base64.cpp net/tencent_tc3.cpp)
+target_include_directories(ak_net_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(ak_net_lib PRIVATE winhttp bcrypt crypt32)
+
 add_subdirectory(translation)
 
 target_include_directories(ak_ocr_lib
@@ -39,9 +43,9 @@ target_include_directories(ak_ocr_lib
 )
 target_link_libraries(ak_ocr_lib PRIVATE
     "${ORT_DIR}/lib/onnxruntime.lib" Threads::Threads yaml-cpp::yaml-cpp
-    nlohmann_json::nlohmann_json ak_translation_lib)
+    nlohmann_json::nlohmann_json ak_translation_lib ak_net_lib)
 if(WIN32)
-  target_link_libraries(ak_ocr_lib PRIVATE dxgi winhttp bcrypt crypt32 gdiplus ole32)
+  target_link_libraries(ak_ocr_lib PRIVATE dxgi gdiplus ole32)
 endif()
 
 add_executable(ak_ocr main.cpp)

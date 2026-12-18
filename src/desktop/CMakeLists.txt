@@ -7,13 +7,14 @@ target_include_directories(ak_ocr_desktop_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(ak_ocr_desktop_ui PUBLIC Qt6::Widgets ak_ocr_lib PRIVATE Qt6::Network user32 gdi32)
 add_executable(ak_ocr_desktop WIN32 main.cpp)
 target_link_libraries(ak_ocr_desktop PRIVATE ak_ocr_desktop_ui)
-set(ocr_defaults "${PROJECT_SOURCE_DIR}/config/ocr.yaml" "${PROJECT_SOURCE_DIR}/config/ocr.providers.yaml")
-set_property(TARGET ak_ocr_desktop APPEND PROPERTY LINK_DEPENDS "${ocr_defaults}")
+set(config_defaults "${PROJECT_SOURCE_DIR}/config/ocr.yaml" "${PROJECT_SOURCE_DIR}/config/ocr.providers.yaml"
+    "${PROJECT_SOURCE_DIR}/config/translation.yaml" "${PROJECT_SOURCE_DIR}/config/translation.providers.yaml")
+set_property(TARGET ak_ocr_desktop APPEND PROPERTY LINK_DEPENDS "${config_defaults}")
 add_custom_command(TARGET ak_ocr_desktop POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${ORT_DIR}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:ak_ocr_desktop>"
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:ak_ocr_desktop>/config"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ocr_defaults} "$<TARGET_FILE_DIR:ak_ocr_desktop>/config"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${config_defaults} "$<TARGET_FILE_DIR:ak_ocr_desktop>/config"
     VERBATIM)
 if(MSVC)
   target_compile_options(ak_ocr_desktop_ui PUBLIC /utf-8)

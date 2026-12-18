@@ -39,10 +39,12 @@ assets/doc_media/*
 output/
 
 
-# 只提交默认 OCR 配置和服务商公开参数
+# 只提交默认配置和服务商公开参数
 /config/*
 !/config/ocr.yaml
 !/config/ocr.providers.yaml
+!/config/translation.yaml
+!/config/translation.providers.yaml
 
 # IDE
 .qoder/

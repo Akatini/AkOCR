@@ -1,6 +1,7 @@
 #include "engine.h"
 
 #include "local_backend.h"
+#include "tencent_backend.h"
 
 #include <stdexcept>
 #include <utility>
@@ -15,6 +16,11 @@ TranslationEngine TranslationEngine::local(std::uint16_t port) {
         throw std::invalid_argument("llama-server port must be nonzero");
     }
     return TranslationEngine(std::make_unique<LocalTranslationBackend>(port));
+}
+
+TranslationEngine TranslationEngine::tencent_cloud(const TencentTranslationConfig &config,
+                                                    const TencentTranslationProviderConfig &provider) {
+    return TranslationEngine(std::make_unique<TencentTranslationBackend>(config, provider));
 }
 
 std::string TranslationEngine::translate(const TranslationRequest &request) const {

@@ -1,0 +1,5 @@
+translation_services:
+  tencent:
+    secret_id: ""
+    secret_key: ""
+    timeout_seconds: 30

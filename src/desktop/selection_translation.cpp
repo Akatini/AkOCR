@@ -1,7 +1,9 @@
 #include "selection_translation.h"
 
+#include "config/translation_yaml_store.h"
 #include "desktop_settings.h"
 #include "progress_spinner.h"
+#include "task_availability.h"
 #include "translation/engine.h"
 #include "translation/local_backend.h"
 #include "zoomable_text_edit.h"
@@ -35,6 +37,9 @@ SelectionTranslation::SelectionTranslation(QPlainTextEdit &source, PrepareServic
     network_.setProxy(QNetworkProxy::NoProxy);
     debounce_.setSingleShot(true);
     debounce_.setInterval(220);
+    cloud_timer_.setSingleShot(true);
+    cloud_timer_.setTimerType(Qt::PreciseTimer);
+    connect(&cloud_timer_, &QTimer::timeout, this, &SelectionTranslation::send_cloud_part);
     connect(&debounce_, &QTimer::timeout, this, &SelectionTranslation::translate_selection);
     connect(&source_, &QPlainTextEdit::selectionChanged, this, &SelectionTranslation::selection_changed);
 }
@@ -77,8 +82,12 @@ void SelectionTranslation::translate_selection() {
     if (preparing_) {
         return;
     }
-    preparing_ = true;
     const auto settings = DesktopSettings::load();
+    if (settings.translation.backend == DesktopTranslationBackend::cloud) {
+        request_cloud_translation(settings);
+        return;
+    }
+    preparing_ = true;
     prepare_service_(settings.translation, *this,
         [this, revision = revision_, language = settings.language](quint16 port, const QString &error) {
             preparing_ = false;
@@ -98,6 +107,7 @@ void SelectionTranslation::translate_selection() {
 
 void SelectionTranslation::request_translation(quint16 port, const QString &language) {
     try {
+        network_.setProxy(QNetworkProxy::NoProxy);
         QNetworkRequest request(QUrl(QStringLiteral("http://127.0.0.1:%1/v1/chat/completions").arg(port)));
         request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
@@ -123,7 +133,79 @@ void SelectionTranslation::request_translation(quint16 port, const QString &lang
     }
 }
 
+void SelectionTranslation::request_cloud_translation(const DesktopSettings &settings) {
+    if (const auto reason = translation_configuration_error(settings); !reason.isEmpty()) {
+        show_text(reason);
+        return;
+    }
+    try {
+        const TranslationYamlStore store(std::filesystem::path(settings.config.toStdWString()));
+        const auto name = settings.translation.provider.toStdString();
+        cloud_backend_ = std::make_unique<TencentTranslationBackend>(store.credentials(name), store.provider(name));
+        cloud_source_ = selection_.toStdString();
+        cloud_parts_ = TencentTranslationBackend::split_text(cloud_source_);
+        cloud_target_ = settings.language.toStdString();
+        cloud_part_ = 0;
+        cloud_result_.clear();
+        network_.setProxy(QNetworkProxy::DefaultProxy);
+        queue_cloud_part();
+    } catch (const std::exception &error) {
+        show_text(tr("翻译失败。%1").arg(QString::fromUtf8(error.what())));
+    }
+}
+
+void SelectionTranslation::queue_cloud_part() {
+    while (cloud_part_ < cloud_parts_.size() && cloud_parts_[cloud_part_].text.empty()) {
+        cloud_result_ += cloud_parts_[cloud_part_++].separator;
+    }
+    if (cloud_part_ == cloud_parts_.size()) {
+        show_text(QString::fromStdString(cloud_result_));
+        return;
+    }
+    cloud_timer_.start(TencentTranslationBackend::reserve_request());
+}
+
+void SelectionTranslation::send_cloud_part() {
+    try {
+        const auto &endpoint = cloud_backend_->endpoint();
+        QUrl url;
+        url.setScheme(QStringLiteral("https"));
+        url.setHost(QString::fromStdWString(endpoint.host));
+        url.setPath(QString::fromStdWString(endpoint.path));
+        QNetworkRequest request(url);
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        request.setTransferTimeout(cloud_backend_->timeout_ms());
+        const auto payload = cloud_backend_->payload_for(cloud_parts_[cloud_part_].text, cloud_target_);
+        for (const auto &line : QByteArray::fromStdString(cloud_backend_->headers_for(payload)).split('\n')) {
+            const auto delimiter = line.indexOf(':');
+            if (delimiter > 0) {
+                request.setRawHeader(line.left(delimiter), line.mid(delimiter + 1).trimmed());
+            }
+        }
+        reply_ = network_.post(request, QByteArray::fromStdString(payload));
+        connect(reply_, &QNetworkReply::finished, this, [this, reply = reply_] {
+            reply_ = nullptr;
+            reply->deleteLater();
+            const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toUInt();
+            if (status == 0 && reply->error() != QNetworkReply::NoError) {
+                show_text(tr("翻译失败。%1").arg(reply->errorString()));
+                return;
+            }
+            try {
+                cloud_result_ += TencentTranslationBackend::response_text(status, reply->readAll().toStdString());
+                cloud_result_ += cloud_parts_[cloud_part_++].separator;
+                queue_cloud_part();
+            } catch (const std::exception &error) {
+                show_text(tr("翻译失败。%1").arg(QString::fromUtf8(error.what())));
+            }
+        });
+    } catch (const std::exception &error) {
+        show_text(tr("翻译失败。%1").arg(QString::fromUtf8(error.what())));
+    }
+}
+
 void SelectionTranslation::cancel_request() {
+    cloud_timer_.stop();
     if (auto *reply = std::exchange(reply_, nullptr)) {
         disconnect(reply, nullptr, this, nullptr);
         reply->abort();

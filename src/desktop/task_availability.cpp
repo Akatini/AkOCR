@@ -1,6 +1,7 @@
 #include "task_availability.h"
 
 #include "config/yaml_config_store.h"
+#include "config/translation_yaml_store.h"
 #include "desktop_jobs.h"
 #include "multimodal/chat_completions_client.h"
 #include "tencent/ocr_client.h"
@@ -109,7 +110,39 @@ TaskAvailability check_task_availability(const DesktopSettings &settings) {
     if (settings.language.trimmed().isEmpty()) {
         availability.translation = QObject::tr("请选择翻译目标语言。");
     } else {
-        availability.translation = TranslationService::configuration_error(settings.translation);
+        availability.translation = translation_configuration_error(settings);
     }
     return availability;
+}
+
+QString translation_configuration_error(const DesktopSettings &settings) {
+    if (settings.translation.backend == DesktopTranslationBackend::local) {
+        return TranslationService::configuration_error(settings.translation);
+    }
+    const auto name = settings.translation.provider.toStdString();
+    if (name.empty()) {
+        return QObject::tr("请选择云翻译供应商。");
+    }
+    const TranslationYamlStore store(std::filesystem::path(settings.config.toStdWString()));
+    TencentTranslationProviderConfig provider;
+    try {
+        provider = store.provider(name);
+    } catch (const std::exception &) {
+        return QObject::tr("请检查云翻译的供应商配置。");
+    }
+    TencentTranslationConfig credentials;
+    try {
+        credentials = store.credentials(name);
+    } catch (const std::exception &) {
+        return QObject::tr("请检查云翻译的密钥配置。");
+    }
+    if (credentials.secret_id.empty() || credentials.secret_key.empty()) {
+        return QObject::tr("请填写腾讯云文本翻译的 SecretId 和 SecretKey。");
+    }
+    try {
+        const TencentTranslationBackend backend(std::move(credentials), std::move(provider));
+    } catch (const std::exception &error) {
+        return QString::fromUtf8(error.what());
+    }
+    return {};
 }

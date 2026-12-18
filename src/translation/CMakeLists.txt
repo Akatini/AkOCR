@@ -1,6 +1,6 @@
-add_library(ak_translation_lib STATIC context.cpp engine.cpp local_backend.cpp)
+add_library(ak_translation_lib STATIC context.cpp engine.cpp local_backend.cpp tencent_backend.cpp)
 target_include_directories(ak_translation_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
-target_link_libraries(ak_translation_lib PRIVATE nlohmann_json::nlohmann_json winhttp)
+target_link_libraries(ak_translation_lib PRIVATE nlohmann_json::nlohmann_json winhttp ak_net_lib Threads::Threads)
 if(MSVC)
   target_compile_options(ak_translation_lib PRIVATE /utf-8)
 endif()

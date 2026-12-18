@@ -13,3 +13,4 @@ struct TaskAvailability {
 };
 
 TaskAvailability check_task_availability(const DesktopSettings &settings);
+QString translation_configuration_error(const DesktopSettings &settings);

@@ -10,6 +10,7 @@
 
 #include "app/ocr_application.h"
 #include "config/yaml_config_store.h"
+#include "config/translation_yaml_store.h"
 #include "translation/engine.h"
 
 DesktopJobs::DesktopJobs() : worker_(new QObject) {
@@ -89,6 +90,15 @@ std::uint16_t DesktopJobs::prepare_translation(const DesktopTranslationSettings 
     return port;
 }
 
+TranslationEngine DesktopJobs::translator_for(const DesktopSettings &options) {
+    if (options.translation.backend == DesktopTranslationBackend::local) {
+        return TranslationEngine::local(prepare_translation(options.translation));
+    }
+    const TranslationYamlStore store(std::filesystem::path(options.config.toStdWString()));
+    const auto name = options.translation.provider.toStdString();
+    return TranslationEngine::tencent_cloud(store.credentials(name), store.provider(name));
+}
+
 QString DesktopJobs::managed_alias_for(const DesktopTranslationSettings &options) const {
     if (options.listen_port == managed_translation_.listen_port && options.model == managed_translation_.model) {
         return managed_alias_;
@@ -166,7 +176,7 @@ bool DesktopJobs::submit(QImage image, DesktopTask task, DesktopSettings options
             if (task == DesktopTask::recognize) {
                 text = QString::fromStdString(app.recognize_image(path).text);
             } else {
-                const auto translator = TranslationEngine::local(prepare_translation(options.translation));
+                const auto translator = translator_for(options);
                 if (task == DesktopTask::translate_text) {
                     text = QString::fromStdString(app.translate_image_text(path, options.language.toStdString(), translator));
                 } else {

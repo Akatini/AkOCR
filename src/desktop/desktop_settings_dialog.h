@@ -18,6 +18,7 @@ class QTabWidget;
 class QFormLayout;
 enum class OcrYamlPart;
 enum class OcrProviderKind;
+enum class TranslationYamlPart;
 
 class DesktopSettingsDialog final : public QDialog {
     Q_OBJECT
@@ -37,6 +38,8 @@ private:
     OcrProviderKind cloud_kind() const;
     void refresh_providers(const QString &selected);
     void edit_cloud_yaml(OcrYamlPart part);
+    void edit_translation_yaml(TranslationYamlPart part);
+    void update_translation_status();
     DesktopTranslationSettings translation() const;
     void queue_probe();
     void probe_status();
@@ -62,6 +65,8 @@ private:
     QPushButton *edit_provider_;
     QPushButton *edit_credentials_;
     QComboBox *language_;
+    QComboBox *translation_backend_;
+    QComboBox *translation_provider_;
     QSpinBox *listen_port_;
     QLineEdit *model_;
     CaptureShortcutEdit *hotkey_;
@@ -70,4 +75,5 @@ private:
     QLabel *status_dot_;
     QLabel *status_text_;
     QLabel *service_message_;
+    QLabel *translation_config_status_;
 };

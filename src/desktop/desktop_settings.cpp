@@ -105,7 +105,10 @@ DesktopSettings DesktopSettings::load() {
         CaptureShortcut::from_string(saved.value("capture/hotkey", "Ctrl+Alt+A").toString()),
         {
             qBound(1, saved.value("translation/listen_port", initial_listen_port).toInt(), 65535),
-            saved.value("translation/model").toString()
+            saved.value("translation/model").toString(),
+            saved.value("translation/backend").toString() == "cloud" ? DesktopTranslationBackend::cloud
+                                                                       : DesktopTranslationBackend::local,
+            saved.value("translation/provider", "tencent").toString()
         },
         saved.value("capture/pin_image_glow", true).toBool(),
         saved.value("ocr/auto_translate_selection", true).toBool()
@@ -129,4 +132,6 @@ void DesktopSettings::save() const {
     target.remove("translation/existing_port");
     target.remove("translation/executable");
     target.setValue("translation/model", translation.model);
+    target.setValue("translation/backend", translation.backend == DesktopTranslationBackend::cloud ? "cloud" : "local");
+    target.setValue("translation/provider", translation.provider);
 }

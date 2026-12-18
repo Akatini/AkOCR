@@ -73,8 +73,7 @@ DesktopApp::DesktopApp() {
         auto content = text.isEmpty() && !image_task ? tr("没有识别到文字。") : text;
         if (!error.isEmpty()) {
             title = image_task ? tr("译图失败") : tr("处理失败");
-            content = error.contains("WinHTTP") && pending_task_ != DesktopTask::recognize
-                ? tr("请检查设置中的端口和本机 llama-server。\n\n") + error : error;
+            content = error;
         }
         if (pending_selection_) {
             auto *selection = pending_selection_;

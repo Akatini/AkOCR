@@ -12,11 +12,15 @@ struct TranslationRequest {
 };
 
 class TranslationBackend;
+struct TencentTranslationConfig;
+struct TencentTranslationProviderConfig;
 
 class TranslationEngine {
 public:
     // Uses a running llama-server at 127.0.0.1 on the given port.
     static TranslationEngine local(std::uint16_t port);
+    static TranslationEngine tencent_cloud(const TencentTranslationConfig &config,
+                                           const TencentTranslationProviderConfig &provider);
     ~TranslationEngine();
 
     // Text, optional context, and the returned translation use UTF-8.
