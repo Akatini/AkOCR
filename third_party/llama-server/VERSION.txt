@@ -1,0 +1,8 @@
+llama.cpp b13171 (88405c1afe4557e6e90e078650d94d61a3a568aa)
+Windows x64 CPU runtime
+
+Upstream release archive
+https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cpu-x64.zip
+SHA-256 5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef
+
+The runtime uses the Microsoft Visual C++ x64 Redistributable.
