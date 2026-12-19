@@ -664,8 +664,8 @@ public:
     QColor color() const { return color_; }
     QWidget &text_frame() const { return *text_frame_; }
 
-    void set_text_font(const QStringList &families, int size) {
-        text_font_.setFamilies(families);
+    void set_text_font(const QString &family, int size) {
+        text_font_.setFamily(family);
         text_font_.setPixelSize(size);
         position_text_input();
     }
@@ -1774,13 +1774,14 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
     font->setObjectName("imageTextFont");
     font->setAccessibleName(QObject::tr("字体"));
     font->setToolTip(QObject::tr("字体"));
-    font->addItem(QObject::tr("宋体 + Times New Roman"), QStringList{"Times New Roman", "SimSun"});
-    font->addItem(QObject::tr("微软雅黑"), QStringList{"Microsoft YaHei"});
-    font->addItem(QObject::tr("黑体"), QStringList{"SimHei"});
-    font->addItem(QObject::tr("楷体"), QStringList{"KaiTi"});
-    font->addItem("Arial", QStringList{"Arial", "SimSun"});
-    font->addItem("Segoe UI", QStringList{"Segoe UI", "SimSun"});
-    font->addItem("Consolas", QStringList{"Consolas", "SimSun"});
+    font->addItem(QObject::tr("微软雅黑"), QStringLiteral("Microsoft YaHei"));
+    font->addItem(QObject::tr("宋体"), QStringLiteral("SimSun"));
+    font->addItem(QObject::tr("黑体"), QStringLiteral("SimHei"));
+    font->addItem(QObject::tr("楷体"), QStringLiteral("KaiTi"));
+    font->addItem("Arial", QStringLiteral("Arial"));
+    font->addItem("Times New Roman", QStringLiteral("Times New Roman"));
+    font->addItem("Segoe UI", QStringLiteral("Segoe UI"));
+    font->addItem("Consolas", QStringLiteral("Consolas"));
     auto *font_size = new QSpinBox(toolbar);
     font_size->setObjectName("imageTextSize");
     font_size->setAccessibleName(QObject::tr("字号"));
@@ -1809,7 +1810,7 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
                      QObject::tr("文本")});
     layout->addWidget(tools);
     const auto apply_font = [canvas, font, font_size] {
-        canvas->set_text_font(font->currentData().toStringList(), font_size->value());
+        canvas->set_text_font(font->currentData().toString(), font_size->value());
     };
     QObject::connect(font, &QComboBox::currentIndexChanged, canvas, apply_font);
     QObject::connect(font_size, &QSpinBox::valueChanged, canvas, apply_font);

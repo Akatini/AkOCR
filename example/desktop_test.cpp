@@ -1403,8 +1403,13 @@ void test_image_text_tool() {
         auto *input = select_text(editor, *canvas);
         auto *font = editor.findChild<QComboBox *>("imageTextFont");
         auto *font_size = editor.findChild<QSpinBox *>("imageTextSize");
-        expect(font && font_size && font->currentData().toStringList() == QStringList({"Times New Roman", "SimSun"}),
-               "the text tool did not default to Times New Roman and SimSun");
+        expect(font && font_size && font->currentData().toString() == QStringLiteral("Microsoft YaHei"),
+               "the text tool did not default to Microsoft YaHei");
+        const auto simsun = font->findText(QStringLiteral("宋体"));
+        const auto times = font->findText(QStringLiteral("Times New Roman"));
+        expect(simsun >= 0 && font->itemData(simsun).toString() == QStringLiteral("SimSun") &&
+               times >= 0 && font->itemData(times).toString() == QStringLiteral("Times New Roman"),
+               "SimSun and Times New Roman were not offered as separate fonts");
 
         const auto displayed = original.size().scaled(canvas->size(), Qt::KeepAspectRatio);
         const QPoint offset((canvas->width() - displayed.width()) / 2, (canvas->height() - displayed.height()) / 2);
@@ -1415,6 +1420,7 @@ void test_image_text_tool() {
         scroll(*canvas, at(35, 45), 120);
         expect(font_size->value() > original_size, "scrolling the canvas did not increase text size");
         type_text(*canvas, *input, at(35, 45), QStringLiteral("说明 Guide"));
+        expect(input->font().family() == QStringLiteral("Microsoft YaHei"), "the draft did not use the default font");
         const int enlarged_font = input->font().pixelSize();
         scroll(*input, input->rect().center(), -120);
         expect(font_size->value() == original_size && input->font().pixelSize() < enlarged_font && input->isVisible(),
@@ -1460,9 +1466,10 @@ void test_image_text_tool() {
         expect(QApplication::clipboard()->image() != committed, "scrolling over a confirmed label did not resize it");
         panel_button(editor, QStringLiteral("撤销"))->click();
 
-        font->setCurrentText(QStringLiteral("Arial"));
+        font->setCurrentText(QStringLiteral("Times New Roman"));
         font_size->setValue(46);
         type_text(*canvas, *input, at(215, 165), QStringLiteral("Title"));
+        expect(input->font().family() == QStringLiteral("Times New Roman"), "the draft did not use the selected font");
         panel_button(editor, QStringLiteral("完成编辑"))->click();
         expect(result.size() == original.size() && has_text_ink(result, QRect(53, 62, 150, 40)) &&
                has_text_ink(result, QRect(210, 165, 160, 55)), "finishing did not export both text objects");
