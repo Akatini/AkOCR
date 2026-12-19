@@ -1327,6 +1327,15 @@ void pin_desktop_image(const QImage &image, QPoint position) {
     }
 }
 
+void close_all_pinned_images() {
+    const auto windows = QApplication::topLevelWidgets();
+    for (auto *window : windows) {
+        if (auto *pin = dynamic_cast<PinnedImage *>(window)) {
+            pin->close();
+        }
+    }
+}
+
 void set_pinned_image_glow(bool enabled) {
     for (auto *window : QApplication::topLevelWidgets()) {
         if (auto *pin = dynamic_cast<PinnedImage *>(window)) {

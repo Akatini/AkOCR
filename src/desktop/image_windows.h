@@ -40,6 +40,7 @@ private:
 bool save_desktop_image(QWidget &parent, const QImage &image, const QString &suggested_path = {});
 void pin_desktop_image(const QImage &image, QPoint position);
 void set_pinned_image_glow(bool enabled);
+void close_all_pinned_images();
 void open_annotation_window(const QImage &image, QWidget *parent, std::function<void(QImage)> complete);
 QWidget *open_capture_annotation(QWidget &overlay, const QRect &selection, const QImage &image,
                                  std::function<void(QImage)> finished);

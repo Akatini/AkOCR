@@ -77,6 +77,7 @@ DesktopApp::DesktopApp() {
     capture_action_ = tray_menu_.addAction(tr("截屏"), this, &DesktopApp::capture);
     tray_menu_.addAction(tr("图片工作台…"), this, &DesktopApp::show_image_selection);
     tray_menu_.addAction(tr("设置…"), this, &DesktopApp::settings);
+    tray_menu_.addAction(tr("清除全部贴图"), this, &close_all_pinned_images);
     tray_menu_.addSeparator();
     tray_menu_.addAction(tr("退出"), qApp, &QApplication::quit);
     tray_.setContextMenu(&tray_menu_);

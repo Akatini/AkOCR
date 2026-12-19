@@ -1310,6 +1310,49 @@ bool trigger_pin_action(QWidget &pin, const QString &action_name) {
     return found;
 }
 
+void test_clear_pinned_images() {
+    DesktopApp desktop;
+    QAction *clear = nullptr;
+    for (auto *widget : QApplication::topLevelWidgets()) {
+        if (auto *menu = qobject_cast<QMenu *>(widget)) {
+            for (auto *action : menu->actions()) {
+                if (action->text() == QStringLiteral("清除全部贴图")) {
+                    clear = action;
+                }
+            }
+        }
+    }
+    expect(clear && clear->isEnabled(), "the tray menu is missing the clear pins action");
+    clear->trigger();
+
+    const auto center = QApplication::primaryScreen()->availableGeometry().center();
+    QImage image(180, 120, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    pin_desktop_image(image, center - QPoint(50, 50));
+    pin_desktop_image(image, center + QPoint(50, 50));
+
+    QList<QPointer<QWidget>> pins;
+    for (auto *window : QApplication::topLevelWidgets()) {
+        if (window->isVisible() && window->windowTitle() == QStringLiteral("AkOCR 贴图")) {
+            pins.append(QPointer<QWidget>(window));
+        }
+    }
+    expect(pins.size() == 2, "the tray test could not open two pins");
+    expect(trigger_pin_action(*pins.front(), QStringLiteral("标注")), "could not enter pin annotation");
+    auto *toolbar = pins.front()->findChild<QWidget *>("pinAnnotationToolbar");
+    expect(toolbar && toolbar->isVisible(), "pin annotation toolbar did not open");
+    const QPointer<QWidget> annotation_toolbar(toolbar);
+    QWidget other;
+    other.setWindowTitle(QStringLiteral("AkOCR 贴图"));
+    other.show();
+    clear->trigger();
+    expect(std::none_of(pins.begin(), pins.end(), [](const auto &pin) { return pin && pin->isVisible(); }),
+           "the tray action left a pin visible");
+    QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    expect(!pins.front() && !pins.back() && !annotation_toolbar, "the tray action did not dispose of the pins and toolbar");
+    expect(other.isVisible(), "the tray action closed a regular window");
+}
+
 void test_pinned_image_controls(bool verify_screen = false) {
     const QColor image_color(248, 70, 155);
     QImage image(150, 100, QImage::Format_RGB32);
@@ -2629,6 +2672,11 @@ int main(int argc, char **argv) try {
         capture_readme_screens(args[2]);
         return 0;
     }
+    if (args.size() == 2 && args[1] == "--clear-pins") {
+        test_clear_pinned_images();
+        out << "PASS: tray clears pins and inline annotation without closing other windows\n";
+        return 0;
+    }
     if (args.size() == 2 && args[1] == "--pin-zoom") {
         test_pinned_image_controls(true);
         test_pinned_image_annotation(true);
@@ -2662,6 +2710,7 @@ int main(int argc, char **argv) try {
     test_pinned_image_controls();
     test_pinned_image_annotation();
     test_pinned_image_glow();
+    test_clear_pinned_images();
     test_service_status();
     test_selection_translation();
     test_restore_settings_from_tray();
