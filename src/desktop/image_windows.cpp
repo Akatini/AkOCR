@@ -15,6 +15,7 @@
 #include <QFont>
 #include <QFontMetricsF>
 #include <QHBoxLayout>
+#include <QInputMethod>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -22,6 +23,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPathStroker>
+#include <QPalette>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScreen>
@@ -520,15 +522,21 @@ QPainterPath shape_path(const Stroke &stroke) {
     return path;
 }
 
+QRectF text_bounds(const Stroke &stroke, const QSize &image_size, const QFontMetricsF &metrics) {
+    const QSizeF size(metrics.horizontalAdvance(stroke.text), metrics.height());
+    const auto anchor = stroke.points.front();
+    const QPointF top_left(qMin(anchor.x(), qMax(0.0, image_size.width() - size.width())),
+                           qMin(anchor.y(), qMax(0.0, image_size.height() - size.height())));
+    return {top_left, size};
+}
+
 void draw_stroke(QPainter &painter, const Stroke &stroke, const QSize &image_size) {
     if (stroke.tool == Tool::text) {
         painter.setFont(stroke.font);
         painter.setPen(stroke.color);
         const QFontMetricsF metrics(stroke.font, painter.device());
-        const auto anchor = stroke.points.front();
-        const auto x = qMin(anchor.x(), qMax(0.0, image_size.width() - metrics.horizontalAdvance(stroke.text)));
-        const auto y = qMin(anchor.y(), qMax(0.0, image_size.height() - metrics.height()));
-        painter.drawText(QPointF(x, y + metrics.ascent()), stroke.text);
+        const auto bounds = text_bounds(stroke, image_size, metrics);
+        painter.drawText(bounds.topLeft() + QPointF(0, metrics.ascent()), stroke.text);
         return;
     }
     const bool erasing = stroke.tool == Tool::eraser;
@@ -552,17 +560,28 @@ void draw_stroke(QPainter &painter, const Stroke &stroke, const QSize &image_siz
 
 class AnnotationCanvas final : public QWidget {
 public:
-    AnnotationCanvas(const QImage &image, QWidget &parent, bool fill_canvas, QLineEdit &text_input,
+    AnnotationCanvas(const QImage &image, QWidget &parent, bool fill_canvas, bool layered, QSpinBox &text_size,
                      std::function<void(AnnotationControls)> show_controls, std::function<void()> redraw)
-        : QWidget(&parent), image_(image), text_input_(text_input), show_controls_(std::move(show_controls)),
-          redraw_(std::move(redraw)), fill_canvas_(fill_canvas) {
+        : QWidget(&parent), image_(image), text_input_(new QLineEdit(this)), text_size_(text_size),
+          show_controls_(std::move(show_controls)), redraw_(std::move(redraw)), fill_canvas_(fill_canvas) {
         setMouseTracking(true);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        connect(&text_input_, &QLineEdit::textChanged, this, [this] {
+        if (layered) {
+            // Native layered pins draw their own pixels. Give the input its own surface.
+            text_input_->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint |
+                                        Qt::WindowStaysOnTopHint | Qt::NoDropShadowWindowHint);
+        }
+        text_input_->setObjectName("imageTextInput");
+        text_input_->setAccessibleName(tr("图片文字"));
+        text_input_->setStyleSheet("QLineEdit { border: 1px solid #58a5ff; padding: 0; }");
+        text_input_->hide();
+        text_input_->installEventFilter(this);
+        update_text_color();
+        connect(text_input_, &QLineEdit::textChanged, this, [this] {
+            position_text_input();
             refresh_controls();
-            update_canvas();
         });
-        connect(&text_input_, &QLineEdit::returnPressed, this, [this] {
+        connect(text_input_, &QLineEdit::returnPressed, this, [this] {
             commit_text();
             window()->activateWindow();
         });
@@ -582,35 +601,43 @@ public:
     void set_color(QColor color) {
         color_ = color;
         refresh_pointer();
-        if (text_anchor_) {
-            update_canvas();
-        }
+        update_text_color();
     }
     QColor color() const { return color_; }
+    QWidget &text_input() const { return *text_input_; }
 
     void set_text_font(const QStringList &families, int size) {
         text_font_.setFamilies(families);
         text_font_.setPixelSize(size);
-        if (text_anchor_) {
-            update_canvas();
-        }
+        position_text_input();
     }
 
     void commit_text() {
         if (!text_anchor_) {
             return;
         }
+        if (text_input_->hasFocus()) {
+            QGuiApplication::inputMethod()->commit();
+        }
         if (has_text()) {
             strokes_.push_back(text_stroke());
             record_edit(strokes_.size() - 1);
         }
-        text_anchor_.reset();
-        const QSignalBlocker blocked(text_input_);
-        text_input_.clear();
-        text_input_.setEnabled(false);
-        refresh_controls();
+        discard_text();
         update_canvas();
     }
+
+    void discard_text() {
+        if (!text_anchor_) {
+            return;
+        }
+        text_anchor_.reset();
+        const QSignalBlocker blocked(text_input_);
+        text_input_->hide();
+        text_input_->clear();
+        refresh_controls();
+    }
+
     void set_width(int width) {
         if (shape_drag_) {
             refresh_controls();
@@ -645,8 +672,8 @@ public:
         const auto &action = history_[--applied_edits_];
         if (action.before) {
             strokes_[action.index] = *action.before;
-            selected_ = tool_ == Tool::eraser || tool_ == Tool::text
-                ? std::nullopt : std::optional<std::size_t>{action.index};
+            selected_ = tool_ != Tool::eraser && tool_ != Tool::text && is_shape(action.before->tool)
+                ? std::optional<std::size_t>{action.index} : std::nullopt;
         } else {
             strokes_.pop_back();
             if (selected_ == action.index) {
@@ -724,21 +751,55 @@ private:
     }
 
     bool has_text() const {
-        return text_anchor_ && !text_input_.text().trimmed().isEmpty();
+        return text_anchor_ && !text_input_->text().trimmed().isEmpty();
     }
 
     Stroke text_stroke() const {
-        return {Tool::text, color_, 0, {*text_anchor_}, text_input_.text(), text_font_};
+        return {Tool::text, color_, 0, {*text_anchor_}, text_input_->text(), text_font_};
     }
 
     void start_text(QPointF position) {
         commit_text();
         select(std::nullopt);
         text_anchor_ = to_image(position);
-        text_input_.setEnabled(true);
-        text_input_.window()->activateWindow();
-        text_input_.setFocus(Qt::MouseFocusReason);
-        update_canvas();
+        position_text_input();
+        text_input_->show();
+        text_input_->raise();
+        text_input_->window()->activateWindow();
+        text_input_->setFocus(Qt::MouseFocusReason);
+    }
+
+    void update_text_color() {
+        auto palette = text_input_->palette();
+        palette.setColor(QPalette::Text, color_);
+        text_input_->setPalette(palette);
+    }
+
+    void position_text_input() {
+        if (!text_anchor_) {
+            return;
+        }
+        const auto area = content().toAlignedRect().intersected(rect());
+        if (area.isEmpty()) {
+            return;
+        }
+        const auto stroke = text_stroke();
+        const auto bounds = text_bounds(stroke, image_.size(), QFontMetricsF(stroke.font));
+        auto font = stroke.font;
+        font.setPixelSize(qMax(1, qRound(stroke.font.pixelSize() / image_pixels_per_view_pixel())));
+        if (text_input_->font() != font) {
+            text_input_->setFont(font);
+        }
+        const auto anchor = to_canvas(bounds.topLeft()).toPoint();
+        const auto extent = to_canvas(bounds.bottomRight()).toPoint() - anchor;
+        const int padding = 3;
+        const int height = qMin(area.height(), qMax(extent.y(), text_input_->fontMetrics().height()) + 2 * padding);
+        const int min_width = qMin(18, area.width());
+        const int left = qBound(area.left(), anchor.x() - padding, area.right() + 1 - min_width);
+        const int top = qBound(area.top(), anchor.y() - padding, area.bottom() + 1 - height);
+        const int width = qMin(area.right() + 1 - left, qMax(104, extent.x() + 2 * padding + 2));
+        const QPoint position(left, top);
+        text_input_->setGeometry(QRect(text_input_->isWindow() ? mapToGlobal(position) : position, QSize(width, height)));
     }
 
     void refresh_controls() const {
@@ -886,7 +947,7 @@ private:
             return;
         }
         if (tool_ != Tool::eraser && tool_ != Tool::text) {
-            if (const auto hit = shape_at(position)) {
+            if (const auto hit = annotation_at(position)) {
                 setCursor(drag_cursor(body_drag_target(strokes_[*hit], position), false));
                 return;
             }
@@ -966,7 +1027,7 @@ private:
         update_canvas();
     }
 
-    std::optional<std::size_t> shape_at(QPointF position) const {
+    std::optional<std::size_t> annotation_at(QPointF position) const {
         if (!content().contains(position)) {
             return std::nullopt;
         }
@@ -975,10 +1036,16 @@ private:
         for (std::size_t count = strokes_.size(); count > 0; --count) {
             const auto index = count - 1;
             const auto &stroke = strokes_[index];
-            if (stroke.tool == Tool::pen || stroke.tool == Tool::text) {
+            if (stroke.tool == Tool::text) {
+                if (tool_ == Tool::text && text_bounds(stroke, image_.size(), QFontMetricsF(stroke.font)).contains(point)) {
+                    return index;
+                }
                 continue;
             }
             const bool erasing = stroke.tool == Tool::eraser;
+            if (stroke.tool == Tool::pen || (tool_ == Tool::text && !erasing)) {
+                continue;
+            }
             const auto radius = (stroke.width + (erasing ? 0.0 : margin)) / 2.0;
             if (erasing && stroke.points.size() == 1) {
                 const auto offset = point - stroke.points.front();
@@ -1018,9 +1085,6 @@ private:
             }
             draw_stroke(painter, stroke, image_.size());
         }
-        if (show_selection && has_text()) {
-            draw_stroke(painter, text_stroke(), image_.size());
-        }
         painter.restore();
     }
 
@@ -1051,11 +1115,6 @@ public:
         const auto area = content();
         painter.drawImage(area, image_);
         draw_annotations(painter, area, true);
-        if (text_anchor_ && !has_text()) {
-            const auto point = to_canvas(*text_anchor_);
-            painter.setPen(QPen(QColor("#2066b5"), 2));
-            painter.drawLine(point, point + QPointF(0, qMin(14.0, area.bottom() - point.y())));
-        }
         if (selected_) {
             const auto &stroke = strokes_[*selected_];
             const auto points = control_points(stroke);
@@ -1069,7 +1128,16 @@ public:
     }
 
 private:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (watched == text_input_ && event->type() == QEvent::Wheel) {
+            adjust_size_from_wheel(static_cast<QWheelEvent *>(event));
+            return true;
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
     void resizeEvent(QResizeEvent *) override {
+        position_text_input();
         refresh_pointer();
     }
 
@@ -1109,7 +1177,7 @@ private:
             update_canvas();
             return;
         }
-        if (const auto hit = handle >= 0 ? selected_ : shape_at(position)) {
+        if (const auto hit = handle >= 0 ? selected_ : annotation_at(position)) {
             select(hit);
             const auto &stroke = strokes_[*hit];
             const int control = handle_at(position);
@@ -1167,7 +1235,7 @@ private:
         }
         press_position_.reset();
         if (!std::exchange(drawing_, false)) {
-            select(shape_at(event->position()));
+            select(annotation_at(event->position()));
             refresh_controls();
             refresh_pointer();
             return;
@@ -1196,19 +1264,19 @@ private:
     }
 
     void wheelEvent(QWheelEvent *event) override {
-        if (tool_ == Tool::text) {
-            event->ignore();
-            return;
-        }
         pointer_position_ = event->position();
+        adjust_size_from_wheel(event);
+    }
+
+    void adjust_size_from_wheel(QWheelEvent *event) {
         const int angle = event->angleDelta().y();
         const double steps = angle != 0 ? angle / 120.0 : event->pixelDelta().y() / 40.0;
         if (steps == 0.0 || shape_drag_) {
             event->ignore();
             return;
         }
-        if (!press_position_ && tool_ != Tool::eraser) {
-            if (const auto hovered = shape_at(event->position())) {
+        if (!press_position_ && tool_ != Tool::eraser && tool_ != Tool::text) {
+            if (const auto hovered = annotation_at(event->position())) {
                 select(hovered);
             }
         }
@@ -1216,9 +1284,35 @@ private:
         wheel_steps_ += steps;
         const double complete = std::trunc(wheel_steps_);
         wheel_steps_ -= complete;
-        if (complete != 0.0) {
+        if (complete == 0.0) {
+            return;
+        }
+        if (tool_ == Tool::text) {
+            resize_text(event->position(), complete);
+        } else {
             const auto width = qBound(double(minimum_line_width), current_width() + complete, double(maximum_line_width));
             set_width(static_cast<int>(width));
+        }
+    }
+
+    void resize_text(const QPointF &position, double steps) {
+        const auto adjusted_size = [this, steps](int size) {
+            return static_cast<int>(qBound(double(text_size_.minimum()), size + steps * text_size_.singleStep(),
+                                           double(text_size_.maximum())));
+        };
+        const auto index = text_anchor_ ? std::nullopt : annotation_at(position);
+        if (!index) {
+            text_size_.setValue(adjusted_size(text_size_.value()));
+            return;
+        }
+        auto &stroke = strokes_[*index];
+        const auto size = adjusted_size(stroke.font.pixelSize());
+        if (size != stroke.font.pixelSize()) {
+            auto before = stroke;
+            stroke.font.setPixelSize(size);
+            record_edit(*index, std::move(before));
+            refresh_controls();
+            update_canvas();
         }
     }
 
@@ -1233,7 +1327,8 @@ private:
     }
 
     QImage image_;
-    QLineEdit &text_input_;
+    QLineEdit *text_input_;
+    QSpinBox &text_size_;
     std::optional<QPointF> text_anchor_;
     QFont text_font_;
     std::function<void(AnnotationControls)> show_controls_;
@@ -1472,10 +1567,8 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
                                    .arg(toolbar->objectName()));
         toolbar->setCursor(Qt::ArrowCursor);
     }
-    auto *rows = new QVBoxLayout(toolbar);
-    rows->setContentsMargins(inline_editor ? QMargins(7, 6, 7, 6) : QMargins());
-    auto *layout = new QHBoxLayout;
-    rows->addLayout(layout);
+    auto *layout = new QHBoxLayout(toolbar);
+    layout->setContentsMargins(inline_editor ? QMargins(7, 6, 7, 6) : QMargins());
     auto *tools = new QComboBox(toolbar);
     tools->setObjectName("annotationTools");
     auto *width = new QSlider(Qt::Horizontal, toolbar);
@@ -1493,16 +1586,7 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
     auto *redo = new QPushButton(QObject::tr("重做"), toolbar);
     undo->setToolTip(QObject::tr("撤销（Ctrl+Z）"));
     redo->setToolTip(QObject::tr("重做（Ctrl+Y）"));
-    auto *text_row = new QWidget(toolbar);
-    auto *text_layout = new QHBoxLayout(text_row);
-    text_layout->setContentsMargins(QMargins());
-    auto *text_input = new QLineEdit(text_row);
-    text_input->setObjectName("imageTextInput");
-    text_input->setAccessibleName(QObject::tr("图片文字"));
-    text_input->setPlaceholderText(QObject::tr("点图定位，回车确认"));
-    text_input->setMinimumWidth(158);
-    text_input->setEnabled(false);
-    auto *font = new QComboBox(text_row);
+    auto *font = new QComboBox(toolbar);
     font->setObjectName("imageTextFont");
     font->setAccessibleName(QObject::tr("字体"));
     font->setToolTip(QObject::tr("字体"));
@@ -1513,19 +1597,15 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
     font->addItem("Arial", QStringList{"Arial", "SimSun"});
     font->addItem("Segoe UI", QStringList{"Segoe UI", "SimSun"});
     font->addItem("Consolas", QStringList{"Consolas", "SimSun"});
-    auto *font_size = new QSpinBox(text_row);
+    auto *font_size = new QSpinBox(toolbar);
     font_size->setObjectName("imageTextSize");
     font_size->setAccessibleName(QObject::tr("字号"));
-    font_size->setToolTip(QObject::tr("字号"));
+    font_size->setToolTip(QObject::tr("字号，也可在图片或输入框上滚动"));
     font_size->setRange(6, 256);
+    font_size->setSingleStep(2);
     font_size->setValue(28);
     font_size->setSuffix(" px");
-    text_layout->addWidget(font);
-    text_layout->addWidget(font_size);
-    text_layout->addWidget(text_input, 1);
-    text_row->hide();
-    rows->addWidget(text_row);
-    auto *canvas = new AnnotationCanvas(image, editor, inline_editor, *text_input,
+    auto *canvas = new AnnotationCanvas(image, editor, inline_editor, mode == AnnotationMode::pin, *font_size,
                                        [width, width_value, width_label, color_button, undo, redo](AnnotationControls controls) {
         const QSignalBlocker blocked(width);
         width->setValue(controls.width);
@@ -1551,14 +1631,17 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
     QObject::connect(font_size, &QSpinBox::valueChanged, canvas, apply_font);
     apply_font();
     const QList<QWidget *> stroke_controls{width_label, width, width_value};
+    const QList<QWidget *> text_controls{font, font_size};
     QObject::connect(tools, &QComboBox::currentIndexChanged, canvas,
-                     [canvas, toolbar, inline_editor, stroke_controls, text_row](int index) {
+                     [canvas, toolbar, inline_editor, stroke_controls, text_controls](int index) {
         const auto tool = static_cast<Tool>(index);
         canvas->set_tool(tool);
         for (auto *control : stroke_controls) {
             control->setVisible(tool != Tool::text);
         }
-        text_row->setVisible(tool == Tool::text);
+        for (auto *control : text_controls) {
+            control->setVisible(tool == Tool::text);
+        }
         if (inline_editor) {
             position_capture_toolbar(*toolbar, QRect(canvas->mapToGlobal(QPoint()), canvas->size()));
         }
@@ -1578,6 +1661,10 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
     for (auto *control : stroke_controls) {
         layout->addWidget(control);
     }
+    for (auto *control : text_controls) {
+        layout->addWidget(control);
+        control->hide();
+    }
     layout->addWidget(undo);
     layout->addWidget(redo);
     QObject::connect(undo, &QPushButton::clicked, canvas, &AnnotationCanvas::undo);
@@ -1587,7 +1674,10 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
         editor.close();
         finished(std::move(result));
     };
-    const auto cancel = [finish] { finish({}); };
+    const auto cancel = [canvas, finish] {
+        canvas->discard_text();
+        finish({});
+    };
     if (inline_editor) {
         button(QObject::tr("取消"), cancel);
     } else {
@@ -1610,6 +1700,9 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
     bind_shortcuts(editor);
     if (toolbar->isWindow()) {
         bind_shortcuts(*toolbar);
+    }
+    if (canvas->text_input().isWindow()) {
+        bind_shortcuts(canvas->text_input());
     }
     return {toolbar, canvas};
 }

@@ -1329,23 +1329,31 @@ void test_image_text_tool() {
         }
         return false;
     };
-    const auto select_text = [](QWidget &editor) {
-        auto *tools = editor.findChild<QComboBox *>("annotationTools");
+    const auto select_text = [](QWidget &toolbar, QWidget &canvas) {
+        auto *tools = toolbar.findChild<QComboBox *>("annotationTools");
         expect(tools, "image editing has no tool picker");
         tools->setCurrentText(QStringLiteral("文本"));
-        auto *input = editor.findChild<QLineEdit *>("imageTextInput");
-        expect(input && input->isVisible() && !input->isEnabled(), "the text field did not wait for a click on the image");
+        auto *input = canvas.findChild<QLineEdit *>("imageTextInput");
+        expect(input && !input->isVisible() && input->parentWidget() == &canvas,
+               "the text field did not wait for a click in the canvas");
         return input;
     };
     const auto type_text = [](QWidget &canvas, QLineEdit &input, QPoint point, const QString &text) {
         drag_widget(canvas, point, point);
         QApplication::processEvents();
-        expect(input.isEnabled() && input.window()->focusWidget() == &input,
+        expect(input.isVisible() && input.window()->focusWidget() == &input,
                "clicking the canvas did not focus text input");
+        const auto offset = input.mapToGlobal(QPoint()) - canvas.mapToGlobal(point);
+        expect(qAbs(offset.x()) <= 4 && qAbs(offset.y()) <= 4, "text input did not open at the click position");
         QInputMethodEvent entry;
         entry.setCommitString(text);
         QApplication::sendEvent(&input, &entry);
         expect(input.text() == text, "the text field did not accept mixed-script input");
+    };
+    const auto scroll = [](QWidget &target, QPoint point, int delta) {
+        QWheelEvent event(point, target.mapToGlobal(point), QPoint(), QPoint(0, delta), Qt::NoButton,
+                          Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(&target, &event);
     };
 
     {
@@ -1356,7 +1364,7 @@ void test_image_text_tool() {
         auto *canvas = parent.findChild<QWidget *>("annotationCanvas");
         expect(canvas, "the image editor did not open");
         auto &editor = *canvas->window();
-        auto *input = select_text(editor);
+        auto *input = select_text(editor, *canvas);
         auto *font = editor.findChild<QComboBox *>("imageTextFont");
         auto *font_size = editor.findChild<QSpinBox *>("imageTextSize");
         expect(font && font_size && font->currentData().toStringList() == QStringList({"Times New Roman", "SimSun"}),
@@ -1367,14 +1375,30 @@ void test_image_text_tool() {
         const auto at = [&](int x, int y) {
             return offset + QPoint(x * displayed.width() / original.width(), y * displayed.height() / original.height());
         };
+        const auto original_size = font_size->value();
+        scroll(*canvas, at(35, 45), 120);
+        expect(font_size->value() > original_size, "scrolling the canvas did not increase text size");
         type_text(*canvas, *input, at(35, 45), QStringLiteral("说明 Guide"));
+        const int enlarged_font = input->font().pixelSize();
+        scroll(*input, input->rect().center(), -120);
+        expect(font_size->value() == original_size && input->font().pixelSize() < enlarged_font && input->isVisible(),
+               "scrolling the input did not resize the active text");
         QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
         QApplication::sendEvent(input, &enter);
-        expect(!input->isEnabled(), "Enter did not finish the text label");
+        expect(!input->isVisible(), "Enter did not finish the text label");
         panel_button(editor, QStringLiteral("撤销"))->click();
         panel_button(editor, QStringLiteral("复制"))->click();
         expect(!has_text_ink(QApplication::clipboard()->image(), original.rect()), "undo left text in the picture");
         panel_button(editor, QStringLiteral("重做"))->click();
+        auto *copy = panel_button(editor, QStringLiteral("复制"));
+        copy->click();
+        const auto before_resize = QApplication::clipboard()->image();
+        scroll(*canvas, at(48, 54), 480);
+        copy->click();
+        expect(QApplication::clipboard()->image() != before_resize, "scrolling over a confirmed label did not resize it");
+        panel_button(editor, QStringLiteral("撤销"))->click();
+        copy->click();
+        expect(QApplication::clipboard()->image() == before_resize, "undo did not restore the original text size");
         font->setCurrentText(QStringLiteral("Arial"));
         font_size->setValue(46);
         type_text(*canvas, *input, at(215, 125), QStringLiteral("Title"));
@@ -1396,7 +1420,7 @@ void test_image_text_tool() {
         auto *editor = overlay.findChild<QWidget *>("captureAnnotation");
         auto *canvas = editor ? editor->findChild<QWidget *>("annotationCanvas") : nullptr;
         expect(canvas, "the screenshot editor did not open");
-        auto *input = select_text(*editor);
+        auto *input = select_text(*editor, *canvas);
         type_text(*canvas, *input, {30, 45}, QStringLiteral("文本 OCR"));
         panel_button(*editor, QStringLiteral("完成编辑"))->click();
         expect(has_text_ink(panel->image(), QRect(29, 44, 150, 50)), "the screenshot crop did not receive the text");
@@ -1408,11 +1432,22 @@ void test_image_text_tool() {
         auto *canvas = pin->findChild<QWidget *>("annotationCanvas");
         auto *toolbar = pin->findChild<QWidget *>("pinAnnotationToolbar");
         expect(canvas && toolbar, "the pin markup widgets did not open");
-        auto *input = select_text(*toolbar);
+        auto *input = select_text(*toolbar, *canvas);
         type_text(*canvas, *input, {canvas->width() / 5, canvas->height() / 4}, QStringLiteral("贴图 Pin"));
+        const int text_size = input->font().pixelSize();
+        scroll(*input, input->rect().center(), 240);
+        expect(input->font().pixelSize() > text_size, "scrolling the pinned input did not enlarge the text");
+        if (QApplication::platformName() == "windows") {
+            const auto handle = reinterpret_cast<HWND>(input->winId());
+            RECT frame{};
+            expect(GetWindowRect(handle, &frame) &&
+                   WindowFromPoint({(frame.left + frame.right) / 2, (frame.top + frame.bottom) / 2}) == handle,
+                   "the input surface was not visible above the pin");
+        }
         panel_button(*toolbar, QStringLiteral("完成编辑"))->click();
         const auto frame = pin->grab().toImage();
         expect(has_text_ink(frame, frame.rect()), "the pin did not show committed text");
+        expect(!input->isVisible(), "finishing a pinned edit left the text input visible");
     }
 }
 
@@ -2785,7 +2820,7 @@ int main(int argc, char **argv) try {
     }
     if (args.size() == 2 && args[1] == "--image-text") {
         test_image_text_tool();
-        out << "PASS: text input and export in the image editor, capture and pin\n";
+        out << "PASS: inline text input, wheel resizing and export in the image editor, capture and pin\n";
         return 0;
     }
     if (args.size() == 2 && args[1] == "--pin-zoom") {
