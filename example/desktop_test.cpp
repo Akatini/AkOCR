@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QHelpEvent>
+#include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -26,6 +27,7 @@
 #include <QSettings>
 #include <QSlider>
 #include <QSplitter>
+#include <QSpinBox>
 #include <QTabBar>
 #include <QSyntaxHighlighter>
 #include <QTabWidget>
@@ -1311,6 +1313,107 @@ bool trigger_pin_action(QWidget &pin, const QString &action_name) {
                       Qt::RightButton, Qt::RightButton, Qt::NoModifier);
     QApplication::sendEvent(&pin, &press);
     return found;
+}
+
+void test_image_text_tool() {
+    QImage original(400, 250, QImage::Format_RGB32);
+    original.fill(Qt::white);
+    const auto has_text_ink = [](const QImage &image, const QRect &area) {
+        for (int y = area.top(); y <= area.bottom(); ++y) {
+            for (int x = area.left(); x <= area.right(); ++x) {
+                const auto pixel = image.pixel(x, y);
+                if (qRed(pixel) > 170 && qGreen(pixel) < 145 && qBlue(pixel) < 145) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    const auto select_text = [](QWidget &editor) {
+        auto *tools = editor.findChild<QComboBox *>("annotationTools");
+        expect(tools, "image editing has no tool picker");
+        tools->setCurrentText(QStringLiteral("文本"));
+        auto *input = editor.findChild<QLineEdit *>("imageTextInput");
+        expect(input && input->isVisible() && !input->isEnabled(), "the text field did not wait for a click on the image");
+        return input;
+    };
+    const auto type_text = [](QWidget &canvas, QLineEdit &input, QPoint point, const QString &text) {
+        drag_widget(canvas, point, point);
+        QApplication::processEvents();
+        expect(input.isEnabled() && input.window()->focusWidget() == &input,
+               "clicking the canvas did not focus text input");
+        QInputMethodEvent entry;
+        entry.setCommitString(text);
+        QApplication::sendEvent(&input, &entry);
+        expect(input.text() == text, "the text field did not accept mixed-script input");
+    };
+
+    {
+        QWidget parent;
+        parent.show();
+        QImage result;
+        open_annotation_window(original, &parent, [&](QImage image) { result = std::move(image); });
+        auto *canvas = parent.findChild<QWidget *>("annotationCanvas");
+        expect(canvas, "the image editor did not open");
+        auto &editor = *canvas->window();
+        auto *input = select_text(editor);
+        auto *font = editor.findChild<QComboBox *>("imageTextFont");
+        auto *font_size = editor.findChild<QSpinBox *>("imageTextSize");
+        expect(font && font_size && font->currentData().toStringList() == QStringList({"Times New Roman", "SimSun"}),
+               "the text tool did not default to Times New Roman and SimSun");
+
+        const auto displayed = original.size().scaled(canvas->size(), Qt::KeepAspectRatio);
+        const QPoint offset((canvas->width() - displayed.width()) / 2, (canvas->height() - displayed.height()) / 2);
+        const auto at = [&](int x, int y) {
+            return offset + QPoint(x * displayed.width() / original.width(), y * displayed.height() / original.height());
+        };
+        type_text(*canvas, *input, at(35, 45), QStringLiteral("说明 Guide"));
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(input, &enter);
+        expect(!input->isEnabled(), "Enter did not finish the text label");
+        panel_button(editor, QStringLiteral("撤销"))->click();
+        panel_button(editor, QStringLiteral("复制"))->click();
+        expect(!has_text_ink(QApplication::clipboard()->image(), original.rect()), "undo left text in the picture");
+        panel_button(editor, QStringLiteral("重做"))->click();
+        font->setCurrentText(QStringLiteral("Arial"));
+        font_size->setValue(46);
+        type_text(*canvas, *input, at(215, 125), QStringLiteral("Title"));
+        panel_button(editor, QStringLiteral("完成编辑"))->click();
+        expect(result.size() == original.size() && has_text_ink(result, QRect(32, 44, 150, 40)) &&
+               has_text_ink(result, QRect(210, 125, 160, 55)) && !has_text_ink(result, QRect(0, 0, 400, 40)),
+               "restored and pending text did not export at the chosen image coordinates");
+    }
+
+    {
+        CaptureOverlay overlay(*QApplication::primaryScreen(), original, CaptureColorFormat::rgb);
+        overlay.setAttribute(Qt::WA_DeleteOnClose, false);
+        overlay.resize(original.size());
+        overlay.show();
+        drag_widget(overlay, {32, 28}, {347, 207});
+        auto *panel = overlay.findChild<CapturePanel *>();
+        expect(panel, "the screenshot selection did not open");
+        panel_button(*panel, QStringLiteral("编辑"))->click();
+        auto *editor = overlay.findChild<QWidget *>("captureAnnotation");
+        auto *canvas = editor ? editor->findChild<QWidget *>("annotationCanvas") : nullptr;
+        expect(canvas, "the screenshot editor did not open");
+        auto *input = select_text(*editor);
+        type_text(*canvas, *input, {30, 45}, QStringLiteral("文本 OCR"));
+        panel_button(*editor, QStringLiteral("完成编辑"))->click();
+        expect(has_text_ink(panel->image(), QRect(29, 44, 150, 50)), "the screenshot crop did not receive the text");
+    }
+
+    {
+        auto pin = open_pin(original);
+        expect(trigger_pin_action(*pin, QStringLiteral("编辑")), "the pin editor did not open");
+        auto *canvas = pin->findChild<QWidget *>("annotationCanvas");
+        auto *toolbar = pin->findChild<QWidget *>("pinAnnotationToolbar");
+        expect(canvas && toolbar, "the pin markup widgets did not open");
+        auto *input = select_text(*toolbar);
+        type_text(*canvas, *input, {canvas->width() / 5, canvas->height() / 4}, QStringLiteral("贴图 Pin"));
+        panel_button(*toolbar, QStringLiteral("完成编辑"))->click();
+        const auto frame = pin->grab().toImage();
+        expect(has_text_ink(frame, frame.rect()), "the pin did not show committed text");
+    }
 }
 
 void test_clear_pinned_images() {
@@ -2680,6 +2783,11 @@ int main(int argc, char **argv) try {
         out << "PASS: tray clears pins and inline annotation without closing other windows\n";
         return 0;
     }
+    if (args.size() == 2 && args[1] == "--image-text") {
+        test_image_text_tool();
+        out << "PASS: text input and export in the image editor, capture and pin\n";
+        return 0;
+    }
     if (args.size() == 2 && args[1] == "--pin-zoom") {
         test_pinned_image_controls(true);
         test_pinned_image_annotation(true);
@@ -2714,6 +2822,7 @@ int main(int argc, char **argv) try {
     test_pinned_image_annotation();
     test_pinned_image_glow();
     test_clear_pinned_images();
+    test_image_text_tool();
     test_service_status();
     test_selection_translation();
     test_restore_settings_from_tray();
