@@ -174,6 +174,15 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     translation_backend_->addItem(tr("大模型"), static_cast<int>(DesktopTranslationBackend::language_model));
     translation_backend_->setCurrentIndex(translation_backend_->findData(static_cast<int>(preferences.translation.backend)));
     translate->addRow(tr("翻译服务"), translation_backend_);
+    translation_batch_mode_ = new QComboBox;
+    translation_batch_mode_->setObjectName("translationBatchMode");
+    translation_batch_mode_->addItem(tr("自动"), static_cast<int>(TranslationBatchMode::automatic));
+    translation_batch_mode_->addItem(tr("分组"), static_cast<int>(TranslationBatchMode::grouped));
+    translation_batch_mode_->addItem(tr("逐块"), static_cast<int>(TranslationBatchMode::sequential));
+    translation_batch_mode_->setCurrentIndex(qMax(0,
+        translation_batch_mode_->findData(static_cast<int>(preferences.translation.batch_mode))));
+    translation_batch_mode_->setToolTip(tr("适用于整图译文和译图。自动模式下，大模型优先分组，本地模型逐块翻译。"));
+    translate->addRow(tr("翻译方式"), translation_batch_mode_);
     const auto model = add_path(*translate, tr("翻译模型"), preferences.translation.model, tr("GGUF 模型 (*.gguf)"));
     model_ = model.edit;
 
@@ -524,7 +533,8 @@ DesktopSettings DesktopSettingsDialog::preferences() const {
 DesktopTranslationSettings DesktopSettingsDialog::translation() const {
     return {listen_port_->value(), model_->text().trimmed(),
             static_cast<DesktopTranslationBackend>(translation_backend_->currentData().toInt()),
-            translation_protocol_->currentData().toString()};
+            translation_protocol_->currentData().toString(),
+            static_cast<TranslationBatchMode>(translation_batch_mode_->currentData().toInt())};
 }
 
 void DesktopSettingsDialog::edit_translation_yaml(TranslationYamlPart part) {

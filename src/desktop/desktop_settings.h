@@ -4,6 +4,7 @@
 
 #include "capture_shortcut.h"
 #include "ocr/engine.h"
+#include "translation/engine.h"
 
 enum class DesktopOcrBackend { local, cloud_ocr, multimodal, multimodal_with_detector };
 enum class DesktopTranslationBackend { local, language_model };
@@ -16,6 +17,7 @@ struct DesktopTranslationSettings {
     QString model;
     DesktopTranslationBackend backend = DesktopTranslationBackend::local;
     QString protocol = QStringLiteral("openai");
+    TranslationBatchMode batch_mode = TranslationBatchMode::automatic;
 };
 
 struct DesktopSettings {

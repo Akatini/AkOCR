@@ -68,6 +68,7 @@ private:
     QPushButton *edit_credentials_;
     QComboBox *language_;
     QComboBox *translation_backend_;
+    QComboBox *translation_batch_mode_;
     QComboBox *translation_protocol_;
     QSpinBox *listen_port_;
     QLineEdit *model_;

@@ -92,11 +92,12 @@ std::uint16_t DesktopJobs::prepare_translation(const DesktopTranslationSettings 
 
 TranslationEngine DesktopJobs::translator_for(const DesktopSettings &options) {
     if (options.translation.backend == DesktopTranslationBackend::local) {
-        return TranslationEngine::local(prepare_translation(options.translation));
+        return TranslationEngine::local(prepare_translation(options.translation), options.translation.batch_mode);
     }
     const TranslationYamlStore store(std::filesystem::path(options.config.toStdWString()));
     const auto protocol = options.translation.protocol.toStdString();
-    return TranslationEngine::language_model(store.model_credentials(protocol), store.model_provider(protocol));
+    return TranslationEngine::language_model(store.model_credentials(protocol), store.model_provider(protocol),
+                                             options.translation.batch_mode);
 }
 
 QString DesktopJobs::managed_alias_for(const DesktopTranslationSettings &options) const {

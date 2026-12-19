@@ -2009,10 +2009,17 @@ void test_service_status() {
         QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
     });
     QSettings saved;
+    const auto original_settings = DesktopSettings::load();
     saved.setValue("translation/backend", "cloud");
     auto settings = DesktopSettings::load();
     expect(settings.translation.backend == DesktopTranslationBackend::local,
            "the removed translation service did not fall back to the local model");
+    expect(settings.translation.batch_mode == TranslationBatchMode::automatic,
+           "legacy settings did not default to automatic translation");
+    saved.setValue("translation/batch_mode", 999);
+    expect(DesktopSettings::load().translation.batch_mode == TranslationBatchMode::automatic,
+           "an unknown translation mode did not fall back to automatic");
+    saved.remove("translation/batch_mode");
     saved.remove("translation/backend");
     settings.translation.listen_port = endpoint.serverPort();
     settings.language = QStringLiteral("旧版自定义语言");
@@ -2036,6 +2043,13 @@ void test_service_status() {
     auto *service = page->findChild<QComboBox *>("translationService");
     expect(service && !service->isEditable() && service->count() == 2 &&
            service->currentText() == QStringLiteral("本地模型"), "translation service was not a dropdown");
+    auto *batch_mode = page->findChild<QComboBox *>("translationBatchMode");
+    expect(batch_mode && !batch_mode->isEditable() && batch_mode->count() == 3 && batch_mode->isVisible() &&
+           batch_mode->currentData().toInt() == static_cast<int>(TranslationBatchMode::automatic),
+           "translation mode was not an automatic-by-default dropdown");
+    batch_mode->setCurrentText(QStringLiteral("分组"));
+    expect(dialog.preferences().translation.batch_mode == TranslationBatchMode::grouped,
+           "local translation could not select grouping");
     auto *language = page->findChild<QComboBox *>("translationLanguage");
     expect(language && !language->isEditable() && language->currentText() == QStringLiteral("简体中文"),
            "the target language did not fall back to the supported list");
@@ -2051,6 +2065,11 @@ void test_service_status() {
     const auto *credentials = page->findChild<QPushButton *>("editTranslationCredentials");
     const auto *configuration = page->findChild<QPushButton *>("editTranslationProvider");
     service->setCurrentIndex(service->findData(static_cast<int>(DesktopTranslationBackend::language_model)));
+    expect(batch_mode->isVisible() && dialog.preferences().translation.batch_mode == TranslationBatchMode::grouped,
+           "switching services hid or cleared the translation mode");
+    batch_mode->setCurrentText(QStringLiteral("逐块"));
+    expect(dialog.preferences().translation.batch_mode == TranslationBatchMode::sequential,
+           "language model translation could not select sequential requests");
     auto *protocol = page->findChild<QComboBox *>("translationProtocol");
     expect(protocol && protocol->isVisible() && protocol->count() == 2 && protocol->currentData() == "openai" &&
            !local_status->isVisible() && status && status->text().contains("API Key"), "language model translation settings are missing");
@@ -2089,6 +2108,18 @@ void test_service_status() {
     service->setCurrentIndex(service->findData(static_cast<int>(DesktopTranslationBackend::local)));
     expect(local_status->isVisible() && !protocol->isVisible(),
            "switching back did not restore local translation settings");
+    for (const auto &label : {QStringLiteral("分组"), QStringLiteral("逐块"), QStringLiteral("自动")}) {
+        batch_mode->setCurrentText(label);
+        const auto chosen = dialog.preferences().translation.batch_mode;
+        dialog.preferences().save();
+        auto reloaded = DesktopSettings::load();
+        expect(reloaded.translation.batch_mode == chosen, "the selected translation mode did not persist");
+        reloaded.config = config.path();
+        DesktopSettingsDialog reopened(reloaded, jobs);
+        expect(reopened.findChild<QComboBox *>("translationBatchMode")->currentText() == label,
+               "the translation mode was not restored in the reopened dialog");
+    }
+    original_settings.save();
 }
 
 void test_selection_translation() {
