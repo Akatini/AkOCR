@@ -64,7 +64,7 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     add_task(DesktopTask::recognize, tr("识别"));
     add_task(DesktopTask::translate_text, tr("译文"));
     add_task(DesktopTask::translate_image, tr("译图"));
-    annotation_button_ = new QPushButton(tr("标注图"), this);
+    annotation_button_ = new QPushButton(tr("编辑结果"), this);
     annotation_button_->setCheckable(true);
     header->addWidget(annotation_button_);
     connect(annotation_button_, &QPushButton::clicked, this, [this] {
@@ -138,7 +138,7 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
             status_->show();
         }
     });
-    add_action(tr("标注"), [this] { annotate(); });
+    add_action(tr("编辑"), [this] { annotate(); });
     add_action(tr("贴图"), [this] { pin_desktop_image(preview_->image(), preview_->mapToGlobal(QPoint())); });
     toolbar->addStretch(1);
     actions_->setEnabled(false);
@@ -355,7 +355,7 @@ void ImageSelectionWindow::display_result() {
     status_->hide();
     if (showing_annotation_) {
         result_view_ = create_result_view(*this, {}, preview_->image(), annotation_, 0, preview_);
-        status_->setText(tr("标注草稿"));
+        status_->setText(tr("编辑草稿"));
     } else if (selected_task_) {
         const auto &result = task_results_[task_index(*selected_task_)];
         if (result) {

@@ -659,7 +659,7 @@ void test_capture_annotation() {
     auto *panel = overlay.findChild<CapturePanel *>();
     expect(panel && panel->isVisible(), "the capture toolbar is missing");
     const auto begin_annotation = [&]() -> QWidget * {
-        panel_button(*panel, QStringLiteral("标注"))->click();
+        panel_button(*panel, QStringLiteral("编辑"))->click();
         const auto editors = overlay.findChildren<QWidget *>("captureAnnotation");
         for (auto *editor : editors) {
             if (editor->isVisible()) {
@@ -714,7 +714,7 @@ void test_capture_annotation() {
     auto *redo = panel_button(*editor, QStringLiteral("重做"));
     expect(redo->isEnabled(), "inline annotation could not restore the stroke");
     redo->click();
-    panel_button(*editor, QStringLiteral("完成标注"))->click();
+    panel_button(*editor, QStringLiteral("完成编辑"))->click();
     expect(panel->isVisible() && overlay.isVisible() && !editor->isVisible(), "confirming annotation did not restore the capture toolbar");
     const QColor ink("#e14346");
     const auto marked = panel->image();
@@ -938,10 +938,11 @@ void test_image_selection() {
     reference_shortcut(Qt::Key_Y);
     expect(original->image() == translated, "Ctrl+Y did not restore the staged reference");
 
-    panel_button(*window, QStringLiteral("标注"))->click();
+    panel_button(*window, QStringLiteral("编辑"))->click();
     auto *annotation = QApplication::activeModalWidget();
     auto *canvas = annotation ? annotation->findChild<QWidget *>("annotationCanvas") : nullptr;
-    expect(canvas != nullptr, "the image annotation editor did not open");
+    expect(canvas && annotation->windowTitle() == QStringLiteral("AkOCR 图片编辑"),
+           "the workbench did not open the image editor");
     const auto stroke = canvas->rect().center();
     const auto stroke_end = stroke + QPoint(28, 12);
     QMouseEvent mark(QEvent::MouseButtonPress, stroke, canvas->mapToGlobal(stroke), Qt::LeftButton,
@@ -950,9 +951,11 @@ void test_image_selection() {
                          Qt::NoButton, Qt::NoModifier);
     QApplication::sendEvent(canvas, &mark);
     QApplication::sendEvent(canvas, &end_mark);
-    panel_button(*annotation, QStringLiteral("完成标注"))->click();
+    panel_button(*annotation, QStringLiteral("完成编辑"))->click();
     auto *marked = splitter->widget(1)->findChild<ImagePreview *>();
-    expect(marked && stage->isVisible(), "finishing annotation did not produce a right-side draft");
+    auto *edit_result = panel_button(*window, QStringLiteral("编辑结果"));
+    expect(marked && stage->isVisible() && edit_result->isVisible() && edit_result->isChecked(),
+           "finishing the edit did not show the right-side draft");
     expect(original->image() == translated && marked->image().pixelColor(0, 0) == QColor(Qt::red) &&
            marked->image().convertToFormat(QImage::Format_RGB32) != translated,
            "annotation did not draw on a copy of the left reference");
@@ -1146,7 +1149,7 @@ void test_annotation_width() {
     panel_button(*editor, QStringLiteral("重做"))->click();
     expect(canvas->grab().toImage() == after_erasing, "redo did not erase the strokes again");
 
-    panel_button(*editor, QStringLiteral("完成标注"))->click();
+    panel_button(*editor, QStringLiteral("完成编辑"))->click();
     expect(output.size() == image.size(), "annotation did not produce output");
     const auto expect_width = [&](double row, int width) {
         const int x = qRound(image.width() * 0.40);
@@ -1255,7 +1258,7 @@ void test_annotation_handles() {
     drag(point(0.60, 0.82), point(0.58, 0.89));
     drag(point(0.30, 0.72), point(0.25, 0.74));
 
-    panel_button(*editor, QStringLiteral("完成标注"))->click();
+    panel_button(*editor, QStringLiteral("完成编辑"))->click();
     expect(exported.size() == image.size(), "the edited shapes were not exported");
     const auto has_stroke = [&](double x, double y) {
         const QPoint sample(qRound(x * image.width()), qRound(y * image.height()));
@@ -1338,7 +1341,7 @@ void test_clear_pinned_images() {
         }
     }
     expect(pins.size() == 2, "the tray test could not open two pins");
-    expect(trigger_pin_action(*pins.front(), QStringLiteral("标注")), "could not enter pin annotation");
+    expect(trigger_pin_action(*pins.front(), QStringLiteral("编辑")), "could not enter pin annotation");
     auto *toolbar = pins.front()->findChild<QWidget *>("pinAnnotationToolbar");
     expect(toolbar && toolbar->isVisible(), "pin annotation toolbar did not open");
     const QPointer<QWidget> annotation_toolbar(toolbar);
@@ -1517,7 +1520,7 @@ void test_pinned_image_annotation(bool verify_screen = false) {
     const auto content = pin->contentsRect();
     expect(content.width() > initial_size.width(), "the pin did not enlarge before annotation");
 
-    expect(trigger_pin_action(*pin, QStringLiteral("标注")), "the pin menu did not offer annotation");
+    expect(trigger_pin_action(*pin, QStringLiteral("编辑")), "the pin menu did not offer annotation");
     QPointer<QWidget> canvas = pin->findChild<QWidget *>("annotationCanvas");
     auto *toolbar = pin->findChild<QWidget *>("pinAnnotationToolbar");
     expect(canvas && toolbar && canvas->isVisible() && toolbar->isVisible() && canvas->window() == pin.get(),
@@ -1571,7 +1574,7 @@ void test_pinned_image_annotation(bool verify_screen = false) {
     check_pixel(Qt::white);
     panel_button(*toolbar, QStringLiteral("撤销"))->click();
     check_pixel(ink);
-    panel_button(*toolbar, QStringLiteral("完成标注"))->click();
+    panel_button(*toolbar, QStringLiteral("完成编辑"))->click();
     expect(pin->isVisible() && !toolbar->isVisible() && pin->geometry() == pin_bounds, "finishing changed or closed the pin");
     check_pixel(ink);
 
@@ -1581,7 +1584,7 @@ void test_pinned_image_annotation(bool verify_screen = false) {
            "copying the edited pin did not preserve the annotation and source resolution");
 
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    expect(trigger_pin_action(*pin, QStringLiteral("标注")), "the pin menu did not reopen annotation");
+    expect(trigger_pin_action(*pin, QStringLiteral("编辑")), "the pin menu did not reopen annotation");
     canvas = pin->findChild<QWidget *>("annotationCanvas");
     toolbar = pin->findChild<QWidget *>("pinAnnotationToolbar");
     expect(canvas && toolbar && canvas->isVisible() && toolbar->isVisible(), "the pin could not reopen annotation");
@@ -1602,7 +1605,7 @@ void test_pinned_image_annotation(bool verify_screen = false) {
     wait(500);
     const auto expanded = pin->geometry();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    expect(trigger_pin_action(*pin, QStringLiteral("标注")), "the pin menu did not offer annotation on the expanded image");
+    expect(trigger_pin_action(*pin, QStringLiteral("编辑")), "the pin menu did not offer annotation on the expanded image");
     toolbar = pin->findChild<QWidget *>("pinAnnotationToolbar");
     expect(toolbar && toolbar->isVisible() && !toolbar->frameGeometry().intersects(pin->frameGeometry()),
            "the annotation toolbar overlapped the expanded pin");
@@ -1832,7 +1835,7 @@ void test_translated_result_annotation() {
     show_result(QStringLiteral("翻译结果"), QStringLiteral("译文示例"), true, original, translated, 0, result);
     auto *tabs = result->findChild<QTabBar *>();
     auto *preview = result->findChild<ImagePreview *>();
-    auto *annotate = panel_button(*result, QStringLiteral("标注"));
+    auto *annotate = panel_button(*result, QStringLiteral("编辑"));
     expect(tabs && tabs->count() == 3 && preview && annotate->isEnabled(), "the translated result did not offer annotation");
 
     annotate->click();
@@ -1841,7 +1844,7 @@ void test_translated_result_annotation() {
     expect(canvas, "the translated result did not open the annotation tools");
     const auto center = canvas->rect().center();
     drag_widget(*canvas, center - QPoint(30, 0), center + QPoint(30, 0));
-    panel_button(*editor, QStringLiteral("完成标注"))->click();
+    panel_button(*editor, QStringLiteral("完成编辑"))->click();
     const auto edited = preview->image();
     const auto sample = edited.rect().center();
     expect(edited.size() == translated.size() && edited.pixelColor(sample) != Qt::white,
@@ -2589,7 +2592,7 @@ void capture_readme_screens(const QString &project_path) {
         drag_widget(overlay, image_origin, image_origin + QPoint(card.width() - 1, card.height() - 1));
         auto *capture_toolbar = overlay.findChild<CapturePanel *>();
         expect(capture_toolbar, "the capture demo toolbar did not open");
-        panel_button(*capture_toolbar, QStringLiteral("标注"))->click();
+        panel_button(*capture_toolbar, QStringLiteral("编辑"))->click();
         auto *editor = overlay.findChild<QWidget *>("captureAnnotation");
         expect(editor, "the capture demo annotation editor did not open");
         auto *canvas = editor->findChild<QWidget *>("annotationCanvas");

@@ -36,7 +36,7 @@ CapturePanel::CapturePanel(QImage image, const QRect &area, QWidget *parent)
         return control;
     };
     connect(button(tr("复制"), tr("复制到剪贴板  Ctrl+C")), &QPushButton::clicked, this, &CapturePanel::copy);
-    connect(button(tr("标注"), tr("画笔、矩形和箭头")), &QPushButton::clicked, this, &CapturePanel::annotation_requested);
+    connect(button(tr("编辑"), tr("编辑选区")), &QPushButton::clicked, this, &CapturePanel::annotation_requested);
     connect(button(tr("贴图"), tr("将截图保持在窗口最上层")), &QPushButton::clicked, this, &CapturePanel::pin);
     const auto add_task = [&](DesktopTask task, const QString &label, const QString &hint) {
         const auto index = static_cast<std::size_t>(task);

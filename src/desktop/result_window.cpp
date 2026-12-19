@@ -98,7 +98,7 @@ ResultView create_result_view(QWidget &parent, const QString &text, const QImage
         QPushButton *annotate = nullptr;
         QPushButton *save = nullptr;
         if (!reference) {
-            annotate = new QPushButton(QObject::tr("标注"), view.actions);
+            annotate = new QPushButton(QObject::tr("编辑"), view.actions);
             QObject::connect(annotate, &QPushButton::clicked, view.actions, [&parent, preview, copy, translated_image] {
                 open_annotation_window(*translated_image, &parent, [preview, copy, translated_image](QImage marked) {
                     *translated_image = std::move(marked);

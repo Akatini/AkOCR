@@ -239,7 +239,7 @@ private:
             setCursor(Qt::ClosedHandCursor);
         } else if (event->button() == Qt::RightButton) {
             QMenu menu(this);
-            auto *annotate = menu.addAction(tr("标注"));
+            auto *annotate = menu.addAction(tr("编辑"));
             auto *outline = menu.addAction(glow_enabled_ ? tr("关闭描边") : tr("开启描边"));
             menu.addAction(tr("复制"), this, [this] { QApplication::clipboard()->setImage(image_); });
             menu.addAction(tr("保存"), this, [this] { save_desktop_image(*this, image_); });
@@ -1398,6 +1398,8 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
     canvas->setObjectName("annotationCanvas");
     QObject::connect(width, &QSlider::valueChanged, canvas, &AnnotationCanvas::set_width);
     auto *tools = new QComboBox(toolbar);
+    tools->setAccessibleName(QObject::tr("标注工具"));
+    tools->setToolTip(QObject::tr("标注工具"));
     tools->addItems({QObject::tr("画笔"), QObject::tr("矩形"), QObject::tr("箭头"), QObject::tr("橡皮擦")});
     QObject::connect(tools, &QComboBox::currentIndexChanged, canvas, [canvas](int index) {
         canvas->set_tool(static_cast<Tool>(index));
@@ -1434,7 +1436,7 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
         layout->addStretch();
         button(QObject::tr("复制"), [canvas] { QApplication::clipboard()->setImage(canvas->rendered()); });
     }
-    button(QObject::tr("完成标注"), [canvas, finish] { finish(canvas->rendered()); });
+    button(QObject::tr("完成编辑"), [canvas, finish] { finish(canvas->rendered()); });
     const auto bind_shortcuts = [&](QWidget &scope) {
         new QShortcut(QKeySequence::Undo, &scope, [canvas] { canvas->undo(); }, Qt::WidgetWithChildrenShortcut);
         new QShortcut(QKeySequence(QKeyCombination(Qt::ControlModifier, Qt::Key_Y)), &scope,
@@ -1513,7 +1515,7 @@ void open_annotation_window(const QImage &image, QWidget *parent, std::function<
     if (parent) {
         window->setWindowModality(Qt::WindowModal);
     }
-    window->setWindowTitle(QObject::tr("AkOCR 图片标注"));
+    window->setWindowTitle(QObject::tr("AkOCR 图片编辑"));
     const auto widgets = create_annotation_widgets(*window, image, AnnotationMode::window, [complete = std::move(complete)](QImage result) {
         if (!result.isNull()) {
             complete(std::move(result));
