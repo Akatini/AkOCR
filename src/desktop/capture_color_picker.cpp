@@ -31,7 +31,7 @@ CaptureColorPicker::CaptureColorPicker(CaptureColorFormat format, QWidget *paren
                   "QLabel#capturePickerHint { color: #c2cedf; font-size: 11px; }");
     coordinates_label_->setObjectName("capturePickerCoordinates");
     color_label_->setObjectName("capturePickerColor");
-    auto *hint = new QLabel(tr("按 C 复制颜色值"), this);
+    auto *hint = new QLabel(tr("方向键微调 · C 复制颜色值"), this);
     hint->setObjectName("capturePickerHint");
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(8, preview.bottom() + 5, 8, 6);

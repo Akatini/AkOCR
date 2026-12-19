@@ -4,6 +4,7 @@
 #include "capture_panel.h"
 #include "image_windows.h"
 
+#include <QtCore/qt_windows.h>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCursor>
@@ -20,6 +21,28 @@ constexpr int corner_size = 7;
 constexpr int corner_hit_radius = 9;
 constexpr int edge_hit_radius = 4;
 constexpr int minimum_size = 3;
+
+bool move_pointer_one_pixel(int key) {
+    QPoint step;
+    switch (key) {
+    case Qt::Key_Left:  step = {-1, 0}; break;
+    case Qt::Key_Right: step = {1, 0}; break;
+    case Qt::Key_Up:    step = {0, -1}; break;
+    case Qt::Key_Down:  step = {0, 1}; break;
+    default: return false;
+    }
+
+    POINT position{};
+    if (GetPhysicalCursorPos(&position)) {
+        position.x += step.x();
+        position.y += step.y();
+        // Avoid jumping across gaps between monitors.
+        if (MonitorFromPoint(position, MONITOR_DEFAULTTONULL)) {
+            SetPhysicalCursorPos(position.x, position.y);
+        }
+    }
+    return true;
+}
 
 } // namespace
 
@@ -129,6 +152,9 @@ void CaptureOverlay::keyPressEvent(QKeyEvent *event) {
         if (!copy_color()) {
             emit color_copy_requested();
         }
+        event->accept();
+    } else if (!annotation_ && (event->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier &&
+               move_pointer_one_pixel(event->key())) {
         event->accept();
     } else {
         QWidget::keyPressEvent(event);

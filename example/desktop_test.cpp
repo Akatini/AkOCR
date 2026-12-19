@@ -23,6 +23,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScreen>
+#include <QScopeGuard>
 #include <QScrollBar>
 #include <QSettings>
 #include <QSlider>
@@ -558,6 +559,52 @@ void test_capture_color_picker() {
         expect(coordinates->text() == "(0, 0)", "moving the selection did not move the coordinate origin");
         hover({399, 299});
         expect(overlay.rect().contains(picker->geometry()), "the sampler extended past the screen edge");
+    }
+}
+
+void test_capture_pointer_keys() {
+    if (QApplication::platformName() != "windows") {
+        return;
+    }
+    POINT original{};
+    expect(GetPhysicalCursorPos(&original), "could not read the cursor position");
+    const auto restore_cursor = qScopeGuard([original] { SetPhysicalCursorPos(original.x, original.y); });
+    for (auto *screen : QApplication::screens()) {
+        QImage screenshot(screen->grabWindow(0).size(), QImage::Format_RGB32);
+        expect(!screenshot.isNull(), "could not determine the screen's capture dimensions");
+        screenshot.fill(Qt::black);
+        const auto pixel = screenshot.rect().center();
+        const auto position = screen->geometry().topLeft() + pixel;
+        screenshot.setPixelColor(pixel + QPoint(1, 0), QColor(20, 100, 240));
+
+        CaptureOverlay overlay(*screen, screenshot, CaptureColorFormat::rgb);
+        overlay.setAttribute(Qt::WA_DeleteOnClose, false);
+        overlay.show();
+        overlay.activateWindow();
+        overlay.setFocus();
+        expect(SetPhysicalCursorPos(position.x(), position.y()), "could not position the cursor for the capture test");
+        QApplication::processEvents();
+
+        const auto press = [&](Qt::Key key, QPoint expected, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+            QKeyEvent event(QEvent::KeyPress, key, modifiers);
+            QApplication::sendEvent(&overlay, &event);
+            POINT actual{};
+            expect(GetPhysicalCursorPos(&actual) && QPoint(actual.x, actual.y) == expected,
+                   "an arrow key did not move the cursor by the expected physical pixel");
+        };
+        press(Qt::Key_Right, position + QPoint(1, 0));
+        QEventLoop refresh;
+        QTimer::singleShot(40, &refresh, &QEventLoop::quit);
+        refresh.exec();
+        const auto *coordinates = overlay.findChild<QLabel *>("capturePickerCoordinates");
+        const auto *color = overlay.findChild<QLabel *>("capturePickerColor");
+        const auto expected = QStringLiteral("(%1, %2)").arg(position.x() + 1).arg(position.y());
+        expect(coordinates && coordinates->isVisible() && coordinates->text() == expected &&
+               color && color->text().endsWith("20, 100, 240"), "the sampler did not follow the arrow key to the adjacent pixel");
+        press(Qt::Key_Down, position + QPoint(1, 1));
+        press(Qt::Key_Left, position + QPoint(0, 1));
+        press(Qt::Key_Up, position, Qt::KeypadModifier);
+        press(Qt::Key_Right, position, Qt::ControlModifier);
     }
 }
 
@@ -2907,6 +2954,11 @@ int main(int argc, char **argv) try {
         out << "PASS: pin zoom, dragging and inline annotation on " << app.platformName() << '\n';
         return 0;
     }
+    if (args.size() == 2 && args[1] == "--capture-pointer") {
+        test_capture_pointer_keys();
+        out << "PASS: screenshot arrow keys move and sample a physical pixel on every screen\n";
+        return 0;
+    }
     if (args.size() == 2 && args[1] == "--capture-window") {
         test_capture_window_selection();
         test_capture_native_windows();
@@ -2927,6 +2979,7 @@ int main(int argc, char **argv) try {
     test_capture_native_windows();
     test_capture_color_picker();
     test_capture_multiple_screens();
+    test_capture_pointer_keys();
     test_capture_annotation();
     test_image_selection();
     test_annotation_width();
