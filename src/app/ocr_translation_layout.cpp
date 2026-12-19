@@ -30,8 +30,10 @@ struct Row {
     bool rejoined = false;
     translation_text::Script script = translation_text::Script::other;
     std::optional<LeadingMarker> marker;
+    std::optional<LeadingMarker> tree_marker;
     bool list_row = false;
     bool preserve = false;
+    std::optional<std::size_t> directory_tree;
 };
 
 using Region = std::vector<Row>;
@@ -173,7 +175,8 @@ std::vector<std::vector<Row>> make_rows(const std::vector<OcrTextLine> &lines,
 }
 
 std::optional<LeadingMarker> find_leading_marker(const Row &row, const RgbImage &source,
-                                               const std::vector<OcrTextLine> &lines) {
+                                               const std::vector<OcrTextLine> &lines,
+                                               double minimum_background = 0.45) {
     if (!row.bounds || row.rejoined || std::any_of(row.fragments.begin(), row.fragments.end(), [&](const auto &ref) {
         const auto &geometry = lines[ref.line_index].fragments[ref.fragment_index].geometry;
         return geometry && std::abs(geometry->angle_degrees().value_or(0)) > 8;
@@ -209,7 +212,7 @@ std::optional<LeadingMarker> find_leading_marker(const Row &row, const RgbImage 
             }
         }
     }
-    if (frequency < 0.45 * samples) {
+    if (frequency < minimum_background * samples) {
         return {};
     }
     const int red = ((background >> 10) & 31) * 8 + 4;
@@ -412,6 +415,169 @@ bool has_row_divider(const RgbImage &source, const OcrRect &a, const OcrRect &b)
     return false;
 }
 
+std::string_view tree_entry_name(std::string_view text) {
+    text = trimmed(text);
+    for (const std::string_view mark : {u8"□", u8"▪", u8"▸", u8"▾"}) {
+        if (text.substr(0, mark.size()) == mark) {
+            return trimmed(text.substr(mark.size()));
+        }
+    }
+    return text;
+}
+
+bool has_tree_marker(const Row &row) {
+    if (!row.tree_marker) {
+        return false;
+    }
+    const auto &marker = *row.tree_marker;
+    const double h = height(*row.bounds);
+    if (tree_entry_name(row.text) != trimmed(row.text)) {
+        return std::abs(row.bounds->left - marker.left) <= 0.65 * h && marker.text_left - marker.left >= h;
+    }
+    return row.bounds->left - marker.left >= 0.6 * h &&
+           std::abs(row.bounds->left - marker.text_left) <= 0.85 * h;
+}
+
+bool has_icon_at(const RgbImage &source, const OcrRect &text, const LeadingMarker &marker, double scale) {
+    const int top = std::max(0, text.top - static_cast<int>(0.55 * scale));
+    const int bottom = std::min(source.height, text.bottom + static_cast<int>(0.55 * scale));
+    const int end = marker.gap_center - 1;
+    if (marker.left < 0 || end <= marker.left || marker.gap_center >= source.width ||
+        marker.gap_center >= text.left) {
+        return false;
+    }
+    int columns = 0;
+    for (int x = marker.left; x < end; ++x) {
+        int contrast = 0;
+        for (int y = top; y < bottom; ++y) {
+            const auto *line = source.pixels.data() + static_cast<std::size_t>(y) * source.width * 3;
+            const auto *ink = line + x * 3;
+            const auto *background = line + marker.gap_center * 3;
+            contrast += std::max({std::abs(ink[0] - background[0]), std::abs(ink[1] - background[1]),
+                                  std::abs(ink[2] - background[2])}) >= 24;
+        }
+        columns += contrast >= 2;
+    }
+    return columns >= 0.35 * scale;
+}
+
+void classify_directory_trees(std::vector<std::vector<Row>> &rows, const RgbImage &source) {
+    std::vector<Row *> ordered;
+    for (auto &line : rows) {
+        for (auto &row : line) {
+            if (row.bounds && !row.rejoined && width(*row.bounds) >= 0.9 * height(*row.bounds)) {
+                ordered.push_back(&row);
+            }
+        }
+    }
+    std::stable_sort(ordered.begin(), ordered.end(), [](const Row *a, const Row *b) {
+        return vertical_step(*a->bounds, *b->bounds) > 0;
+    });
+
+    struct Level {
+        int left;
+        std::optional<LeadingMarker> marker;
+    };
+    struct Entry {
+        Row *row;
+        std::size_t level;
+        bool marked;
+    };
+    std::size_t tree_id = 0;
+    for (auto root = ordered.begin(); root != ordered.end(); ++root) {
+        auto &first = **root;
+        const auto first_name = tree_entry_name(first.text);
+        if (first.directory_tree || !has_tree_marker(first) || !plausible_file_name(first_name) ||
+            has_file_extension(first_name) || starts_list_item(first.text)) {
+            continue;
+        }
+        const double scale = height(*first.bounds);
+        const int origin = first.tree_marker->text_left;
+        const double tolerance = 0.7 * scale;
+        std::vector<Level> levels{{origin, first.tree_marker}};
+        std::vector<Entry> entries{{&first, 0, true}};
+        double shortest_step = 5.5 * scale;
+        for (auto candidate = std::next(root); candidate != ordered.end(); ++candidate) {
+            auto &row = **candidate;
+            const auto &last = *entries.back().row;
+            const double step = vertical_step(*last.bounds, *row.bounds);
+            if (step > std::min(5.5 * scale, 1.7 * shortest_step)) {
+                break;
+            }
+            const auto name = tree_entry_name(row.text);
+            const bool marked = has_tree_marker(row);
+            int left = marked ? row.tree_marker->text_left : row.bounds->left;
+            if (!marked && name != trimmed(row.text)) {
+                const auto known = std::find_if(levels.begin(), levels.end(), [&](const Level &level) {
+                    return level.marker && std::abs(row.bounds->left - level.marker->left) <= tolerance;
+                });
+                if (known != levels.end()) {
+                    left = known->left;
+                }
+            }
+            if (left < origin - tolerance || left > origin + 14 * scale || step < 0.8 * scale) {
+                continue;
+            }
+            const auto previous_left = levels[entries.back().level].left;
+            if (row.directory_tree || !plausible_file_name(name) || starts_list_item(row.text) ||
+                row.bounds->right - left > 20 * scale) {
+                break;
+            }
+            auto level = std::find_if(levels.begin(), levels.end(), [&](const Level &known) {
+                return std::abs(left - known.left) <= tolerance;
+            });
+            const bool confirmed_icon = marked || (level != levels.end() && level->marker &&
+                has_icon_at(source, *row.bounds, *level->marker, scale));
+            if (!confirmed_icon && has_row_divider(source, *last.bounds, *row.bounds)) {
+                break;
+            }
+            const auto depth = static_cast<std::size_t>(level - levels.begin());
+            if (level == levels.end()) {
+                const auto indent = left - previous_left;
+                if (indent < 1.15 * scale || indent > 4.5 * scale || has_file_extension(tree_entry_name(last.text))) {
+                    break;
+                }
+                levels.push_back({left, marked ? row.tree_marker : std::nullopt});
+            } else {
+                if (level->left > previous_left + tolerance && has_file_extension(tree_entry_name(last.text))) {
+                    break;
+                }
+                if (marked && !level->marker) {
+                    level->marker = row.tree_marker;
+                }
+            }
+            shortest_step = std::min(shortest_step, step);
+            entries.push_back({&row, depth, confirmed_icon});
+        }
+
+        // A missing marker in a highlighted or crowded row can be checked in the established icon column.
+        const auto end = std::find_if(entries.begin(), entries.end(), [&](const Entry &entry) {
+            const auto &marker = levels[entry.level].marker;
+            if (entry.marked || !marker) {
+                return !entry.marked;
+            }
+            auto bounds = *entry.row->bounds;
+            if (tree_entry_name(entry.row->text) != trimmed(entry.row->text)) {
+                bounds.left = marker->text_left;
+            }
+            return !has_icon_at(source, bounds, *marker, scale);
+        });
+        const auto nested_files = std::count_if(entries.begin(), end, [](const Entry &entry) {
+            return entry.level > 0 && entry.marked && has_file_extension(tree_entry_name(entry.row->text));
+        });
+        if (end - entries.begin() < 4 || nested_files < 2) {
+            continue;
+        }
+        for (auto entry = entries.begin(); entry != end; ++entry) {
+            entry->row->directory_tree = tree_id;
+            entry->row->list_row = true;
+            entry->row->preserve = true;
+            entry->row->text = tree_entry_name(entry->row->text);
+        }
+        ++tree_id;
+    }
+}
+
 bool continues_block(const Row &previous, const Row &next, const RgbImage &source,
                      double typical_right, double typical_step) {
     if (!previous.bounds || !next.bounds || previous.rejoined || next.rejoined ||
@@ -488,7 +654,7 @@ std::size_t nearest_region(const std::vector<Region> &regions, const Row &entry)
     for (std::size_t index = 0; index < regions.size(); ++index) {
         const auto &last = regions[index].back();
         const auto &previous = last.bounds;
-        if (!previous) {
+        if (!previous || last.directory_tree) {
             continue;
         }
         const double line_height = std::max(height(*previous), height(row));
@@ -517,15 +683,30 @@ std::vector<std::vector<Block>> make_regions(const std::vector<OcrTextLine> &lin
         const bool blank = lines[index].text.find_first_not_of(whitespace) == std::string::npos;
         blank_lines_before[index + 1] = blank_lines_before[index] + blank;
     }
-    std::vector<Region> regions;
-    for (auto &line : make_rows(lines, baselines)) {
+    auto rows = make_rows(lines, baselines);
+    for (auto &line : rows) {
         for (auto &row : line) {
             row.script = translation_text::script(row.text);
             if (!starts_list_item(row.text)) {
                 row.marker = find_leading_marker(row, source, lines);
+                if (plausible_file_name(tree_entry_name(row.text))) {
+                    row.tree_marker = row.marker;
+                    if (!has_tree_marker(row)) {
+                        row.tree_marker = find_leading_marker(row, source, lines, 0.32);
+                    }
+                }
             }
+        }
+    }
+    classify_directory_trees(rows, source);
+    std::vector<Region> regions;
+    std::unordered_map<std::size_t, std::size_t> tree_regions;
+    for (auto &line : rows) {
+        for (auto &row : line) {
             auto index = regions.size();
-            if (row.bounds) {
+            if (row.directory_tree) {
+                index = tree_regions.emplace(*row.directory_tree, index).first->second;
+            } else if (row.bounds) {
                 index = nearest_region(regions, row);
             } else if (!regions.empty() && !regions.back().back().bounds) {
                 --index;
@@ -541,7 +722,9 @@ std::vector<std::vector<Block>> make_regions(const std::vector<OcrTextLine> &lin
     result.reserve(regions.size());
     const Row *previous = nullptr;
     for (auto &region : regions) {
-        classify_lists(region);
+        if (!region.front().directory_tree) {
+            classify_lists(region);
+        }
         std::vector<int> right_edges;
         for (const auto &row : region) {
             if (row.bounds && !row.list_row && !row.rejoined) {
@@ -564,12 +747,13 @@ std::vector<std::vector<Block>> make_regions(const std::vector<OcrTextLine> &lin
                 block.fragments.insert(block.fragments.end(), row.fragments.begin(), row.fragments.end());
             } else {
                 if (blanks == 0 && previous && previous->bounds && row.bounds &&
+                    (!row.directory_tree || row.directory_tree != previous->directory_tree) &&
                     has_paragraph_gap(*previous->bounds, *row.bounds) &&
                     !(starts_list_item(previous->text) && starts_list_item(row.text))) {
                     blanks = 1;
                 }
                 blocks.push_back({row.text, row.line_index, row.fragments, blanks,
-                                  row.list_row ? std::optional<int>(row.marker->gap_center) : std::nullopt,
+                                  row.list_row && row.marker ? std::optional<int>(row.marker->gap_center) : std::nullopt,
                                   row.preserve});
             }
             previous = &row;

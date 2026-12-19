@@ -212,6 +212,36 @@ void test_translation_layout() {
 
         recognition.text_lines.clear();
         std::fill(source.pixels.begin(), source.pixels.end(), background);
+        append("design", 50, 18, 95, true);
+        append(u8"设计", 350, 18, 65, true);
+        append("components", 86, 45, 100, true);
+        append(u8"组件", 380, 45, 65, true);
+        append("theme.json", 122, 72, 100, true);
+        append(u8"文档", 380, 72, 65, true);
+        append("layout.css", 122, 99, 102, true);
+        append("scripts", 50, 126, 76, true);
+        append("release", 86, 153, 70, true);
+        fill({31 * scale, 177 * scale, 245 * scale, 201 * scale});
+        // A short OCR box on a highlighted row can clip part of the icon.
+        append("archive", 50, 181, 77, true);
+        auto &highlighted = recognition.text_lines.back().fragments.front().geometry->bounds;
+        highlighted.top += 5 * scale;
+        highlighted.bottom -= 5 * scale;
+
+        const auto tree = blocks();
+        const std::array tree_names{"design", "components", "theme.json", "layout.css", "scripts", "release", "archive"};
+        expect(tree.size() == tree_names.size() + 3, "an indented tree swallowed another column or merged its nodes");
+        std::size_t entries = 0;
+        for (const auto &node : tree) {
+            if (node.preserved) {
+                expect(entries < tree_names.size() && node.translated == tree_names[entries++],
+                       "an indented entry changed spelling or reading order");
+            }
+        }
+        expect(entries == tree_names.size(), "indented menu rows were confused with directory entries");
+
+        recognition.text_lines.clear();
+        std::fill(source.pixels.begin(), source.pixels.end(), background);
         append(u8"1. 核对记录", 50, 18, 130, true, true);
         append(u8"2. 确认金额", 50, 45, 130, true);
         const auto numbered = blocks();
