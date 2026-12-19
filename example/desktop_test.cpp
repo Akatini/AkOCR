@@ -1316,8 +1316,9 @@ bool trigger_pin_action(QWidget &pin, const QString &action_name) {
 }
 
 void test_image_text_tool() {
+    const QColor background("#c1d8ea");
     QImage original(400, 250, QImage::Format_RGB32);
-    original.fill(Qt::white);
+    original.fill(background);
     const auto has_text_ink = [](const QImage &image, const QRect &area) {
         for (int y = area.top(); y <= area.bottom(); ++y) {
             for (int x = area.left(); x <= area.right(); ++x) {
@@ -1333,45 +1334,57 @@ void test_image_text_tool() {
         auto *tools = toolbar.findChild<QComboBox *>("annotationTools");
         expect(tools, "image editing has no tool picker");
         tools->setCurrentText(QStringLiteral("文本"));
-        auto *input = canvas.findChild<QLineEdit *>("imageTextInput");
-        expect(input && !input->isVisible() && input->parentWidget() == &canvas,
+        auto *frame = canvas.findChild<QWidget *>("imageTextFrame");
+        auto *input = frame ? frame->findChild<QPlainTextEdit *>("imageTextInput") : nullptr;
+        expect(input && !frame->isVisible() && frame->parentWidget() == &canvas,
                "the text field did not wait for a click in the canvas");
         return input;
     };
-    const auto expect_visible_text = [&has_text_ink](QLineEdit &input) {
+    const auto expect_visible_text = [&](QWidget &canvas, QPlainTextEdit &input) {
         expect(input.updatesEnabled(), "the inline input inherited disabled updates");
-        QImage frame;
-        if (input.isWindow() && QApplication::platformName() == "windows") {
-            // Sample the composed pin. Grabbing a widget can repaint it even when no update reached the screen.
+        const auto *viewport = input.viewport();
+        const auto global = viewport->mapToGlobal(QPoint());
+        QImage pixels;
+        if (input.window() != canvas.window() && QApplication::platformName() == "windows") {
+            // Sample the composed pin instead of forcing a paint with a widget grab.
             QEventLoop settle;
             QTimer::singleShot(50, &settle, &QEventLoop::quit);
             settle.exec();
             auto *screen = input.screen();
-            const auto origin = input.mapToGlobal(QPoint()) - screen->geometry().topLeft();
-            frame = screen->grabWindow(0, origin.x(), origin.y(), input.width(), input.height()).toImage();
+            const auto origin = global - screen->geometry().topLeft();
+            pixels = screen->grabWindow(0, origin.x(), origin.y(), viewport->width(), viewport->height()).toImage();
         } else {
-            frame = input.grab().toImage();
+            const auto frame = canvas.grab();
+            const auto ratio = frame.devicePixelRatio();
+            pixels = frame.toImage().copy(QRect(canvas.mapFromGlobal(global) * ratio, (QSizeF(viewport->size()) * ratio).toSize()));
         }
-        expect(!frame.isNull() && has_text_ink(frame, frame.rect()),
+        expect(!pixels.isNull() && has_text_ink(pixels, pixels.rect()),
                "the inline input did not show text before confirmation");
+        int original_pixels = 0;
+        for (int y = 0; y < pixels.height(); ++y) {
+            for (int x = 0; x < pixels.width(); ++x) {
+                original_pixels += pixels.pixelColor(x, y) == background;
+            }
+        }
+        expect(original_pixels > pixels.width() * pixels.height() / 4, "the input filled the background behind the text");
     };
-    const auto type_text = [&expect_visible_text](QWidget &canvas, QLineEdit &input, QPoint point, const QString &text) {
+    const auto type_text = [&expect_visible_text](QWidget &canvas, QPlainTextEdit &input, QPoint point, const QString &text) {
         drag_widget(canvas, point, point);
         QApplication::processEvents();
         expect(input.isVisible() && input.window()->focusWidget() == &input,
                "clicking the canvas did not focus text input");
-        const auto offset = input.mapToGlobal(QPoint()) - canvas.mapToGlobal(point);
-        expect(qAbs(offset.x()) <= 4 && qAbs(offset.y()) <= 4, "text input did not open at the click position");
+        const auto offset = input.parentWidget()->mapToGlobal(QPoint()) - canvas.mapToGlobal(point);
+        expect(qAbs(offset.x()) <= 6 && qAbs(offset.y()) <= 6, "text input did not open at the click position");
         QInputMethodEvent preedit(QStringLiteral("zhong"), {});
         QApplication::sendEvent(&input, &preedit);
-        expect(input.text().isEmpty(), "IME composition committed before confirmation");
-        expect_visible_text(input);
+        expect(input.toPlainText().isEmpty(), "IME composition committed before confirmation");
+        expect_visible_text(canvas, input);
 
         QInputMethodEvent entry;
         entry.setCommitString(text);
         QApplication::sendEvent(&input, &entry);
-        expect(input.text() == text, "the text field did not accept mixed-script input");
-        expect_visible_text(input);
+        expect(input.toPlainText() == text, "the text field did not accept mixed-script input");
+        expect_visible_text(canvas, input);
     };
     const auto scroll = [](QWidget &target, QPoint point, int delta) {
         QWheelEvent event(point, target.mapToGlobal(point), QPoint(), QPoint(0, delta), Qt::NoButton,
@@ -1406,29 +1419,53 @@ void test_image_text_tool() {
         scroll(*input, input->rect().center(), -120);
         expect(font_size->value() == original_size && input->font().pixelSize() < enlarged_font && input->isVisible(),
                "scrolling the input did not resize the active text");
+
         QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
         QApplication::sendEvent(input, &enter);
-        expect(!input->isVisible(), "Enter did not finish the text label");
-        panel_button(editor, QStringLiteral("撤销"))->click();
-        panel_button(editor, QStringLiteral("复制"))->click();
-        expect(!has_text_ink(QApplication::clipboard()->image(), original.rect()), "undo left text in the picture");
-        panel_button(editor, QStringLiteral("重做"))->click();
+        expect(input->isVisible() && input->toPlainText() == QStringLiteral("说明 Guide\n"),
+               "Enter did not start a new line in the active draft");
+        input->insertPlainText(QStringLiteral("第二行"));
+        auto &frame = *input->parentWidget();
+        const auto origin = frame.mapToGlobal(QPoint());
+        const QPoint edge(2, frame.height() / 2);
+        const QPoint move(24, 16);
+        drag_widget(frame, edge, edge + move);
+        expect(frame.mapToGlobal(QPoint()) == origin + move, "dragging an edge did not move the text frame");
+
+        const auto moved = frame.mapToGlobal(QPoint());
+        const QPoint corner = frame.rect().bottomRight() - QPoint(2, 2);
+        drag_widget(frame, corner, corner + QPoint(25, 20));
+        expect(font_size->value() > original_size && frame.mapToGlobal(QPoint()) == moved &&
+               input->toPlainText() == QStringLiteral("说明 Guide\n第二行"),
+               "dragging a corner did not enlarge the entire draft around the opposite corner");
+        expect_visible_text(*canvas, *input);
+
+        editor.activateWindow();
+        font_size->setFocus(Qt::MouseFocusReason);
+        QApplication::processEvents();
+        expect(!frame.isVisible(), "moving focus away did not commit the multiline label");
         auto *copy = panel_button(editor, QStringLiteral("复制"));
         copy->click();
-        const auto before_resize = QApplication::clipboard()->image();
-        scroll(*canvas, at(48, 54), 480);
-        copy->click();
-        expect(QApplication::clipboard()->image() != before_resize, "scrolling over a confirmed label did not resize it");
+        const auto committed = QApplication::clipboard()->image();
+        expect(has_text_ink(committed, QRect(53, 62, 155, 37)) && has_text_ink(committed, QRect(53, 106, 140, 39)),
+               "the two lines were not exported at the moved position");
         panel_button(editor, QStringLiteral("撤销"))->click();
         copy->click();
-        expect(QApplication::clipboard()->image() == before_resize, "undo did not restore the original text size");
+        expect(!has_text_ink(QApplication::clipboard()->image(), original.rect()), "undo did not remove the entire text object");
+        panel_button(editor, QStringLiteral("重做"))->click();
+        copy->click();
+        expect(QApplication::clipboard()->image() == committed, "redo did not restore both lines and their geometry");
+        scroll(*canvas, at(75, 75), 480);
+        copy->click();
+        expect(QApplication::clipboard()->image() != committed, "scrolling over a confirmed label did not resize it");
+        panel_button(editor, QStringLiteral("撤销"))->click();
+
         font->setCurrentText(QStringLiteral("Arial"));
         font_size->setValue(46);
-        type_text(*canvas, *input, at(215, 125), QStringLiteral("Title"));
+        type_text(*canvas, *input, at(215, 165), QStringLiteral("Title"));
         panel_button(editor, QStringLiteral("完成编辑"))->click();
-        expect(result.size() == original.size() && has_text_ink(result, QRect(32, 44, 150, 40)) &&
-               has_text_ink(result, QRect(210, 125, 160, 55)) && !has_text_ink(result, QRect(0, 0, 400, 40)),
-               "restored and pending text did not export at the chosen image coordinates");
+        expect(result.size() == original.size() && has_text_ink(result, QRect(53, 62, 150, 40)) &&
+               has_text_ink(result, QRect(210, 165, 160, 55)), "finishing did not export both text objects");
     }
 
     {
@@ -1445,6 +1482,8 @@ void test_image_text_tool() {
         expect(canvas, "the screenshot editor did not open");
         auto *input = select_text(*editor, *canvas);
         type_text(*canvas, *input, {30, 45}, QStringLiteral("文本 OCR"));
+        drag_widget(*canvas, {280, 140}, {280, 140});
+        expect(!input->isVisible(), "clicking outside the text frame did not commit the draft");
         panel_button(*editor, QStringLiteral("完成编辑"))->click();
         expect(has_text_ink(panel->image(), QRect(29, 44, 150, 50)), "the screenshot crop did not receive the text");
     }
@@ -1460,14 +1499,22 @@ void test_image_text_tool() {
         const int text_size = input->font().pixelSize();
         scroll(*input, input->rect().center(), 240);
         expect(input->font().pixelSize() > text_size, "scrolling the pinned input did not enlarge the text");
-        expect_visible_text(*input);
+        expect_visible_text(*canvas, *input);
+
+        auto &box = *input->parentWidget();
         if (QApplication::platformName() == "windows") {
-            const auto handle = reinterpret_cast<HWND>(input->winId());
-            RECT frame{};
-            expect(GetWindowRect(handle, &frame) &&
-                   WindowFromPoint({(frame.left + frame.right) / 2, (frame.top + frame.bottom) / 2}) == handle,
-                   "the input surface was not visible above the pin");
+            const auto handle = reinterpret_cast<HWND>(box.winId());
+            RECT native{};
+            expect(GetWindowRect(handle, &native) &&
+                   WindowFromPoint({(native.left + native.right) / 2, native.top + qRound(2 * box.devicePixelRatioF())}) == handle,
+                   "the transparent pin frame did not receive clicks on its border");
         }
+        const auto before = box.mapToGlobal(box.rect().bottomRight());
+        const auto before_font = input->font().pixelSize();
+        drag_widget(box, {2, 2}, {-15, -12});
+        const auto fixed_corner = box.mapToGlobal(box.rect().bottomRight());
+        expect(input->font().pixelSize() > before_font && (fixed_corner - before).manhattanLength() <= 2 &&
+               input->isVisible(), "the top-left handle did not resize the text around the lower-right corner");
         panel_button(*toolbar, QStringLiteral("完成编辑"))->click();
         const auto frame = pin->grab().toImage();
         expect(has_text_ink(frame, frame.rect()), "the pin did not show committed text");
@@ -2844,7 +2891,7 @@ int main(int argc, char **argv) try {
     }
     if (args.size() == 2 && args[1] == "--image-text") {
         test_image_text_tool();
-        out << "PASS: inline text input, wheel resizing and export in the image editor, capture and pin\n";
+        out << "PASS: transparent multiline text, frame transforms, focus commit, history and pin export\n";
         return 0;
     }
     if (args.size() == 2 && args[1] == "--pin-zoom") {
