@@ -1,7 +1,7 @@
 #pragma once
 
 #include <QImage>
-#include <QWidget>
+#include "desktop_toolbar.h"
 #include <array>
 
 class QLabel;
@@ -9,7 +9,7 @@ class QPushButton;
 struct TaskAvailability;
 enum class DesktopTask;
 
-class CapturePanel final : public QWidget {
+class CapturePanel final : public DesktopToolbar {
     Q_OBJECT
 
 public:
@@ -38,4 +38,4 @@ private:
     std::array<QString, 3> task_hints_;
 };
 
-void position_capture_toolbar(QWidget &toolbar, const QRect &area);
+void position_capture_toolbar(DesktopToolbar &toolbar, const QRect &area);

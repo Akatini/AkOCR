@@ -4,6 +4,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QFont>
 #include <QLabel>
 #include <QPainter>
 #include <QVBoxLayout>
@@ -31,6 +32,9 @@ CaptureColorPicker::CaptureColorPicker(CaptureColorFormat format, QWidget *paren
                   "QLabel#capturePickerHint { color: #c2cedf; font-size: 11px; }");
     coordinates_label_->setObjectName("capturePickerCoordinates");
     color_label_->setObjectName("capturePickerColor");
+    const QFont numbers(QStringLiteral("Consolas"));
+    coordinates_label_->setFont(numbers);
+    color_label_->setFont(numbers);
     auto *hint = new QLabel(tr("方向键微调 · C 复制颜色值"), this);
     hint->setObjectName("capturePickerHint");
     auto *layout = new QVBoxLayout(this);
@@ -64,20 +68,29 @@ void CaptureColorPicker::show_sample(QImage magnified, const QPoint &coordinates
     const int below = cursor.y() + gap;
     const bool fits_right = right + width() <= bounds.width();
     const bool fits_below = below + height() <= bounds.height();
-    QPoint position(fits_right ? right : left, fits_below ? below : above);
+    const auto clamp = [&](QPoint point) {
+        return QPoint(qBound(0, point.x(), qMax(0, bounds.width() - width())),
+                      qBound(0, point.y(), qMax(0, bounds.height() - height())));
+    };
+    const int preferred_x = fits_right ? right : left;
+    const int alternate_x = fits_right ? left : right;
+    const int preferred_y = fits_below ? below : above;
+    const int alternate_y = fits_below ? above : below;
+    auto position = clamp({preferred_x, preferred_y});
     if (QRect(position, size()).intersects(toolbar)) {
-        for (const QPoint alternate : {QPoint(position.x(), fits_below ? above : below),
-                                       QPoint(fits_right ? left : right, position.y()),
-                                       QPoint(fits_right ? left : right, fits_below ? above : below)}) {
-            const QRect candidate(alternate, size());
-            if (bounds.contains(candidate) && !candidate.intersects(toolbar)) {
-                position = alternate;
+        for (const QPoint candidate : {QPoint(preferred_x, alternate_y), QPoint(alternate_x, preferred_y),
+                                       QPoint(alternate_x, alternate_y),
+                                       QPoint(preferred_x, toolbar.top() - height() - 4),
+                                       QPoint(preferred_x, toolbar.bottom() + 5)}) {
+            const auto adjusted = clamp(candidate);
+            const QRect area(adjusted, size());
+            if (!area.contains(cursor) && !area.intersects(toolbar)) {
+                position = adjusted;
                 break;
             }
         }
     }
-    move(qBound(0, position.x(), qMax(0, bounds.width() - width())),
-         qBound(0, position.y(), qMax(0, bounds.height() - height())));
+    move(position);
     show();
     update();
 }
@@ -89,8 +102,8 @@ void CaptureColorPicker::copy_color() const {
 void CaptureColorPicker::paintEvent(QPaintEvent *) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QColor("#56667d"));
-    painter.setBrush(QColor("#202c3d"));
+    painter.setPen(QColor("#56617b"));
+    painter.setBrush(QColor("#252f46"));
     painter.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 8, 8);
 
     painter.fillRect(preview, QColor("#35435a"));

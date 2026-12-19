@@ -293,7 +293,7 @@ void drag_widget(QWidget &widget, const QPoint &from, const QPoint &to) {
 
 QPushButton *panel_button(QWidget &panel, const QString &label) {
     for (auto *button : panel.findChildren<QPushButton *>()) {
-        if (button->text() == label) {
+        if (button->text() == label || button->accessibleName() == label) {
             return button;
         }
     }
@@ -696,6 +696,42 @@ void test_capture_multiple_screens() {
     expect(expect_hidden(), "Escape did not close every display's capture overlay");
 }
 
+void test_compact_capture_toolbar() {
+    QImage screenshot(310, 360, QImage::Format_RGB32);
+    screenshot.fill(Qt::white);
+    CaptureOverlay overlay(*QApplication::primaryScreen(), screenshot, CaptureColorFormat::rgb);
+    overlay.setAttribute(Qt::WA_DeleteOnClose, false);
+    overlay.resize(screenshot.size());
+    overlay.show();
+    drag_widget(overlay, {34, 25}, {267, 200});
+    auto *panel = overlay.findChild<CapturePanel *>();
+    expect(panel && overlay.rect().contains(panel->geometry()), "the grouped capture toolbar extended off the display");
+    const auto row = [](QWidget &toolbar, const QString &label) {
+        return panel_button(toolbar, label)->mapTo(&toolbar, QPoint()).y();
+    };
+    expect(row(*panel, QStringLiteral("编辑")) == row(*panel, QStringLiteral("贴图")) &&
+           row(*panel, QStringLiteral("识别")) == row(*panel, QStringLiteral("译图")) &&
+           row(*panel, QStringLiteral("识别")) > row(*panel, QStringLiteral("贴图")),
+           "the capture toolbar broke up a group while wrapping");
+    const QPoint point(243, 145);
+    QMouseEvent move(QEvent::MouseMove, point, overlay.mapToGlobal(point), Qt::NoButton,
+                     Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&overlay, &move);
+    auto *picker = overlay.findChild<QWidget *>("captureColorPicker");
+    expect(picker && picker->isVisible() && !picker->geometry().intersects(panel->geometry()),
+           "the color sampler covered the toolbar after wrapping");
+
+    panel_button(*panel, QStringLiteral("编辑"))->click();
+    auto *toolbar = overlay.findChild<QWidget *>("captureAnnotationToolbar");
+    expect(toolbar && overlay.rect().contains(toolbar->geometry()), "the editor toolbar extended off the display");
+    auto *text = panel_button(*toolbar, QStringLiteral("文本"));
+    text->click();
+    expect(text->isChecked() && !panel_button(*toolbar, QStringLiteral("画笔"))->isChecked() &&
+           toolbar->findChild<QComboBox *>("imageTextFont")->isVisible() &&
+           !toolbar->findChild<QSlider *>("annotationWidth")->isVisible() &&
+           overlay.rect().contains(toolbar->geometry()), "switching to text clipped the compact toolbar");
+}
+
 void test_capture_annotation() {
     QImage screenshot(1280, 720, QImage::Format_RGB32);
     screenshot.setDevicePixelRatio(2);
@@ -728,7 +764,7 @@ void test_capture_annotation() {
     const QPoint edge_samples[] = {{center.x(), selection.top() + 1}, {center.x(), selection.bottom() - 1},
                                    {selection.left() + 1, center.y()}, {selection.right() - 1, center.y()}};
     for (const auto &point : edge_samples) {
-        expect(overlay_pixels.pixelColor(point * overlay_frame.devicePixelRatio()) == QColor("#58a5ff"),
+        expect(overlay_pixels.pixelColor(point * overlay_frame.devicePixelRatio()) == QColor("#7788fd"),
                "the annotation canvas covered one side of the blue selection border");
         expect(overlay.childAt(point) == canvas, "the blue selection border blocked drawing near the edge");
     }
@@ -738,7 +774,7 @@ void test_capture_annotation() {
     const auto toolbar_pixels = rendered_toolbar.toImage();
     const auto ratio = rendered_toolbar.devicePixelRatio();
     for (auto *label : toolbar->findChildren<QLabel *>()) {
-        const auto frame = toolbar_pixels.copy(QRect(label->pos() * ratio, (QSizeF(label->size()) * ratio).toSize()));
+        const auto frame = toolbar_pixels.copy(QRect(label->mapTo(toolbar, QPoint()) * ratio, (QSizeF(label->size()) * ratio).toSize()));
         int darkest = 255;
         int lightest = 0;
         for (int y = 0; y < frame.height(); ++y) {
@@ -1100,8 +1136,7 @@ void test_annotation_width() {
     auto *editor = QApplication::activeModalWidget();
     auto *canvas = editor ? editor->findChild<QWidget *>("annotationCanvas") : nullptr;
     auto *slider = editor ? editor->findChild<QSlider *>("annotationWidth") : nullptr;
-    auto *tools = editor ? editor->findChild<QComboBox *>() : nullptr;
-    expect(canvas && slider && tools && slider->value() == 3, "the annotation line width control is missing");
+    expect(canvas && slider && slider->value() == 3, "the annotation line width control is missing");
 
     const auto fitted = image.size().scaled(canvas->size(), Qt::KeepAspectRatio);
     const QRectF area(QPointF((canvas->width() - fitted.width()) / 2.0, (canvas->height() - fitted.height()) / 2.0), fitted);
@@ -1150,14 +1185,14 @@ void test_annotation_width() {
     slider->setValue(11);
     draw(point(0.15, 0.15), point(0.65, 0.15));
 
-    tools->setCurrentText(QStringLiteral("矩形"));
+    panel_button(*editor, QStringLiteral("矩形"))->click();
     slider->setValue(5);
     draw(point(0.20, 0.30), point(0.65, 0.55));
     const auto rectangle_edge = point(0.40, 0.30);
     scroll(rectangle_edge, 360);
     expect(slider->value() == 8, "wheel did not resize the drawn rectangle");
 
-    tools->setCurrentText(QStringLiteral("箭头"));
+    panel_button(*editor, QStringLiteral("箭头"))->click();
     slider->setValue(3);
     draw(point(0.15, 0.75), point(0.85, 0.75));
     const auto arrow_line = point(0.40, 0.75);
@@ -1173,14 +1208,14 @@ void test_annotation_width() {
     expect(slider->value() == 3, "clicking an existing arrow did not restore its own width");
     scroll(arrow_line, 720);
     expect(slider->value() == 9, "wheel did not resize the selected arrow");
-    tools->setCurrentText(QStringLiteral("画笔"));
+    panel_button(*editor, QStringLiteral("画笔"))->click();
     draw(arrow_line, arrow_line);
     expect(slider->value() == 9, "the selected shape did not expose its own width in pen mode");
     const auto blank = point(0.86, 0.88);
     draw(blank, blank);
     expect(slider->value() == 3, "clicking an empty area did not restore the current brush width");
 
-    tools->setCurrentText(QStringLiteral("橡皮擦"));
+    panel_button(*editor, QStringLiteral("橡皮擦"))->click();
     expect(slider->value() > 3, "the eraser did not use its own width");
     slider->setValue(30);
     const auto eraser_diameter = cursor_diameter(Qt::transparent);
@@ -1230,8 +1265,7 @@ void test_annotation_handles() {
     open_annotation_window(image, &parent, [&](QImage result) { exported = std::move(result); });
     auto *editor = QApplication::activeModalWidget();
     auto *canvas = editor ? editor->findChild<QWidget *>("annotationCanvas") : nullptr;
-    auto *tools = editor ? editor->findChild<QComboBox *>() : nullptr;
-    expect(canvas && tools, "cannot open the shape editor");
+    expect(canvas, "cannot open the shape editor");
     editor->activateWindow();
     QApplication::processEvents();
     auto *redo = panel_button(*editor, QStringLiteral("重做"));
@@ -1250,7 +1284,7 @@ void test_annotation_handles() {
     };
     const auto frame = [&] { return canvas->grab().toImage(); };
 
-    tools->setCurrentText(QStringLiteral("箭头"));
+    panel_button(*editor, QStringLiteral("箭头"))->click();
     const auto start = point(0.18, 0.26);
     const auto end = point(0.58, 0.26);
     drag(start, end);
@@ -1276,7 +1310,7 @@ void test_annotation_handles() {
     press_key(Qt::Key_Y);
     expect(frame() == translated_arrow, "redo did not restore the arrow body drag");
 
-    tools->setCurrentText(QStringLiteral("矩形"));
+    panel_button(*editor, QStringLiteral("矩形"))->click();
     const auto arrow_only = frame();
     drag(point(0.30, 0.58), point(0.63, 0.82));
     const auto initial_rectangle = frame();
@@ -1378,9 +1412,9 @@ void test_image_text_tool() {
         return false;
     };
     const auto select_text = [](QWidget &toolbar, QWidget &canvas) {
-        auto *tools = toolbar.findChild<QComboBox *>("annotationTools");
-        expect(tools, "image editing has no tool picker");
-        tools->setCurrentText(QStringLiteral("文本"));
+        auto *tool = panel_button(toolbar, QStringLiteral("文本"));
+        tool->click();
+        expect(tool->isChecked(), "the text tool button was not selected");
         auto *frame = canvas.findChild<QWidget *>("imageTextFrame");
         auto *input = frame ? frame->findChild<QPlainTextEdit *>("imageTextInput") : nullptr;
         expect(input && !frame->isVisible() && frame->parentWidget() == &canvas,
@@ -1829,9 +1863,7 @@ void test_pinned_image_annotation(bool verify_screen = false) {
     check_pixel(Qt::white);
     panel_button(*toolbar, QStringLiteral("重做"))->click();
     check_pixel(ink);
-    auto *tools = toolbar->findChild<QComboBox *>();
-    expect(tools, "the pin has no annotation tools");
-    tools->setCurrentText(QStringLiteral("橡皮擦"));
+    panel_button(*toolbar, QStringLiteral("橡皮擦"))->click();
     const QPoint eraser_point(sample - content.topLeft());
     drag_widget(*canvas, eraser_point, eraser_point);
     check_pixel(Qt::white);
@@ -2861,15 +2893,14 @@ void capture_readme_screens(const QString &project_path) {
         auto *canvas = editor->findChild<QWidget *>("annotationCanvas");
         auto *toolbar = editor->findChild<QWidget *>("captureAnnotationToolbar");
         expect(canvas && toolbar, "the capture demo annotation controls are missing");
-        auto *tools = toolbar->findChild<QComboBox *>();
-        auto *width = toolbar->findChild<QSlider *>("annotationWidth");
-        expect(tools && width, "the capture demo tool picker is missing");
-        tools->setCurrentText(QStringLiteral("矩形"));
+            auto *width = toolbar->findChild<QSlider *>("annotationWidth");
+        expect(width, "the capture demo width control is missing");
+        panel_button(*toolbar, QStringLiteral("矩形"))->click();
         width->setValue(3);
         drag_widget(*canvas, {28, 174}, {333, 218});
-        tools->setCurrentText(QStringLiteral("箭头"));
+        panel_button(*toolbar, QStringLiteral("箭头"))->click();
         drag_widget(*canvas, {440, 151}, {350, 195});
-        tools->setCurrentText(QStringLiteral("画笔"));
+        panel_button(*toolbar, QStringLiteral("画笔"))->click();
         QApplication::processEvents();
         expect(overlay.grab().save(media.filePath("capture-annotation.png")), "could not save the capture demo");
     }
@@ -2954,6 +2985,16 @@ int main(int argc, char **argv) try {
         out << "PASS: pin zoom, dragging and inline annotation on " << app.platformName() << '\n';
         return 0;
     }
+    if (args.size() == 2 && args[1] == "--capture-tools") {
+        test_capture();
+        test_compact_capture_toolbar();
+        test_capture_annotation();
+        test_annotation_width();
+        test_annotation_handles();
+        test_translated_result_annotation();
+        out << "PASS: capture actions, editing and shape controls\n";
+        return 0;
+    }
     if (args.size() == 2 && args[1] == "--capture-pointer") {
         test_capture_pointer_keys();
         out << "PASS: screenshot arrow keys move and sample a physical pixel on every screen\n";
@@ -2980,6 +3021,7 @@ int main(int argc, char **argv) try {
     test_capture_color_picker();
     test_capture_multiple_screens();
     test_capture_pointer_keys();
+    test_compact_capture_toolbar();
     test_capture_annotation();
     test_image_selection();
     test_annotation_width();
