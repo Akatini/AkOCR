@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QImage>
+#include <QList>
 #include <QWidget>
 
 class QScreen;
@@ -13,7 +14,8 @@ class CaptureOverlay final : public QWidget {
     Q_OBJECT
 
 public:
-    CaptureOverlay(QScreen &screen, QImage screenshot, CaptureColorFormat color_format);
+    CaptureOverlay(QScreen &screen, QImage screenshot, CaptureColorFormat color_format,
+                   const QList<QRect> &window_frames = {});
     void clear_selection();
     bool copy_color() const;
 
@@ -36,10 +38,12 @@ private:
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
 
-    enum class Drag { none, select, resize, move };
+    enum class Drag { none, window, select, resize, move };
     Qt::Edges resize_edges_at(const QPoint &position) const;
     void update_cursor(const QPoint &position);
     void update_selection(const QPoint &position);
+    void update_window_preview(const QPointF &position);
+    QRect logical_area(const QRect &pixels) const;
     void update_color_picker(const QPointF &position);
     QPoint capture_pixel(const QPointF &position) const;
     QRect selection_pixels() const;
@@ -48,6 +52,9 @@ private:
 
     QImage screenshot_;
     QImage annotated_screenshot_;
+    QList<QRect> window_frames_;
+    QRect window_preview_pixels_;
+    QRect window_selection_pixels_;
     QRect selection_;
     QRect previous_selection_;
     QPoint anchor_;

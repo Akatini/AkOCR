@@ -10,6 +10,7 @@
 #include "task_availability.h"
 
 #include <QtCore/qt_windows.h>
+#include <dwmapi.h>
 #include <QApplication>
 #include <QCursor>
 #include <QDialog>
@@ -18,9 +19,42 @@
 #include <QTimer>
 #include <QWindow>
 
+#include <string_view>
 #include <utility>
 
 namespace {
+
+BOOL CALLBACK collect_capture_window(HWND window, LPARAM context) {
+    if (!IsWindowVisible(window) || IsIconic(window) || window == GetShellWindow()) {
+        return TRUE;
+    }
+    const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    if ((style & WS_EX_TRANSPARENT) ||
+        ((style & WS_EX_TOOLWINDOW) && (style & WS_EX_NOACTIVATE))) {
+        return TRUE;
+    }
+    wchar_t name[64]{};
+    GetClassNameW(window, name, 64);
+    const std::wstring_view window_class(name);
+    if (window_class == L"Progman" || window_class == L"WorkerW" ||
+        window_class == L"Shell_TrayWnd" || window_class == L"Shell_SecondaryTrayWnd") {
+        return TRUE;
+    }
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) {
+        return TRUE;
+    }
+    RECT frame{};
+    if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))) &&
+        !GetWindowRect(window, &frame)) {
+        return TRUE;
+    }
+    if (frame.right > frame.left && frame.bottom > frame.top) {
+        auto &frames = *reinterpret_cast<QList<QRect> *>(context);
+        frames.append(QRect(frame.left, frame.top, frame.right - frame.left, frame.bottom - frame.top));
+    }
+    return TRUE;
+}
 
 // Raw Input reports both sides of Ctrl and Alt under the same virtual key.
 unsigned int chord_virtual_key(const RAWKEYBOARD &key) {
@@ -193,13 +227,15 @@ void DesktopApp::capture() {
             return;
         }
         const auto color_format = DesktopSettings::load().capture_color_format;
+        QList<QRect> window_frames;
+        EnumWindows(collect_capture_window, reinterpret_cast<LPARAM>(&window_frames));
         // Grab all screens before any overlay can appear in a screenshot.
         for (auto *screen : QGuiApplication::screens()) {
             auto screenshot = screen->grabWindow(0).toImage();
             if (screenshot.isNull()) {
                 continue;
             }
-            auto *overlay = new CaptureOverlay(*screen, std::move(screenshot), color_format);
+            auto *overlay = new CaptureOverlay(*screen, std::move(screenshot), color_format, window_frames);
             capture_overlays_.append(overlay);
             connect(overlay, &CaptureOverlay::dismissed, this, [this, overlay] {
                 if (capture_overlays_.contains(overlay)) {

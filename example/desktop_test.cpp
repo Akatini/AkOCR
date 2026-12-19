@@ -383,6 +383,107 @@ void test_capture() {
     expect(!overlay.isVisible(), "Escape did not dismiss the selection and toolbar");
 }
 
+void test_capture_window_selection() {
+    auto *screen = QApplication::primaryScreen();
+    QImage screenshot(1200, 760, QImage::Format_RGB32);
+    screenshot.setDevicePixelRatio(2);
+    screenshot.fill(Qt::white);
+    const QRect front(81, 61, 407, 301);
+    const QRect back(280, 140, 400, 300);
+    const QRect partly_outside(-45, 380, 241, 255);
+    screenshot.setPixelColor(front.topLeft(), Qt::red);
+    const auto origin = screen->geometry().topLeft();
+    CaptureOverlay overlay(*screen, screenshot, CaptureColorFormat::rgb,
+                           {front.translated(origin), back.translated(origin), partly_outside.translated(origin)});
+    overlay.setAttribute(Qt::WA_DeleteOnClose, false);
+    overlay.resize(600, 380);
+    overlay.show();
+
+    const auto hover = [&](const QPoint &point) {
+        QMouseEvent event(QEvent::MouseMove, point, overlay.mapToGlobal(point),
+                         Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&overlay, &event);
+    };
+    const auto preview_pixel = [&](const QPoint &point) {
+        const auto frame = overlay.grab();
+        return frame.toImage().pixelColor(point * frame.devicePixelRatio());
+    };
+    const QPoint overlap(155, 105);
+    hover(overlap);
+    expect(preview_pixel({55, 55}) == QColor(Qt::white) && preview_pixel({315, 95}) != QColor(Qt::white),
+           "hover did not highlight the front window in an overlap");
+    expect(!overlay.findChild<CapturePanel *>(), "hovering committed a crop");
+    hover({315, 95});
+    expect(preview_pixel({315, 95}) == QColor(Qt::white) && preview_pixel({55, 55}) != QColor(Qt::white),
+           "hover did not switch to the other window");
+    hover({550, 350});
+    expect(preview_pixel({315, 95}) != QColor(Qt::white), "hover on the desktop left a stale preview");
+
+    drag_widget(overlay, overlap, overlap + QPoint(1, 1));
+    auto *panel = overlay.findChild<CapturePanel *>();
+    const auto expect_crop = [&](const QRect &area) {
+        auto expected = screenshot.copy(area);
+        expected.setDevicePixelRatio(1);
+        expect(panel && panel->isVisible() && panel->image() == expected, "window selection cropped the wrong pixels");
+    };
+    expect_crop(front);
+    drag_widget(overlay, overlap, overlap);
+    expect_crop(front);
+    drag_widget(overlay, {80, 30}, {80, 42});
+    expect_crop(QRect(80, 84, 408, 278));
+
+    overlay.clear_selection();
+    drag_widget(overlay, overlap, {219, 149});
+    expect_crop(QRect(310, 210, 130, 90));
+
+    overlay.clear_selection();
+    drag_widget(overlay, {45, 235}, {45, 235});
+    expect_crop(partly_outside.intersected(screenshot.rect()));
+    overlay.clear_selection();
+    drag_widget(overlay, {550, 350}, {550, 350});
+    expect(!panel->isVisible(), "clicking the desktop created a selection");
+}
+
+void test_capture_native_windows() {
+    if (QApplication::platformName() != "windows") {
+        return;
+    }
+    DesktopApp desktop;
+    for (auto *screen : QApplication::screens()) {
+        QWidget window(nullptr, Qt::Window | Qt::WindowStaysOnTopHint);
+        window.setWindowTitle("Capture window fixture");
+        window.setScreen(screen);
+        window.setGeometry(QRect(screen->geometry().topLeft() + QPoint(65, 95), QSize(320, 190)));
+        window.show();
+        window.raise();
+        QApplication::processEvents();
+        DwmFlush();
+        RECT frame{};
+        const auto handle = reinterpret_cast<HWND>(window.winId());
+        expect(SUCCEEDED(DwmGetWindowAttribute(handle, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))),
+               "could not read the fixture's visible Windows frame");
+
+        desktop.capture();
+        QApplication::processEvents();
+        CaptureOverlay *overlay = nullptr;
+        for (auto *top_level : QApplication::topLevelWidgets()) {
+            if (auto *candidate = qobject_cast<CaptureOverlay *>(top_level);
+                candidate && candidate->isVisible() && candidate->screen() == screen) {
+                overlay = candidate;
+                break;
+            }
+        }
+        expect(overlay, "the fixture screen did not start a capture");
+        const auto position = overlay->mapFromGlobal(window.geometry().center());
+        drag_widget(*overlay, position, position);
+        const auto *panel = overlay->findChild<CapturePanel *>();
+        const QSize expected(frame.right - frame.left, frame.bottom - frame.top);
+        expect(panel && panel->image().size() == expected, "native capture did not crop to the visible window frame");
+        overlay->close();
+        QApplication::processEvents();
+    }
+}
+
 void test_capture_color_picker() {
     auto *screen = QApplication::primaryScreen();
     expect(screen, "the color picker test needs a screen");
@@ -2504,6 +2605,13 @@ int main(int argc, char **argv) try {
         out << "PASS: pin zoom, dragging and inline annotation on " << app.platformName() << '\n';
         return 0;
     }
+    if (args.size() == 2 && args[1] == "--capture-window") {
+        test_capture_window_selection();
+        test_capture_native_windows();
+        out << "PASS: window hover, click, manual drag and native window frames on "
+            << QApplication::screens().size() << " screens\n";
+        return 0;
+    }
     if (args.size() == 2 && args[1] == "--translation-layout") {
         test_translation_layout();
         test_translation_protects_leading_graphic();
@@ -2513,6 +2621,8 @@ int main(int argc, char **argv) try {
         return 0;
     }
     test_capture();
+    test_capture_window_selection();
+    test_capture_native_windows();
     test_capture_color_picker();
     test_capture_multiple_screens();
     test_capture_annotation();

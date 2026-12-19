@@ -4,6 +4,7 @@
 #include "capture_panel.h"
 #include "image_windows.h"
 
+#include <QApplication>
 #include <QCloseEvent>
 #include <QCursor>
 #include <QKeyEvent>
@@ -22,9 +23,11 @@ constexpr int minimum_size = 3;
 
 } // namespace
 
-CaptureOverlay::CaptureOverlay(QScreen &screen, QImage screenshot, CaptureColorFormat color_format)
+CaptureOverlay::CaptureOverlay(QScreen &screen, QImage screenshot, CaptureColorFormat color_format,
+                               const QList<QRect> &window_frames)
     : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
-      screenshot_(std::move(screenshot)), color_picker_(new CaptureColorPicker(color_format, this)) {
+      screenshot_(std::move(screenshot)), window_frames_(window_frames),
+      color_picker_(new CaptureColorPicker(color_format, this)) {
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowTitle(tr("AkOCR 截屏"));
     setScreen(&screen);
@@ -43,6 +46,8 @@ void CaptureOverlay::clear_selection() {
         panel_->hide();
     }
     selection_ = {};
+    window_preview_pixels_ = {};
+    window_selection_pixels_ = {};
     previous_selection_ = {};
     annotated_screenshot_ = {};
     drag_ = Drag::none;
@@ -72,15 +77,22 @@ void CaptureOverlay::closeEvent(QCloseEvent *event) {
 
 void CaptureOverlay::showEvent(QShowEvent *event) {
     QWidget::showEvent(event);
-    update_color_picker(mapFromGlobal(QCursor::pos()));
+    const auto position = mapFromGlobal(QCursor::pos());
+    update_window_preview(position);
+    update_color_picker(position);
 }
 
 void CaptureOverlay::enterEvent(QEnterEvent *event) {
+    update_window_preview(event->position());
     update_color_picker(event->position());
 }
 
 void CaptureOverlay::leaveEvent(QEvent *) {
     color_picker_->hide();
+    if (drag_ == Drag::none && !window_preview_pixels_.isEmpty()) {
+        window_preview_pixels_ = {};
+        update();
+    }
 }
 
 void CaptureOverlay::paintEvent(QPaintEvent *) {
@@ -90,15 +102,16 @@ void CaptureOverlay::paintEvent(QPaintEvent *) {
         painter.setClipRect(selection_);
         painter.drawImage(rect(), annotated_screenshot_);
     }
+    const QRect highlighted = selection_.isEmpty() ? logical_area(window_preview_pixels_) : selection_;
     QRegion shade(rect());
-    shade -= selection_;
+    shade -= highlighted;
     painter.setClipRegion(shade);
     painter.fillRect(rect(), QColor(10, 16, 24, 112));
     painter.setClipping(false);
-    if (!selection_.isEmpty() && !annotation_) {
+    if (!highlighted.isEmpty() && !annotation_) {
         painter.setPen(QPen(QColor("#58a5ff"), 2));
-        painter.drawRect(selection_.adjusted(0, 0, -1, -1));
-        if (drag_ != Drag::select) {
+        painter.drawRect(highlighted.adjusted(0, 0, -1, -1));
+        if (!selection_.isEmpty() && drag_ != Drag::select) {
             painter.setPen(QColor("#2876ce"));
             painter.setBrush(Qt::white);
             for (const QPoint corner : {selection_.topLeft(), selection_.topRight(),
@@ -145,7 +158,8 @@ void CaptureOverlay::mousePressEvent(QMouseEvent *event) {
         drag_ = Drag::move;
         setCursor(Qt::ClosedHandCursor);
     } else {
-        drag_ = Drag::select;
+        update_window_preview(event->position());
+        drag_ = window_preview_pixels_.isEmpty() ? Drag::select : Drag::window;
         selection_ = {};
     }
     if (panel_) {
@@ -162,6 +176,7 @@ void CaptureOverlay::mouseMoveEvent(QMouseEvent *event) {
         update_selection(position);
         update();
     } else {
+        update_window_preview(event->position());
         update_cursor(position);
     }
     update_color_picker(event->position());
@@ -173,13 +188,22 @@ void CaptureOverlay::mouseReleaseEvent(QMouseEvent *event) {
     }
     const auto position = event->position().toPoint();
     update_selection(position);
-    const bool new_selection = drag_ == Drag::select;
+    const bool clicked_window = drag_ == Drag::window;
+    const bool new_selection = clicked_window || drag_ == Drag::select;
+    if (clicked_window) {
+        selection_ = logical_area(window_preview_pixels_);
+    }
     drag_ = Drag::none;
     if (selection_.width() < minimum_size || selection_.height() < minimum_size) {
         selection_ = previous_selection_;
     } else if (new_selection) {
+        window_selection_pixels_ = clicked_window ? window_preview_pixels_ : QRect{};
         annotated_screenshot_ = {};
+    } else if (selection_ != previous_selection_) {
+        window_selection_pixels_ = {};
     }
+    window_preview_pixels_ = {};
+    update_window_preview(event->position());
     if (!selection_.isEmpty()) {
         show_selection_actions();
     }
@@ -234,6 +258,13 @@ void CaptureOverlay::update_cursor(const QPoint &position) {
 
 void CaptureOverlay::update_selection(const QPoint &position) {
     const auto delta = position - anchor_;
+    if (drag_ == Drag::window) {
+        if (delta.manhattanLength() < QApplication::startDragDistance()) {
+            return;
+        }
+        drag_ = Drag::select;
+        window_preview_pixels_ = {};
+    }
     if (drag_ == Drag::move) {
         const auto top_left = previous_selection_.topLeft() + delta;
         selection_ = previous_selection_;
@@ -258,6 +289,42 @@ void CaptureOverlay::update_selection(const QPoint &position) {
     }
 }
 
+void CaptureOverlay::update_window_preview(const QPointF &position) {
+    if (drag_ != Drag::none || !selection_.isEmpty()) {
+        return;
+    }
+    QRect preview;
+    if (!window_frames_.isEmpty() && !screenshot_.isNull() && QRectF(rect()).contains(position)) {
+        const auto origin = screen()->geometry().topLeft();
+        const auto mapped = capture_pixel(position);
+        const QPoint pixel(qBound(0, mapped.x(), screenshot_.width() - 1),
+                           qBound(0, mapped.y(), screenshot_.height() - 1));
+        for (const auto &frame : window_frames_) {
+            if (frame.contains(origin + pixel)) {
+                const auto candidate = frame.translated(-origin).intersected(screenshot_.rect());
+                const auto area = logical_area(candidate);
+                if (area.width() >= minimum_size && area.height() >= minimum_size) {
+                    preview = candidate;
+                    break;
+                }
+            }
+        }
+    }
+    if (preview != window_preview_pixels_) {
+        window_preview_pixels_ = preview;
+        update();
+    }
+}
+
+QRect CaptureOverlay::logical_area(const QRect &pixels) const {
+    if (pixels.isEmpty()) {
+        return {};
+    }
+    const double sx = static_cast<double>(width()) / screenshot_.width();
+    const double sy = static_cast<double>(height()) / screenshot_.height();
+    return QRectF(pixels.x() * sx, pixels.y() * sy, pixels.width() * sx, pixels.height() * sy).toAlignedRect();
+}
+
 QPoint CaptureOverlay::capture_pixel(const QPointF &position) const {
     const double sx = static_cast<double>(screenshot_.width()) / width();
     const double sy = static_cast<double>(screenshot_.height()) / height();
@@ -265,6 +332,10 @@ QPoint CaptureOverlay::capture_pixel(const QPointF &position) const {
 }
 
 QRect CaptureOverlay::selection_pixels() const {
+    // A window frame can start between logical pixels on a scaled screen.
+    if (!window_selection_pixels_.isEmpty() && selection_ == logical_area(window_selection_pixels_)) {
+        return window_selection_pixels_;
+    }
     const auto start = capture_pixel(selection_.topLeft());
     const auto end = capture_pixel(selection_.bottomRight() + QPoint(1, 1));
     return QRect(start, QSize(end.x() - start.x(), end.y() - start.y()));
