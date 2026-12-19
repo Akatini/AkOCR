@@ -8,6 +8,7 @@
 #include "image/text_baseline.h"
 
 class TranslationEngine;
+struct TranslationRequestCounts;
 
 struct TranslatedOcrBlock {
     std::size_t line_index;
@@ -21,5 +22,6 @@ struct TranslatedOcrBlock {
 std::vector<TranslatedOcrBlock> translate_ocr_blocks(const OcrResult &recognition,
                                                      const std::vector<TextBaseline> &baselines,
                                                      std::string_view target_language,
-                                                     const TranslationEngine &translator, std::size_t max_context_bytes);
+                                                     const TranslationEngine &translator, std::size_t max_context_bytes,
+                                                     TranslationRequestCounts *counts = nullptr);
 std::string format_translated_ocr_text(const std::vector<TranslatedOcrBlock> &blocks);

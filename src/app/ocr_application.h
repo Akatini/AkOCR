@@ -9,8 +9,7 @@
 #include "image/image_text_editor.h"
 #include "image/text_outline.h"
 #include "ocr/engine.h"
-
-class TranslationEngine;
+#include "translation/engine.h"
 
 struct ImageTranslationIssue {
     std::size_t line_index;
@@ -23,6 +22,7 @@ struct ImageTranslationResult {
     std::size_t edited_lines = 0;
     std::vector<ImageTranslationIssue> skipped;
     bool already_in_target_language = false;
+    TranslationRequestCounts translation_requests{};
 };
 
 class OcrApplication {

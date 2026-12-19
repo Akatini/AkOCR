@@ -44,8 +44,10 @@ ImageTranslationResult OcrApplication::translate_image(const std::filesystem::pa
     const auto source = load_rgb_image(image_path);
     const auto recognition = recognize_image(image_path);
     const auto baselines = estimate_text_baselines(source, recognition);
-    const auto blocks = translate_ocr_blocks(recognition, baselines, target_language, translator, max_context_bytes);
-    ImageTranslationResult result{source, format_translated_ocr_text(blocks), 0, {}};
+    ImageTranslationResult result{source, {}, 0, {}};
+    const auto blocks = translate_ocr_blocks(recognition, baselines, target_language, translator, max_context_bytes,
+                                             &result.translation_requests);
+    result.text = format_translated_ocr_text(blocks);
     result.already_in_target_language = !blocks.empty() && std::all_of(blocks.begin(), blocks.end(),
         [&](const auto &block) { return translation_text::can_keep_original(block.original, target_language); });
     for (const auto &block : blocks) {

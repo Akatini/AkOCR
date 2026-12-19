@@ -1,5 +1,6 @@
 #include "context.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -11,13 +12,25 @@ TranslationRequest TranslationContext::make_request(std::size_t target_index,
     if (target_index >= fragments_.size()) {
         throw std::out_of_range("target fragment index is outside the paragraph");
     }
+    return {fragments_[target_index], std::string(target_language),
+            select_context(target_index, target_index + 1, max_context_bytes_, false)};
+}
 
+std::string TranslationContext::group_context(std::size_t begin, std::size_t end, std::size_t max_bytes) const {
+    if (begin >= end || end > fragments_.size()) {
+        throw std::out_of_range("target group is outside the paragraph");
+    }
+    return select_context(begin, end, std::min(max_context_bytes_, max_bytes), true);
+}
+
+std::string TranslationContext::select_context(std::size_t begin, std::size_t end, std::size_t max_bytes,
+                                               bool prioritize_previous) const {
     std::size_t used_bytes = 0;
     std::vector<std::string_view> before;
     std::vector<std::string_view> after;
     const auto select = [&](std::string_view text, std::vector<std::string_view> &side) {
         const std::size_t separator = used_bytes == 0 ? 0 : 1;
-        const auto remaining = max_context_bytes_ - used_bytes;
+        const auto remaining = max_bytes - used_bytes;
         if (remaining >= separator && text.size() <= remaining - separator &&
             text.find_first_not_of(" \t\r\n") != std::string_view::npos) {
             side.push_back(text);
@@ -25,13 +38,13 @@ TranslationRequest TranslationContext::make_request(std::size_t target_index,
         }
     };
 
-    std::size_t previous = target_index;
-    std::size_t next = target_index + 1;
-    while (used_bytes < max_context_bytes_ && (previous > 0 || next < fragments_.size())) {
+    std::size_t previous = begin;
+    std::size_t next = end;
+    while (used_bytes < max_bytes && (previous > 0 || next < fragments_.size())) {
         if (previous > 0) {
             select(fragments_[--previous], before);
         }
-        if (next < fragments_.size()) {
+        if (next < fragments_.size() && (!prioritize_previous || previous == 0)) {
             select(fragments_[next++], after);
         }
     }
@@ -50,5 +63,5 @@ TranslationRequest TranslationContext::make_request(std::size_t target_index,
     for (const auto text : after) {
         append(text);
     }
-    return {fragments_[target_index], std::string(target_language), std::move(context)};
+    return context;
 }

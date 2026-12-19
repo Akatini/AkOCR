@@ -1,4 +1,5 @@
 #include "port_argument.h"
+#include "translation/batch_payload.h"
 #include "translation/context.h"
 #include "translation/engine.h"
 #include "translation/text_policy.h"
@@ -77,6 +78,32 @@ void run_context_tests() {
         return;
     }
     throw std::runtime_error("context selection accepted an invalid target index");
+}
+
+void run_batch_tests() {
+    const TranslationContext context({"far", "near", "first", "second", "after"}, 13);
+    if (context.group_context(2, 4, 12) != "far\nnear" ||
+        context.group_context(2, 4, 100) != "far\nnear" ||
+        context.group_context(2, 4, 2) != "" ||
+        context.group_context(0, 2, 100) != "first\nsecond") {
+        throw std::runtime_error("group context included a requested block or selected the wrong neighbors");
+    }
+    const TranslationBatchRequest request{{
+        {"Branch", true}, {u8"旧系统仅供查询。", false},
+        {"Restart it only after the build passes.", true}, {"Keep the old account read-only.", true},
+        {"Rollback", true}, {"Do not remove the release tags.", true},
+        {"Keep all environment variables specified in README.md.", true}
+    }, u8"简体中文", "Git deployment"};
+    const auto results = translation_batch_output(u8R"({"items":[
+        {"id":5,"text":"回滚"},{"id":3,"text":"构建通过后再重启。"},{"id":1,"text":"分支"},
+        {"id":2,"text":"不要覆盖原文"},{"id":3,"text":"重复编号"},{"id":4,"text":"译文"},
+        {"id":7,"text":"README.md"},{"id":-1,"text":"无效编号"},{"id":8,"text":"无效编号"}
+    ]})", request);
+    if (results.size() != 7 || results[0] != u8"分支" || results[1] || results[2] ||
+        results[3] || results[4] != u8"回滚" || results[5] || results[6]) {
+        throw std::runtime_error("group translation lost its source IDs or accepted an invalid result");
+    }
+    std::cout << "PASS group context and response validation\n";
 }
 
 void run_tests(const TranslationEngine &translator) {
@@ -158,11 +185,13 @@ int wmain(int argc, wchar_t **argv) {
     try {
         if (argc == 2 && std::wstring_view(argv[1]) == L"--test-context") {
             run_context_tests();
+            run_batch_tests();
             run_text_policy_tests();
             return 0;
         }
         if (argc == 3 && std::wstring_view(argv[1]) == L"--test") {
             run_context_tests();
+            run_batch_tests();
             run_text_policy_tests();
             const auto translator = TranslationEngine::local(parse_port(utf8_argument(argv[2])));
             run_tests(translator);

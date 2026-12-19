@@ -309,7 +309,8 @@ std::vector<std::vector<Block>> make_regions(const std::vector<OcrTextLine> &lin
 std::vector<TranslatedOcrBlock> translate_ocr_blocks(const OcrResult &recognition,
                                                      const std::vector<TextBaseline> &baselines,
                                                      std::string_view target_language,
-                                                     const TranslationEngine &translator, std::size_t max_context_bytes) {
+                                                     const TranslationEngine &translator, std::size_t max_context_bytes,
+                                                     TranslationRequestCounts *counts) {
     if (target_language.find_first_not_of(whitespace) == std::string_view::npos) {
         throw std::invalid_argument("target language must not be blank");
     }
@@ -322,12 +323,11 @@ std::vector<TranslatedOcrBlock> translate_ocr_blocks(const OcrResult &recognitio
             texts.push_back(std::move(block.text));
         }
         const TranslationContext context(std::move(texts), max_context_bytes);
+        auto translations = translator.translate_region(context, target_language, counts);
         for (std::size_t index = 0; index < region.size(); ++index) {
-            auto request = context.make_request(index, target_language);
-            auto translation = translator.translate(request);
             auto &block = region[index];
-            result.push_back({block.line_index, std::move(block.fragments), std::move(request.text),
-                              std::move(translation), block.blank_lines_before});
+            result.push_back({block.line_index, std::move(block.fragments), context.fragment(index),
+                              std::move(translations[index]), block.blank_lines_before});
         }
     }
     return result;

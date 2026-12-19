@@ -16,7 +16,14 @@ public:
     // The UTF-8 byte budget includes line breaks. Invalid indices throw std::out_of_range.
     TranslationRequest make_request(std::size_t target_index, std::string_view target_language) const;
 
+    std::size_t size() const noexcept { return fragments_.size(); }
+    const std::string &fragment(std::size_t index) const { return fragments_.at(index); }
+    std::string group_context(std::size_t begin, std::size_t end, std::size_t max_bytes) const;
+
 private:
+    std::string select_context(std::size_t begin, std::size_t end, std::size_t max_bytes,
+                               bool prioritize_previous) const;
+
     std::vector<std::string> fragments_;
     std::size_t max_context_bytes_;
 };

@@ -1,5 +1,6 @@
 #include "local_backend.h"
 
+#include "batch_payload.h"
 #include "engine.h"
 #include "text_policy.h"
 
@@ -99,6 +100,25 @@ std::string LocalTranslationBackend::translate(const TranslationRequest &request
         }
     }
     return result;
+}
+
+std::vector<std::optional<std::string>> LocalTranslationBackend::translate_batch(const TranslationBatchRequest &request) const {
+    const std::string prompt =
+        u8"将 items 中标为 translate:true 的 text 翻译为 target_language。组内原文和 context 提供语境。"
+        u8"普通词即使全大写也要翻译。保留原文中的数字、条件及 protected_terms 的大小写。"
+        u8"每项保留自己的 id 和语义，不合并或拆分。只输出 JSON 对象，包含 items 数组。"
+        u8"数组的每项包含整数 id 和字符串 text，text 必须填写对应的实际翻译结果。"
+        u8"translate:false 的项目只供参考，无需返回。\n\n" + translation_batch_input(request);
+    auto payload = Json{
+        {"messages", Json::array({{{"role", "user"}, {"content", prompt}}})},
+        {"temperature", 0},
+        {"max_tokens", 1024},
+    }.dump();
+    try {
+        return translation_batch_output(completion_text(post_completion(port_, payload)), request);
+    } catch (const Json::exception &) {
+        throw std::runtime_error("invalid llama-server batch response");
+    }
 }
 
 std::string LocalTranslationBackend::completion_payload(const TranslationRequest &request) {
