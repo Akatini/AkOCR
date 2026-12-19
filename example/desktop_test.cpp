@@ -41,11 +41,13 @@
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
+#include "app/ocr_translation_layout.h"
 #include "capture_overlay.h"
 #include "capture_panel.h"
 #include "config/translation_yaml_store.h"
@@ -132,6 +134,114 @@ void test_translation_near_angled_text() {
         const auto end = (y + 1) * width * 3;
         expect(std::equal(result.pixels.begin() + first, result.pixels.begin() + end, source.pixels.begin() + first),
                "the replacement changed nearby angled text");
+    }
+}
+
+void test_translation_layout() {
+    for (const int scale : {1, 2}) {
+        const int width = 520 * scale;
+        const int height = 210 * scale;
+        const unsigned char background = scale == 1 ? 248 : 15;
+        const unsigned char foreground = scale == 1 ? 31 : 226;
+        RgbImage source{width, height, std::vector<unsigned char>(width * height * 3, background)};
+        OcrResult recognition;
+        recognition.page.image_width = width;
+        recognition.page.image_height = height;
+        const auto fill = [&](OcrRect box) {
+            for (int y = box.top; y < box.bottom; ++y) {
+                std::fill_n(source.pixels.begin() + (y * width + box.left) * 3,
+                            (box.right - box.left) * 3, foreground);
+            }
+        };
+        const auto append = [&](const char *text, int x, int y, int advance, bool marker = false,
+                                bool marker_inside_box = false) {
+            auto box = OcrRect{x * scale, y * scale, (x + advance) * scale, (y + 16) * scale};
+            fill(box);
+            if (marker) {
+                const OcrRect icon{(x - 25) * scale, (y + 1) * scale, (x - 10) * scale, (y + 15) * scale};
+                fill(icon);
+                if (marker_inside_box) {
+                    box.left = icon.left;
+                }
+            }
+            recognition.text_lines.push_back({text, {{text, OcrGeometry{box, {}, OcrGeometrySource::local_detector},
+                                                       {}, {}}}});
+        };
+        const auto offline = TranslationEngine::local(1, TranslationBatchMode::grouped);
+        const auto blocks = [&] {
+            const auto baselines = estimate_text_baselines(source, recognition);
+            TranslationRequestCounts counts;
+            auto result = translate_ocr_blocks(recognition, source, baselines, u8"简体中文", offline, 2048, &counts);
+            expect(counts.groups == 0 && counts.single_blocks == 0, "preserved text was sent for translation");
+            return result;
+        };
+
+        fill({12 * scale, 0, 20 * scale, height});
+        append(u8"这是自然换行的正文，上面的几句内容", 35, 24, 240);
+        append(u8"需要继续结合这一行的意思来理解，最后", 35, 89, 228);
+        append(u8"在这一行结束。", 35, 154, 100);
+        append(u8"1 关注者", 365, 25, 78);
+        append(u8"0 派生项目", 365, 50, 84);
+        const auto mixed = blocks();
+        expect(mixed.size() == 3 && mixed[0].fragments.size() == 3 &&
+               mixed[1].fragments.size() == 1 && mixed[2].fragments.size() == 1,
+               "wrapped prose and independent counts in adjacent columns lost their boundaries");
+
+        for (int y = 68 * scale; y < 69 * scale; ++y) {
+            std::fill_n(source.pixels.begin() + (y * width + 32 * scale) * 3, 258 * scale * 3,
+                        static_cast<unsigned char>(background == 248 ? 233 : 34));
+        }
+        const auto divided = blocks();
+        expect(divided.size() == 4 && divided.front().fragments.size() == 1,
+               "the horizontal divider did not preserve a paragraph boundary");
+
+        recognition.text_lines.clear();
+        std::fill(source.pixels.begin(), source.pixels.end(), background);
+        fill({6 * scale, 0, 14 * scale, height});
+        const std::array names{"Templates", "Guides", ".editorconfig", "build.toml", u8"归档 文档"};
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            append(names[i], 50, 18 + 27 * static_cast<int>(i), 95, true, i == 1);
+        }
+        const auto files = blocks();
+        expect(files.size() == names.size(), "directory listing was merged into prose");
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            expect(files[i].preserved && files[i].translated == names[i] && files[i].content_left &&
+                   *files[i].content_left >= 40 * scale && *files[i].content_left <= 50 * scale,
+                   "directory entry or its leading graphic was not preserved");
+        }
+
+        recognition.text_lines.clear();
+        std::fill(source.pixels.begin(), source.pixels.end(), background);
+        append(u8"1. 核对记录", 50, 18, 130, true, true);
+        append(u8"2. 确认金额", 50, 45, 130, true);
+        const auto numbered = blocks();
+        expect(numbered.size() == 2 && !numbered[0].content_left && !numbered[1].content_left,
+               "an OCR-recognized number was mistaken for a graphic outside the text");
+    }
+}
+
+void test_translation_protects_leading_graphic() {
+    constexpr int width = 200;
+    constexpr int height = 100;
+    RgbImage source{width, height, std::vector<unsigned char>(width * height * 3, 255)};
+    for (int y = 37; y < 53; ++y) {
+        std::fill_n(source.pixels.begin() + (y * width + 25) * 3, 22 * 3, 32);
+        std::fill_n(source.pixels.begin() + (y * width + 62) * 3, 30 * 3, 32);
+    }
+    OcrResult recognition;
+    recognition.page.image_width = width;
+    recognition.page.image_height = height;
+    recognition.text_lines = {
+        {"OK", {{"OK", OcrGeometry{{25, 32, 96, 57}, {}, OcrGeometrySource::local_detector}, {}, {}}}}
+    };
+    const TextBaseline baseline{{25, 54}, {95, 54}, 0, false, {{0, 0}}};
+    auto result = source;
+    ImageTextEditor{}.replace_on_baselines(source, result, recognition, {baseline}, "A longer replacement", {}, 54);
+    expect(result.pixels != source.pixels, "the graphic boundary prevented replacing the text");
+    for (int y = 0; y < height; ++y) {
+        const auto first = y * width * 3;
+        expect(std::equal(result.pixels.begin() + first, result.pixels.begin() + first + 54 * 3,
+                          source.pixels.begin() + first), "replacement changed pixels left of the text boundary");
     }
 }
 
@@ -2394,6 +2504,14 @@ int main(int argc, char **argv) try {
         out << "PASS: pin zoom, dragging and inline annotation on " << app.platformName() << '\n';
         return 0;
     }
+    if (args.size() == 2 && args[1] == "--translation-layout") {
+        test_translation_layout();
+        test_translation_protects_leading_graphic();
+        test_long_translation_fits();
+        test_translation_near_angled_text();
+        out << "PASS: translated prose, lists, file names, leading graphics and rotated neighbors\n";
+        return 0;
+    }
     test_capture();
     test_capture_color_picker();
     test_capture_multiple_screens();
@@ -2416,6 +2534,8 @@ int main(int argc, char **argv) try {
     out << "PASS: Qt capture, shortcuts, image selection, annotation, pin controls, translation status, OCR settings and text zoom\n";
     test_long_translation_fits();
     test_translation_near_angled_text();
+    test_translation_layout();
+    test_translation_protects_leading_graphic();
     out << "PASS: long translations shrink to fit without altering the next line\n";
 
     if (args.size() == 1) {

@@ -45,18 +45,23 @@ ImageTranslationResult OcrApplication::translate_image(const std::filesystem::pa
     const auto recognition = recognize_image(image_path);
     const auto baselines = estimate_text_baselines(source, recognition);
     ImageTranslationResult result{source, {}, 0, {}};
-    const auto blocks = translate_ocr_blocks(recognition, baselines, target_language, translator, max_context_bytes,
+    const auto blocks = translate_ocr_blocks(recognition, source, baselines, target_language, translator, max_context_bytes,
                                              &result.translation_requests);
     result.text = format_translated_ocr_text(blocks);
     result.already_in_target_language = !blocks.empty() && std::all_of(blocks.begin(), blocks.end(),
         [&](const auto &block) { return translation_text::can_keep_original(block.original, target_language); });
+    result.all_text_preserved = std::any_of(blocks.begin(), blocks.end(), [](const auto &block) { return block.preserved; }) &&
+        std::all_of(blocks.begin(), blocks.end(), [&](const auto &block) {
+            return block.preserved || translation_text::can_keep_original(block.original, target_language);
+        });
     for (const auto &block : blocks) {
         if (block.translated == block.original) {
             continue;
         }
         try {
             const auto guides = block_baselines(block, baselines);
-            image_editor_.replace_on_baselines(source, result.image, recognition, guides, block.translated, style);
+            image_editor_.replace_on_baselines(source, result.image, recognition, guides, block.translated,
+                                               style, block.content_left);
             result.edited_lines += guides.size();
         } catch (const std::invalid_argument &error) {
             result.skipped.push_back({block.line_index, error.what()});

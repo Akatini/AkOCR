@@ -23,6 +23,7 @@ struct ImageTranslationResult {
     std::vector<ImageTranslationIssue> skipped;
     bool already_in_target_language = false;
     TranslationRequestCounts translation_requests{};
+    bool all_text_preserved = false;
 };
 
 class OcrApplication {

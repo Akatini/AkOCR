@@ -57,7 +57,7 @@ std::vector<std::string> TranslationEngine::translate_region(const TranslationCo
     needs_translation.reserve(context.size());
     for (std::size_t index = 0; index < context.size(); ++index) {
         const auto &text = context.fragment(index);
-        const bool translate = text.find_first_not_of(whitespace) != std::string::npos &&
+        const bool translate = !context.preserves(index) && text.find_first_not_of(whitespace) != std::string::npos &&
                                !translation_text::can_keep_original(text, target_language);
         needs_translation.push_back(translate);
         if (!translate) {

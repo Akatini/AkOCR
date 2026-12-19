@@ -418,6 +418,7 @@ struct BaselineArea {
     BaselinePosition position;
     std::string original;
     std::vector<OcrRect> ink_seeds;
+    std::optional<int> content_left;
 };
 
 bool separated_from_rectangle(const TextQuad &quad, const TextQuad &rectangle) {
@@ -438,7 +439,8 @@ bool separated_from_rectangle(const TextQuad &quad, const TextQuad &rectangle) {
     return false;
 }
 
-BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recognition, const TextBaseline &baseline) {
+BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recognition, const TextBaseline &baseline,
+                                std::optional<int> content_left) {
     const double dx = baseline.end.x - baseline.start.x;
     const double dy = baseline.end.y - baseline.start.y;
     const double length = std::hypot(dx, dy);
@@ -482,7 +484,7 @@ BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recogni
         }
         original += fragment.text;
     }
-    const double core_left = std::floor(left);
+    double core_left = std::floor(left);
     const double core_right = std::ceil(right);
     const double core_top = std::floor(top);
     const double core_bottom = std::ceil(bottom);
@@ -490,6 +492,14 @@ BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recogni
     right = std::ceil(right + 0.65 * height);
     top = std::floor(top - 0.7 * height);
     bottom = std::ceil(bottom + 0.7 * height);
+    if (content_left && vx > 0) {
+        const double limit = (*content_left - baseline.start.x + std::max(vy * top, vy * bottom)) / vx;
+        left = std::max(left, std::ceil(limit));
+        if (left >= core_right) {
+            throw std::invalid_argument("the leading marker leaves no room for text");
+        }
+        core_left = std::max(core_left, left);
+    }
     if (vy == 0.0) {
         const auto a = transform_point(source_to_axis, {0, 0});
         const auto b = transform_point(source_to_axis, {static_cast<double>(source.width), static_cast<double>(source.height)});
@@ -559,7 +569,8 @@ BaselineArea make_baseline_area(const RgbImage &source, const OcrResult &recogni
     first_seed->left = 0;
     last_seed->right = static_cast<int>(right - left);
     return {{bounds, polygon, static_cast<int>(right - left), static_cast<int>(bottom - top), crop_to_source},
-            {-top, -left}, std::move(original), std::move(ink_seeds)};
+            {-top, content_left ? std::max(0.0, -left) : -left},
+            std::move(original), std::move(ink_seeds), content_left};
 }
 
 struct LaidOutLine {
@@ -776,6 +787,9 @@ std::optional<std::vector<Change>> compact_paragraph(
                     if (alpha == 0) {
                         continue;
                     }
+                    if (first.content_left && px < *first.content_left) {
+                        return {};
+                    }
                     const auto offset = (static_cast<std::size_t>(py) * source.width + px) * 3;
                     const auto original = color_at(source, offset);
                     const auto cleared = std::lower_bound(erased.begin(), erased.end(), offset,
@@ -828,7 +842,7 @@ std::optional<std::vector<Change>> compact_paragraph(
 
 void ImageTextEditor::replace_on_baselines(const RgbImage &source, RgbImage &output, const OcrResult &recognition,
                                            const std::vector<TextBaseline> &baselines, std::string_view replacement,
-                                           const ImageTextStyle &style) const {
+                                           const ImageTextStyle &style, std::optional<int> content_left) const {
     validate_source(source);
     if (output.width != source.width || output.height != source.height || output.pixels.size() != source.pixels.size() ||
         recognition.page.image_width != source.width || recognition.page.image_height != source.height) {
@@ -862,7 +876,7 @@ void ImageTextEditor::replace_on_baselines(const RgbImage &source, RgbImage &out
     std::vector<InkRegion> regions;
     std::vector<double> scales;
     for (const auto &baseline : baselines) {
-        auto area = make_baseline_area(source, recognition, baseline);
+        auto area = make_baseline_area(source, recognition, baseline, content_left);
         auto region = read_ink(source, area.crop, true, area.ink_seeds);
         Gdiplus::GraphicsPath original_path;
         const auto glyph = make_glyphs(original_path, area.original, font, font_style);

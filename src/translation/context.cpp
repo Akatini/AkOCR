@@ -4,8 +4,13 @@
 #include <stdexcept>
 #include <utility>
 
-TranslationContext::TranslationContext(std::vector<std::string> fragments, std::size_t max_context_bytes)
-    : fragments_(std::move(fragments)), max_context_bytes_(max_context_bytes) {}
+TranslationContext::TranslationContext(std::vector<std::string> fragments, std::size_t max_context_bytes,
+                                       std::vector<bool> preserved)
+    : fragments_(std::move(fragments)), max_context_bytes_(max_context_bytes), preserved_(std::move(preserved)) {
+    if (!preserved_.empty() && preserved_.size() != fragments_.size()) {
+        throw std::invalid_argument("each preservation flag must match a source fragment");
+    }
+}
 
 TranslationRequest TranslationContext::make_request(std::size_t target_index,
                                                      std::string_view target_language) const {

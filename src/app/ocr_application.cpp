@@ -21,8 +21,9 @@ std::string OcrApplication::translate_image_text(const std::filesystem::path &im
     }
 
     const auto recognition = recognize_image(image_path);
-    const auto baselines = estimate_text_baselines(load_rgb_image(image_path), recognition);
-    const auto blocks = translate_ocr_blocks(recognition, baselines, target_language, translator, max_context_bytes);
+    const auto source = load_rgb_image(image_path);
+    const auto baselines = estimate_text_baselines(source, recognition);
+    const auto blocks = translate_ocr_blocks(recognition, source, baselines, target_language, translator, max_context_bytes);
     return format_translated_ocr_text(blocks);
 }
 
