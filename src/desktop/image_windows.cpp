@@ -567,9 +567,10 @@ public:
         setMouseTracking(true);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         if (layered) {
-            // Native layered pins draw their own pixels. Give the input its own surface.
+            // The input inherits disabled updates from the pin before it becomes a separate window.
             text_input_->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint |
                                         Qt::WindowStaysOnTopHint | Qt::NoDropShadowWindowHint);
+            text_input_->setUpdatesEnabled(true);
         }
         text_input_->setObjectName("imageTextInput");
         text_input_->setAccessibleName(tr("图片文字"));

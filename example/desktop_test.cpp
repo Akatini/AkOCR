@@ -1338,17 +1338,40 @@ void test_image_text_tool() {
                "the text field did not wait for a click in the canvas");
         return input;
     };
-    const auto type_text = [](QWidget &canvas, QLineEdit &input, QPoint point, const QString &text) {
+    const auto expect_visible_text = [&has_text_ink](QLineEdit &input) {
+        expect(input.updatesEnabled(), "the inline input inherited disabled updates");
+        QImage frame;
+        if (input.isWindow() && QApplication::platformName() == "windows") {
+            // Sample the composed pin. Grabbing a widget can repaint it even when no update reached the screen.
+            QEventLoop settle;
+            QTimer::singleShot(50, &settle, &QEventLoop::quit);
+            settle.exec();
+            auto *screen = input.screen();
+            const auto origin = input.mapToGlobal(QPoint()) - screen->geometry().topLeft();
+            frame = screen->grabWindow(0, origin.x(), origin.y(), input.width(), input.height()).toImage();
+        } else {
+            frame = input.grab().toImage();
+        }
+        expect(!frame.isNull() && has_text_ink(frame, frame.rect()),
+               "the inline input did not show text before confirmation");
+    };
+    const auto type_text = [&expect_visible_text](QWidget &canvas, QLineEdit &input, QPoint point, const QString &text) {
         drag_widget(canvas, point, point);
         QApplication::processEvents();
         expect(input.isVisible() && input.window()->focusWidget() == &input,
                "clicking the canvas did not focus text input");
         const auto offset = input.mapToGlobal(QPoint()) - canvas.mapToGlobal(point);
         expect(qAbs(offset.x()) <= 4 && qAbs(offset.y()) <= 4, "text input did not open at the click position");
+        QInputMethodEvent preedit(QStringLiteral("zhong"), {});
+        QApplication::sendEvent(&input, &preedit);
+        expect(input.text().isEmpty(), "IME composition committed before confirmation");
+        expect_visible_text(input);
+
         QInputMethodEvent entry;
         entry.setCommitString(text);
         QApplication::sendEvent(&input, &entry);
         expect(input.text() == text, "the text field did not accept mixed-script input");
+        expect_visible_text(input);
     };
     const auto scroll = [](QWidget &target, QPoint point, int delta) {
         QWheelEvent event(point, target.mapToGlobal(point), QPoint(), QPoint(0, delta), Qt::NoButton,
@@ -1437,6 +1460,7 @@ void test_image_text_tool() {
         const int text_size = input->font().pixelSize();
         scroll(*input, input->rect().center(), 240);
         expect(input->font().pixelSize() > text_size, "scrolling the pinned input did not enlarge the text");
+        expect_visible_text(*input);
         if (QApplication::platformName() == "windows") {
             const auto handle = reinterpret_cast<HWND>(input->winId());
             RECT frame{};
