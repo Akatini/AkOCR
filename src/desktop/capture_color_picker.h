@@ -19,6 +19,8 @@ protected:
     void paintEvent(QPaintEvent *event) override;
 
 private:
+    void apply_appearance();
+
     CaptureColorFormat format_;
     QImage magnified_;
     QColor color_;

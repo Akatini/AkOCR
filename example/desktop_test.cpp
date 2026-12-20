@@ -781,9 +781,10 @@ void test_capture_annotation() {
     const auto center = selection.center();
     const QPoint edge_samples[] = {{center.x(), selection.top() + 1}, {center.x(), selection.bottom() - 1},
                                    {selection.left() + 1, center.y()}, {selection.right() - 1, center.y()}};
+    const auto selection_color = DesktopTheme::instance().colors(overlay).accent;
     for (const auto &point : edge_samples) {
-        expect(overlay_pixels.pixelColor(point * overlay_frame.devicePixelRatio()) == QColor("#7788fd"),
-               "the annotation canvas covered one side of the blue selection border");
+        expect(overlay_pixels.pixelColor(point * overlay_frame.devicePixelRatio()) == selection_color,
+               "the annotation canvas covered one side of the themed selection border");
         expect(overlay.childAt(point) == canvas, "the blue selection border blocked drawing near the edge");
     }
     auto *toolbar = editor->findChild<QWidget *>("captureAnnotationToolbar");
@@ -2400,6 +2401,61 @@ void test_desktop_theme() {
     expect(DesktopSettings::load().color_scheme == Qt::ColorScheme::Unknown, "an unknown theme did not fall back to the system");
 }
 
+void test_theme_surfaces() {
+    auto &theme = DesktopTheme::instance();
+    const auto previous = DesktopSettings::load().color_scheme;
+    const auto restore = qScopeGuard([&] { theme.apply(previous); });
+    QImage screenshot(420, 300, QImage::Format_RGB32);
+    screenshot.fill(Qt::white);
+
+    auto *screen = QApplication::primaryScreen();
+    expect(screen, "the global theme test needs a screen");
+    CaptureOverlay capture(*screen, screenshot, CaptureColorFormat::rgb);
+    capture.setAttribute(Qt::WA_DeleteOnClose, false);
+    capture.resize(screenshot.size());
+    capture.show();
+    const QPoint hover(120, 95);
+    QMouseEvent move(QEvent::MouseMove, hover, capture.mapToGlobal(hover), Qt::NoButton,
+                     Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&capture, &move);
+    auto *picker = capture.findChild<QWidget *>("captureColorPicker");
+    expect(picker && picker->isVisible(), "the capture color preview did not open");
+
+    QWidget owner;
+    owner.show();
+    open_annotation_window(screenshot, &owner, [](QImage) {});
+    auto *canvas = owner.findChild<QWidget *>("annotationCanvas");
+    auto *edit_toolbar = owner.findChild<QWidget *>("imageEditToolbar");
+    expect(canvas && edit_toolbar, "the annotation editor did not open");
+
+    ImageSelectionWindow workbench;
+    workbench.show();
+    auto *preview = workbench.findChild<ImagePreview *>();
+    expect(preview, "the workbench preview is missing");
+    for (const auto scheme : {Qt::ColorScheme::Dark, Qt::ColorScheme::Light}) {
+        theme.apply(scheme);
+        QApplication::processEvents();
+        const bool dark = scheme == Qt::ColorScheme::Dark;
+        const auto colors = theme.colors(*picker);
+        const auto canvas_pixel = canvas->grab().toImage().pixelColor(0, 0);
+        const auto preview_pixel = preview->grab().toImage().pixelColor(16, 16);
+        expect(canvas_pixel == colors.canvas, "the annotation canvas did not follow the selected theme");
+        if (preview_pixel != theme.colors(*preview).preview_canvas) {
+            QTextStream(stderr) << "preview " << preview_pixel.name() << " expected "
+                                << theme.colors(*preview).preview_canvas.name() << " scheme " << static_cast<int>(scheme)
+                                << " size " << preview->width() << "x" << preview->height() << Qt::endl;
+            throw std::runtime_error("the workbench image preview did not follow the selected theme");
+        }
+        expect(!picker->grab().isNull() && picker->styleSheet().contains(colors.text.name()),
+               "the screenshot color preview did not follow the selected theme");
+        expect(edit_toolbar->styleSheet().contains(dark ? "#1b2232" : "#f9fafc"),
+               "the annotation toolbar did not follow the selected theme");
+    }
+    workbench.close();
+    owner.close();
+    capture.close();
+}
+
 void test_ocr_config_migration() {
     const QTemporaryDir directory;
     expect(directory.isValid(), "cannot isolate OCR config migration");
@@ -3194,12 +3250,14 @@ int main(int argc, char **argv) try {
     }
     if (args.size() == 2 && args[1] == "--theme") {
         test_desktop_theme();
-        out << "PASS: theme preview, cancellation, live repaint and preference persistence\n";
+        test_theme_surfaces();
+        out << "PASS: light, dark and system themes across settings, capture, workbench and annotation\n";
         return 0;
     }
     if (args.size() == 2 && args[1] == "--settings") {
         test_restore_settings_from_tray();
         test_desktop_theme();
+        test_theme_surfaces();
         test_ocr_settings();
         test_service_status();
         test_capture_shortcut();
@@ -3261,6 +3319,7 @@ int main(int argc, char **argv) try {
     test_selection_translation();
     test_restore_settings_from_tray();
     test_desktop_theme();
+    test_theme_surfaces();
     test_ocr_config_migration();
     test_ocr_settings();
     test_capture_shortcut();

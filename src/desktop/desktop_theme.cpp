@@ -67,3 +67,19 @@ bool DesktopTheme::uses_dark_colors(const QWidget &widget) const {
     return scheme == Qt::ColorScheme::Dark ||
            (scheme == Qt::ColorScheme::Unknown && widget.palette().color(QPalette::Window).lightness() < 128);
 }
+
+DesktopThemeColors DesktopTheme::colors(const QWidget &widget) const {
+    const bool dark = uses_dark_colors(widget);
+    return {
+        QColor(dark ? "#252e44" : "#fcfcff"),
+        QColor(dark ? "#46526d" : "#d9e1ee"),
+        QColor(dark ? "#1b2232" : "#eaf0f8"),
+        QColor(dark ? "#242e43" : "#eaf0f8"),
+        QColor(dark ? "#e7ebf6" : "#26334e"),
+        QColor(dark ? "#aebbd3" : "#566582"),
+        QColor(dark ? "#c4cdff" : "#4254b2"),
+        QColor(dark ? "#343f6c" : "#e8ecff"),
+        QColor(dark ? "#1b2232" : "#ffffff"),
+        QColor(dark ? "#35435a" : "#eef2f8")
+    };
+}

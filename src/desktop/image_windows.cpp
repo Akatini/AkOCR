@@ -2,6 +2,7 @@
 
 #include "capture_panel.h"
 #include "desktop_settings.h"
+#include "desktop_theme.h"
 #include "desktop_toolbar.h"
 
 #include <QtMath>
@@ -575,6 +576,7 @@ public:
             setAttribute(Qt::WA_TranslucentBackground);
             setUpdatesEnabled(true);
         }
+        connect(&DesktopTheme::instance(), &DesktopTheme::changed, this, [this] { update(); });
         setObjectName("imageTextFrame");
         setMouseTracking(true);
         input_->setObjectName("imageTextInput");
@@ -609,13 +611,13 @@ public:
 
 private:
     void paintEvent(QPaintEvent *) override {
+        const auto colors = DesktopTheme::instance().colors(*this);
         QPainter painter(this);
         const auto outline = rect().adjusted(2, 2, -3, -3);
-        const QColor blue("#58a5ff");
-        painter.setPen(QPen(blue, 2));
+        painter.setPen(QPen(colors.accent, 2));
         painter.drawRect(outline);
         painter.setPen(Qt::NoPen);
-        painter.setBrush(blue);
+        painter.setBrush(colors.accent);
         for (const auto &corner : {outline.topLeft(), outline.topRight(), outline.bottomLeft(), outline.bottomRight()}) {
             painter.drawRect(QRect(corner - QPoint(2, 2), QSize(inset, inset)));
         }
@@ -633,6 +635,7 @@ public:
           show_controls_(std::move(show_controls)), redraw_(std::move(redraw)), fill_canvas_(fill_canvas) {
         setMouseTracking(true);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        connect(&DesktopTheme::instance(), &DesktopTheme::changed, this, [this] { update(); });
         text_frame_->installEventFilter(this);
         text_input_->installEventFilter(this);
         text_input_->viewport()->installEventFilter(this);
@@ -1257,7 +1260,8 @@ private:
 
 public:
     void draw(QPainter &painter) const {
-        painter.fillRect(rect(), QColor("#eaf0f7"));
+        const auto colors = DesktopTheme::instance().colors(*this);
+        painter.fillRect(rect(), colors.canvas);
         painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
         const auto area = content();
         painter.drawImage(area, image_);
@@ -1265,9 +1269,9 @@ public:
         if (selected_) {
             const auto &stroke = strokes_[*selected_];
             const auto points = control_points(stroke);
-            painter.setPen(QPen(QColor("#2066b5"), 1.5));
+            painter.setPen(QPen(colors.accent, 1.5));
             for (int index = 0; index < points.size(); ++index) {
-                painter.setBrush(stroke.tool == Tool::arrow && index == 1 ? QColor("#c1deff") : Qt::white);
+                painter.setBrush(stroke.tool == Tool::arrow && index == 1 ? colors.accent_surface : colors.handle_fill);
                 const auto position = to_canvas(points[index]);
                 painter.drawRoundedRect(QRectF(position - QPointF(4, 4), QSizeF(8, 8)), 2, 2);
             }
@@ -1538,6 +1542,12 @@ private:
 
 ImagePreview::ImagePreview(const QImage &image, QWidget *parent) : QWidget(parent), image_(image) {
     setAccessibleName(tr("图片预览"));
+    const auto update_appearance = [this] {
+        const auto colors = DesktopTheme::instance().colors(*this);
+        set_canvas_colors(colors.preview_canvas, colors.border, colors.muted);
+    };
+    update_appearance();
+    connect(&DesktopTheme::instance(), &DesktopTheme::changed, this, update_appearance);
 }
 
 void ImagePreview::set_image(QImage image) {
@@ -2020,7 +2030,13 @@ QWidget *open_capture_annotation(QWidget &overlay, const QRect &selection, const
     border->setObjectName("captureAnnotationBorder");
     border->setAttribute(Qt::WA_TransparentForMouseEvents);
     border->setAttribute(Qt::WA_StyledBackground);
-    border->setStyleSheet("QWidget#captureAnnotationBorder { background: transparent; border: 2px solid #7788fd; }");
+    const auto update_border = [border, editor] {
+        const auto color = DesktopTheme::instance().colors(*editor).accent.name();
+        border->setStyleSheet(QStringLiteral(
+            "QWidget#captureAnnotationBorder { background: transparent; border: 2px solid %1; }").arg(color));
+    };
+    update_border();
+    QObject::connect(&DesktopTheme::instance(), &DesktopTheme::changed, border, update_border);
     border->setGeometry(selection);
     position_capture_toolbar(*widgets.toolbar, QRect(overlay.mapToGlobal(selection.topLeft()), selection.size()));
     widgets.toolbar->raise();

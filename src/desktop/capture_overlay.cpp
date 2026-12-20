@@ -2,6 +2,7 @@
 
 #include "capture_color_picker.h"
 #include "capture_panel.h"
+#include "desktop_theme.h"
 #include "image_windows.h"
 
 #include <QtCore/qt_windows.h>
@@ -51,6 +52,7 @@ CaptureOverlay::CaptureOverlay(QScreen &screen, QImage screenshot, CaptureColorF
     : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
       screenshot_(std::move(screenshot)), window_frames_(window_frames),
       color_picker_(new CaptureColorPicker(color_format, this)) {
+    connect(&DesktopTheme::instance(), &DesktopTheme::changed, this, [this] { update(); });
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowTitle(tr("AkOCR 截屏"));
     setScreen(&screen);
@@ -119,6 +121,7 @@ void CaptureOverlay::leaveEvent(QEvent *) {
 }
 
 void CaptureOverlay::paintEvent(QPaintEvent *) {
+    const auto colors = DesktopTheme::instance().colors(*this);
     QPainter painter(this);
     painter.drawImage(rect(), screenshot_);
     if (!annotated_screenshot_.isNull()) {
@@ -132,11 +135,11 @@ void CaptureOverlay::paintEvent(QPaintEvent *) {
     painter.fillRect(rect(), QColor(10, 16, 24, 112));
     painter.setClipping(false);
     if (!highlighted.isEmpty() && !annotation_) {
-        painter.setPen(QPen(QColor("#7788fd"), 2));
+        painter.setPen(QPen(colors.accent, 2));
         painter.drawRect(highlighted.adjusted(0, 0, -1, -1));
         if (!selection_.isEmpty() && drag_ != Drag::select) {
-            painter.setPen(QColor("#4d5fc3"));
-            painter.setBrush(Qt::white);
+            painter.setPen(colors.accent);
+            painter.setBrush(colors.handle_fill);
             for (const QPoint corner : {selection_.topLeft(), selection_.topRight(),
                                         selection_.bottomLeft(), selection_.bottomRight()}) {
                 painter.drawRect(QRect(corner - QPoint(corner_size / 2, corner_size / 2), QSize(corner_size, corner_size)));

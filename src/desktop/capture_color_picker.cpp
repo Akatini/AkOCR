@@ -1,6 +1,7 @@
 #include "capture_color_picker.h"
 
 #include "desktop_settings.h"
+#include "desktop_theme.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -27,9 +28,6 @@ CaptureColorPicker::CaptureColorPicker(CaptureColorFormat format, QWidget *paren
     setObjectName("captureColorPicker");
     setAttribute(Qt::WA_TransparentForMouseEvents);
     setFixedSize(172, 157);
-    setStyleSheet("QLabel { color: #f4f8ff; background: transparent; font-size: 12px; }"
-                  "QLabel#capturePickerColor { font-weight: 600; }"
-                  "QLabel#capturePickerHint { color: #c2cedf; font-size: 11px; }");
     coordinates_label_->setObjectName("capturePickerCoordinates");
     color_label_->setObjectName("capturePickerColor");
     const QFont numbers(QStringLiteral("Consolas"));
@@ -43,7 +41,19 @@ CaptureColorPicker::CaptureColorPicker(CaptureColorFormat format, QWidget *paren
     layout->addWidget(coordinates_label_, 0, Qt::AlignHCenter);
     layout->addWidget(color_label_, 0, Qt::AlignHCenter);
     layout->addWidget(hint, 0, Qt::AlignHCenter);
+    apply_appearance();
+    connect(&DesktopTheme::instance(), &DesktopTheme::changed, this, &CaptureColorPicker::apply_appearance);
     hide();
+}
+
+void CaptureColorPicker::apply_appearance() {
+    const auto colors = DesktopTheme::instance().colors(*this);
+    setStyleSheet(QStringLiteral(
+        "QLabel { color: %1; background: transparent; font-size: 12px; }"
+        "QLabel#capturePickerColor { font-weight: 600; }"
+        "QLabel#capturePickerHint { color: %2; font-size: 11px; }"
+    ).arg(colors.text.name(), colors.muted.name()));
+    update();
 }
 
 void CaptureColorPicker::show_sample(QImage magnified, const QPoint &coordinates,
@@ -100,13 +110,14 @@ void CaptureColorPicker::copy_color() const {
 }
 
 void CaptureColorPicker::paintEvent(QPaintEvent *) {
+    const auto colors = DesktopTheme::instance().colors(*this);
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QColor("#56617b"));
-    painter.setBrush(QColor("#252f46"));
+    painter.setPen(colors.border);
+    painter.setBrush(colors.surface);
     painter.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 8, 8);
 
-    painter.fillRect(preview, QColor("#35435a"));
+    painter.fillRect(preview, colors.sample_surface);
     painter.drawImage(preview, magnified_);
     const QRect center(preview.topLeft() + QPoint(preview.width() / 2 - cell_size / 2,
                                                   preview.height() / 2 - cell_size / 2),
@@ -116,7 +127,7 @@ void CaptureColorPicker::paintEvent(QPaintEvent *) {
     painter.fillRect(preview.left(), center.y() + cell_size / 2, preview.width(), 1, crosshair);
     painter.fillRect(center, color_);
     painter.setRenderHint(QPainter::Antialiasing, false);
-    painter.setPen(QColor("#1b2432"));
+    painter.setPen(colors.canvas);
     painter.setBrush(Qt::NoBrush);
     painter.drawRect(center.adjusted(0, 0, -1, -1));
     painter.setPen(Qt::white);

@@ -34,9 +34,9 @@ private:
     void set_view(double zoom, const QPointF &center);
 
     QImage image_;
-    QColor canvas_background_{"#eef3f9"};
+    QColor canvas_background_;
     QColor canvas_border_;
-    QColor empty_hint_{"#536b85"};
+    QColor empty_hint_;
     QPointer<ImagePreview> linked_;
     double zoom_ = 1.0;
     QPointF center_{0.5, 0.5};
