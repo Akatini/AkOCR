@@ -84,4 +84,4 @@ cmake --build build --target ak_ocr_desktop
 
 `OcrEngine` 返回整页文字和可用的坐标、置信度。结合 `TranslationEngine` 和 `OcrApplication`，可在自己的程序中使用图片识别、文字描框与替换、译文和译图。示例和耗时测试在 `example/`。 [对外接口说明](document/api/对外接口.md)
 
-项目采用 [MIT 许可证](LICENSE)。
+项目采用 [Apache License 2.0](LICENSE)。
