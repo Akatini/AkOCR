@@ -25,7 +25,6 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPathStroker>
-#include <QPalette>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSaveFile>
@@ -588,7 +587,6 @@ public:
         input_->setObjectName("imageTextInput");
         input_->setAccessibleName(tr("图片文字"));
         input_->setFrameShape(QFrame::NoFrame);
-        input_->setStyleSheet("QPlainTextEdit { background: transparent; border: none; }");
         input_->setLineWrapMode(QPlainTextEdit::NoWrap);
         input_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         input_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -602,6 +600,11 @@ public:
     }
 
     QPlainTextEdit &input() const { return *input_; }
+
+    void set_text_color(const QColor &color) {
+        input_->setStyleSheet(QStringLiteral("QPlainTextEdit { background: transparent; border: none; color: %1; }")
+                                  .arg(color.name()));
+    }
 
     Qt::Edges corner_at(const QPoint &position) const {
         const auto x = position.x() < width() / 2 ? Qt::LeftEdge : Qt::RightEdge;
@@ -640,7 +643,7 @@ public:
         text_frame_->installEventFilter(this);
         text_input_->installEventFilter(this);
         text_input_->viewport()->installEventFilter(this);
-        update_text_color();
+        text_frame_->set_text_color(color_);
         connect(text_input_, &QPlainTextEdit::textChanged, this, [this] {
             position_text_input();
             refresh_controls();
@@ -658,10 +661,17 @@ public:
         refresh_controls();
         refresh_pointer();
     }
-    void set_color(QColor color) {
-        color_ = color;
-        refresh_pointer();
-        update_text_color();
+    void choose_color() {
+        const QScopedValueRollback choosing(choosing_color_, true);
+        const auto color = QColorDialog::getColor(color_, text_anchor_ ? &text_frame() : this);
+        if (color.isValid()) {
+            color_ = color;
+            text_frame_->set_text_color(color_);
+            refresh_pointer();
+        }
+        if (text_anchor_) {
+            focus_text_input();
+        }
     }
     QColor color() const { return color_; }
     QWidget &text_frame() const { return *text_frame_; }
@@ -916,12 +926,6 @@ private:
             break;
         }
         return false;
-    }
-
-    void update_text_color() {
-        auto palette = text_input_->palette();
-        palette.setColor(QPalette::Text, color_);
-        text_input_->setPalette(palette);
     }
 
     void position_text_input() {
@@ -1289,10 +1293,10 @@ private:
         if (watched == text_frame_ && handle_text_frame_mouse(event)) {
             return true;
         }
-        if (watched == text_input_ && event->type() == QEvent::FocusOut &&
+        if (watched == text_input_ && event->type() == QEvent::FocusOut && !choosing_color_ &&
             static_cast<QFocusEvent *>(event)->reason() != Qt::PopupFocusReason) {
             QTimer::singleShot(0, this, [this] {
-                if (!text_drag_ && !text_input_->hasFocus()) {
+                if (!choosing_color_ && !text_drag_ && !text_input_->hasFocus()) {
                     commit_text();
                 }
             });
@@ -1516,6 +1520,7 @@ private:
     QSpinBox &text_size_;
     std::optional<QPointF> text_anchor_;
     std::optional<TextDrag> text_drag_;
+    bool choosing_color_ = false;
     QFont text_font_;
     std::function<void(AnnotationControls)> show_controls_;
     std::function<void()> redraw_;
@@ -1791,6 +1796,7 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
 
     auto &parameters = toolbar->add_group();
     auto *color_button = toolbar->add_button(parameters, ToolbarIcon::color, QObject::tr("颜色"));
+    color_button->setFocusPolicy(Qt::TabFocus);
     auto *width = new QSlider(Qt::Horizontal, toolbar);
     width->setObjectName("annotationWidth");
     width->setRange(minimum_line_width, maximum_line_width);
@@ -1876,11 +1882,8 @@ AnnotationWidgets create_annotation_widgets(QWidget &editor, const QImage &image
         position_toolbar();
     });
     QObject::connect(color_button, &QPushButton::clicked, canvas, [canvas, color_button] {
-        const auto color = QColorDialog::getColor(canvas->color(), canvas);
-        if (color.isValid()) {
-            canvas->set_color(color);
-            DesktopToolbar::show_color(*color_button, color);
-        }
+        canvas->choose_color();
+        DesktopToolbar::show_color(*color_button, canvas->color());
     });
     for (auto *control : stroke_controls) {
         parameters.addWidget(control);

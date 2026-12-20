@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QCursor>
 #include <QDialogButtonBox>
@@ -1429,11 +1430,12 @@ void test_image_text_tool() {
     const QColor background("#c1d8ea");
     QImage original(400, 250, QImage::Format_RGB32);
     original.fill(background);
-    const auto has_text_ink = [](const QImage &image, const QRect &area) {
+    const auto has_text_ink = [](const QImage &image, const QRect &area, const QColor &color = QColor("#e14346")) {
         for (int y = area.top(); y <= area.bottom(); ++y) {
             for (int x = area.left(); x <= area.right(); ++x) {
                 const auto pixel = image.pixel(x, y);
-                if (qRed(pixel) > 170 && qGreen(pixel) < 145 && qBlue(pixel) < 145) {
+                if (qAbs(qRed(pixel) - color.red()) < 40 && qAbs(qGreen(pixel) - color.green()) < 40 &&
+                    qAbs(qBlue(pixel) - color.blue()) < 40) {
                     return true;
                 }
             }
@@ -1450,7 +1452,7 @@ void test_image_text_tool() {
                "the text field did not wait for a click in the canvas");
         return input;
     };
-    const auto expect_visible_text = [&](QWidget &canvas, QPlainTextEdit &input) {
+    const auto expect_visible_text = [&](QWidget &canvas, QPlainTextEdit &input, const QColor &color = QColor("#e14346")) {
         expect(input.updatesEnabled(), "the inline input inherited disabled updates");
         const auto *viewport = input.viewport();
         const auto global = viewport->mapToGlobal(QPoint());
@@ -1468,8 +1470,8 @@ void test_image_text_tool() {
             const auto ratio = frame.devicePixelRatio();
             pixels = frame.toImage().copy(QRect(canvas.mapFromGlobal(global) * ratio, (QSizeF(viewport->size()) * ratio).toSize()));
         }
-        expect(!pixels.isNull() && has_text_ink(pixels, pixels.rect()),
-               "the inline input did not show text before confirmation");
+        expect(!pixels.isNull() && has_text_ink(pixels, pixels.rect(), color),
+               "the inline input did not show the selected text color before confirmation");
         int original_pixels = 0;
         for (int y = 0; y < pixels.height(); ++y) {
             for (int x = 0; x < pixels.width(); ++x) {
@@ -1478,7 +1480,8 @@ void test_image_text_tool() {
         }
         expect(original_pixels > pixels.width() * pixels.height() / 4, "the input filled the background behind the text");
     };
-    const auto type_text = [&expect_visible_text](QWidget &canvas, QPlainTextEdit &input, QPoint point, const QString &text) {
+    const auto type_text = [&expect_visible_text](QWidget &canvas, QPlainTextEdit &input, QPoint point,
+                                                  const QString &text, const QColor &color = QColor("#e14346")) {
         drag_widget(canvas, point, point);
         QApplication::processEvents();
         expect(input.isVisible() && input.window()->focusWidget() == &input,
@@ -1488,13 +1491,27 @@ void test_image_text_tool() {
         QInputMethodEvent preedit(QStringLiteral("zhong"), {});
         QApplication::sendEvent(&input, &preedit);
         expect(input.toPlainText().isEmpty(), "IME composition committed before confirmation");
-        expect_visible_text(canvas, input);
+        expect_visible_text(canvas, input, color);
 
         QInputMethodEvent entry;
         entry.setCommitString(text);
         QApplication::sendEvent(&input, &entry);
         expect(input.toPlainText() == text, "the text field did not accept mixed-script input");
-        expect_visible_text(canvas, input);
+        expect_visible_text(canvas, input, color);
+    };
+    const auto choose_color = [](QWidget &toolbar, const QColor &color) {
+        auto *button = panel_button(toolbar, QStringLiteral("颜色"));
+        bool selected = false;
+        QTimer::singleShot(50, button, [&] {
+            if (auto *dialog = qobject_cast<QColorDialog *>(QApplication::activeModalWidget())) {
+                dialog->setCurrentColor(color);
+                selected = true;
+                dialog->accept();
+            }
+        });
+        button->click();
+        expect(selected, "the annotation color picker did not open");
+        QApplication::processEvents();
     };
     const auto scroll = [](QWidget &target, QPoint point, int delta) {
         QWheelEvent event(point, target.mapToGlobal(point), QPoint(), QPoint(0, delta), Qt::NoButton,
@@ -1578,11 +1595,18 @@ void test_image_text_tool() {
 
         font->setCurrentText(QStringLiteral("Times New Roman"));
         font_size->setValue(46);
-        type_text(*canvas, *input, at(215, 165), QStringLiteral("Title"));
+        const QColor green("#0a833d");
+        const QColor purple("#822bc5");
+        choose_color(editor, green);
+        type_text(*canvas, *input, at(215, 165), QStringLiteral("Title"), green);
+        choose_color(editor, purple);
+        expect(input->isVisible() && input->toPlainText() == QStringLiteral("Title"),
+               "choosing a color committed the active draft");
+        expect_visible_text(*canvas, *input, purple);
         expect(input->font().family() == QStringLiteral("Times New Roman"), "the draft did not use the selected font");
         panel_button(editor, QStringLiteral("完成编辑"))->click();
         expect(result.size() == original.size() && has_text_ink(result, QRect(53, 62, 150, 40)) &&
-               has_text_ink(result, QRect(210, 165, 160, 55)), "finishing did not export both text objects");
+               has_text_ink(result, QRect(210, 165, 160, 55), purple), "finishing did not export both text objects in their colors");
     }
 
     {
@@ -1598,11 +1622,13 @@ void test_image_text_tool() {
         auto *canvas = editor ? editor->findChild<QWidget *>("annotationCanvas") : nullptr;
         expect(canvas, "the screenshot editor did not open");
         auto *input = select_text(*editor, *canvas);
-        type_text(*canvas, *input, {30, 45}, QStringLiteral("文本 OCR"));
+        const QColor blue("#214ba5");
+        choose_color(*editor, blue);
+        type_text(*canvas, *input, {30, 45}, QStringLiteral("文本 OCR"), blue);
         drag_widget(*canvas, {280, 140}, {280, 140});
         expect(!input->isVisible(), "clicking outside the text frame did not commit the draft");
         panel_button(*editor, QStringLiteral("完成编辑"))->click();
-        expect(has_text_ink(panel->image(), QRect(29, 44, 150, 50)), "the screenshot crop did not receive the text");
+        expect(has_text_ink(panel->image(), QRect(29, 44, 150, 50), blue), "the screenshot crop did not receive the selected text color");
     }
 
     {
@@ -1613,10 +1639,14 @@ void test_image_text_tool() {
         expect(canvas && toolbar, "the pin markup widgets did not open");
         auto *input = select_text(*toolbar, *canvas);
         type_text(*canvas, *input, {canvas->width() / 5, canvas->height() / 4}, QStringLiteral("贴图 Pin"));
+        const QColor purple("#822bc5");
+        choose_color(*toolbar, purple);
+        expect(input->isVisible() && input->toPlainText() == QStringLiteral("贴图 Pin"),
+               "changing color closed the pinned text draft");
         const int text_size = input->font().pixelSize();
         scroll(*input, input->rect().center(), 240);
         expect(input->font().pixelSize() > text_size, "scrolling the pinned input did not enlarge the text");
-        expect_visible_text(*canvas, *input);
+        expect_visible_text(*canvas, *input, purple);
 
         auto &box = *input->parentWidget();
         if (QApplication::platformName() == "windows") {
@@ -1634,7 +1664,7 @@ void test_image_text_tool() {
                input->isVisible(), "the top-left handle did not resize the text around the lower-right corner");
         panel_button(*toolbar, QStringLiteral("完成编辑"))->click();
         const auto frame = pin->grab().toImage();
-        expect(has_text_ink(frame, frame.rect()), "the pin did not show committed text");
+        expect(has_text_ink(frame, frame.rect(), purple), "the pin did not show committed text in the selected color");
         expect(!input->isVisible(), "finishing a pinned edit left the text input visible");
     }
 }
@@ -3005,7 +3035,7 @@ int main(int argc, char **argv) try {
     }
     if (args.size() == 2 && args[1] == "--image-text") {
         test_image_text_tool();
-        out << "PASS: transparent multiline text, frame transforms, focus commit, history and pin export\n";
+        out << "PASS: live text color, transparent multiline input, frame transforms, history and pin export\n";
         return 0;
     }
     if (args.size() == 2 && args[1] == "--pin-zoom") {
