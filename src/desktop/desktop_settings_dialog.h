@@ -75,6 +75,7 @@ private:
     CaptureShortcutEdit *hotkey_;
     QComboBox *capture_color_format_;
     QCheckBox *pin_image_glow_;
+    QComboBox *color_scheme_;
     QCheckBox *launch_at_login_;
     QPushButton *start_;
     QLabel *status_dot_;

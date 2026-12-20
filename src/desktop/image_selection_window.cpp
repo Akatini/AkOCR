@@ -1,6 +1,7 @@
 #include "image_selection_window.h"
 
 #include "desktop_jobs.h"
+#include "desktop_theme.h"
 #include "desktop_toolbar.h"
 #include "image_windows.h"
 #include "progress_spinner.h"
@@ -20,7 +21,6 @@
 #include <QShortcut>
 #include <QSplitter>
 #include <QStringList>
-#include <QStyleHints>
 #include <QTabBar>
 #include <QVBoxLayout>
 
@@ -49,7 +49,7 @@ struct WorkbenchColors {
 };
 
 WorkbenchColors workbench_colors(const QWidget &widget) {
-    if (desktop_uses_dark_colors(widget)) {
+    if (DesktopTheme::instance().uses_dark_colors(widget)) {
         return {"#1b2232", "#222b3e", "#3d4961", "#242e43", "#e7ebf6", "#aebbd3",
                 "#2e3951", "#343f6c", "#c4cdff", "#abb7ff", "#1d285d", "#858fac", "#91a1ff"};
     }
@@ -253,7 +253,7 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
 
     filename_->installEventFilter(this);
     apply_appearance();
-    connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this] { apply_appearance(); });
+    connect(&DesktopTheme::instance(), &DesktopTheme::changed, this, &ImageSelectionWindow::apply_appearance);
     update_reference_actions();
 }
 

@@ -282,6 +282,13 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     capture->addRow(tr("悬浮贴图"), pin_image_glow_);
 
     auto *global = add_page(*tabs_, tr("全局设置"));
+    color_scheme_ = new QComboBox;
+    color_scheme_->setObjectName("desktopColorScheme");
+    color_scheme_->addItem(tr("随系统"), static_cast<int>(Qt::ColorScheme::Unknown));
+    color_scheme_->addItem(tr("亮色"), static_cast<int>(Qt::ColorScheme::Light));
+    color_scheme_->addItem(tr("暗色"), static_cast<int>(Qt::ColorScheme::Dark));
+    color_scheme_->setCurrentIndex(color_scheme_->findData(static_cast<int>(preferences.color_scheme)));
+    global->addRow(tr("界面主题"), color_scheme_);
     launch_at_login_ = new QCheckBox(tr("登录 Windows 时启动 AkOCR"));
     launch_at_login_->setObjectName("launchAtLogin");
     launch_at_login_->setChecked(launch_at_login);
@@ -527,7 +534,8 @@ DesktopSettings DesktopSettingsDialog::preferences() const {
             config_directory_, provider_->currentData().toString(),
             language_->currentText(), hotkey_->shortcut(), translation(), pin_image_glow_->isChecked(),
             auto_translate_selection_->isChecked(),
-            static_cast<CaptureColorFormat>(capture_color_format_->currentData().toInt())};
+            static_cast<CaptureColorFormat>(capture_color_format_->currentData().toInt()),
+            static_cast<Qt::ColorScheme>(color_scheme_->currentData().toInt())};
 }
 
 DesktopTranslationSettings DesktopSettingsDialog::translation() const {

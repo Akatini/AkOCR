@@ -12,7 +12,6 @@ enum class ToolbarIcon {
     pen, rectangle, arrow, text, eraser, copy, pin, recognize, translate, image, save, close, undo, redo, done, color, folder, clipboard
 };
 
-bool desktop_uses_dark_colors(const QWidget &widget);
 QIcon desktop_toolbar_icon(ToolbarIcon icon, const QColor &normal, const QColor &disabled, const QColor &checked = {});
 
 class DesktopToolbar : public QWidget {

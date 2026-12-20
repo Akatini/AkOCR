@@ -97,6 +97,7 @@ DesktopSettings DesktopSettings::load() {
     const auto translation_protocol = saved.value("translation/protocol").toString() == "anthropic"
         ? QStringLiteral("anthropic") : QStringLiteral("openai");
     const auto batch_mode = static_cast<TranslationBatchMode>(saved.value("translation/batch_mode").toInt());
+    const auto color_scheme = static_cast<Qt::ColorScheme>(saved.value("global/color_scheme").toInt());
     return {
         static_cast<DesktopOcrBackend>(qBound(0, backend, 3)),
         static_cast<OcrExecutionProvider>(qBound(0, device, 2)),
@@ -118,12 +119,14 @@ DesktopSettings DesktopSettings::load() {
         },
         saved.value("capture/pin_image_glow", true).toBool(),
         saved.value("ocr/auto_translate_selection", true).toBool(),
-        saved.value("capture/color_format").toString() == "hsv" ? CaptureColorFormat::hsv : CaptureColorFormat::rgb
+        saved.value("capture/color_format").toString() == "hsv" ? CaptureColorFormat::hsv : CaptureColorFormat::rgb,
+        color_scheme == Qt::ColorScheme::Light || color_scheme == Qt::ColorScheme::Dark ? color_scheme : Qt::ColorScheme::Unknown
     };
 }
 
 void DesktopSettings::save() const {
     QSettings target;
+    target.setValue("global/color_scheme", static_cast<int>(color_scheme));
     target.setValue("ocr/backend", static_cast<int>(backend));
     target.setValue("ocr/device", static_cast<int>(device));
     target.setValue("ocr/detector", detector);

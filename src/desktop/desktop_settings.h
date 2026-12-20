@@ -34,6 +34,7 @@ struct DesktopSettings {
     bool pin_image_glow = true;
     bool auto_translate_selection = true;
     CaptureColorFormat capture_color_format = CaptureColorFormat::rgb;
+    Qt::ColorScheme color_scheme = Qt::ColorScheme::Unknown;
 
     static QString migrate_ocr_config(const QString &application_directory);
     static DesktopSettings load();

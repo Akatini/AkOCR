@@ -59,6 +59,8 @@
 #include "desktop_app.h"
 #include "desktop_jobs.h"
 #include "desktop_settings_dialog.h"
+#include "desktop_theme.h"
+#include "desktop_toolbar.h"
 #include "image/image_text_editor.h"
 #include "image/text_baseline.h"
 #include "image_selection_window.h"
@@ -2253,6 +2255,76 @@ void test_restore_settings_from_tray() {
     expect(activated, "the restored settings window did not become active");
 }
 
+void test_desktop_theme() {
+    constexpr auto setting_key = "global/color_scheme";
+    QSettings saved;
+    const auto previous = saved.value(setting_key);
+    saved.remove(setting_key);
+    auto &theme = DesktopTheme::instance();
+    theme.apply(Qt::ColorScheme::Unknown);
+    const auto restore = qScopeGuard([&] {
+        if (previous.isValid()) {
+            saved.setValue(setting_key, previous);
+        } else {
+            saved.remove(setting_key);
+        }
+        theme.apply(DesktopSettings::load().color_scheme);
+    });
+
+    const auto preferences = DesktopSettings::load();
+    expect(preferences.color_scheme == Qt::ColorScheme::Unknown, "a new installation did not follow the system");
+    DesktopJobs jobs;
+    DesktopSettingsDialog dialog(preferences, jobs);
+    auto *combo = dialog.findChild<QComboBox *>("desktopColorScheme");
+    auto *tabs = dialog.findChild<QTabWidget *>();
+    expect(combo && tabs && tabs->tabText(tabs->indexOf(combo->parentWidget())) == QStringLiteral("全局设置") &&
+           !combo->isEditable() && combo->count() == 3 && combo->currentText() == QStringLiteral("随系统") &&
+           combo->itemText(1) == QStringLiteral("亮色") && combo->itemText(2) == QStringLiteral("暗色"),
+           "the global theme menu did not offer the three color schemes");
+
+    ImageSelectionWindow workbench;
+    DesktopToolbar toolbar(nullptr);
+    const auto header_color = [&] {
+        return workbench.grab().toImage().pixelColor(1, 1);
+    };
+    const auto system_header = header_color();
+    const auto system_palette = QApplication::palette();
+    for (const auto scheme : {Qt::ColorScheme::Dark, Qt::ColorScheme::Light}) {
+        combo->setCurrentIndex(combo->findData(static_cast<int>(scheme)));
+        const auto selected = dialog.preferences();
+        expect(selected.color_scheme == scheme, "the selected theme did not reach desktop preferences");
+        expect(DesktopSettings::load().color_scheme != scheme, "the theme was written before saving");
+        selected.save();
+        theme.apply(selected.color_scheme);
+        QApplication::processEvents();
+        const bool dark = scheme == Qt::ColorScheme::Dark;
+        expect(DesktopSettings::load().color_scheme == scheme && theme.uses_dark_colors(workbench) == dark &&
+               header_color() == QColor(dark ? "#222b3e" : "#f7f8fc") &&
+               toolbar.styleSheet().contains(dark ? "#1b2232" : "#f9fafc") &&
+               (dialog.palette().color(QPalette::Window).lightness() < 128) == dark,
+               "the saved theme did not update the open desktop surfaces");
+    }
+
+    theme.apply(Qt::ColorScheme::Dark);
+    {
+        DesktopApp desktop;
+        expect(!theme.uses_dark_colors(workbench), "desktop startup did not apply the persisted light theme");
+    }
+    DesktopSettingsDialog reopened(DesktopSettings::load(), jobs);
+    auto *restored = reopened.findChild<QComboBox *>("desktopColorScheme");
+    expect(restored && restored->currentText() == QStringLiteral("亮色"), "reopening settings lost the theme choice");
+    restored->setCurrentIndex(restored->findData(static_cast<int>(Qt::ColorScheme::Unknown)));
+    reopened.preferences().save();
+    theme.apply(DesktopSettings::load().color_scheme);
+    QApplication::processEvents();
+    expect(DesktopSettings::load().color_scheme == Qt::ColorScheme::Unknown &&
+           header_color() == system_header && QApplication::palette() == system_palette,
+           "following the system did not restore the Windows theme");
+
+    saved.setValue(setting_key, 99);
+    expect(DesktopSettings::load().color_scheme == Qt::ColorScheme::Unknown, "an unknown theme did not fall back to the system");
+}
+
 void test_ocr_config_migration() {
     const QTemporaryDir directory;
     expect(directory.isValid(), "cannot isolate OCR config migration");
@@ -3044,6 +3116,11 @@ int main(int argc, char **argv) try {
         out << "PASS: pin zoom, dragging and inline annotation on " << app.platformName() << '\n';
         return 0;
     }
+    if (args.size() == 2 && args[1] == "--theme") {
+        test_desktop_theme();
+        out << "PASS: light, dark and system themes, live repaint and preference persistence\n";
+        return 0;
+    }
     if (args.size() == 2 && args[1] == "--workbench") {
         test_image_selection();
         out << "PASS: workbench actions, comparison, staging and history\n";
@@ -3098,6 +3175,7 @@ int main(int argc, char **argv) try {
     test_service_status();
     test_selection_translation();
     test_restore_settings_from_tray();
+    test_desktop_theme();
     test_ocr_config_migration();
     test_ocr_settings();
     test_capture_shortcut();

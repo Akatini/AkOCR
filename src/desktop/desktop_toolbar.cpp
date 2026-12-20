@@ -1,12 +1,13 @@
 #include "desktop_toolbar.h"
 
+#include "desktop_theme.h"
+
 #include <QApplication>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
-#include <QStyleHints>
 #include <QVBoxLayout>
 
 #include <initializer_list>
@@ -128,12 +129,6 @@ QPixmap icon_pixmap(ToolbarIcon icon, const QColor &color) {
 
 } // namespace
 
-bool desktop_uses_dark_colors(const QWidget &widget) {
-    const auto scheme = QGuiApplication::styleHints()->colorScheme();
-    return scheme == Qt::ColorScheme::Dark ||
-           (scheme == Qt::ColorScheme::Unknown && widget.palette().color(QPalette::Window).lightness() < 128);
-}
-
 QIcon desktop_toolbar_icon(ToolbarIcon icon, const QColor &normal, const QColor &disabled, const QColor &checked) {
     QIcon result(icon_pixmap(icon, normal));
     result.addPixmap(icon_pixmap(icon, disabled), QIcon::Disabled);
@@ -154,7 +149,7 @@ DesktopToolbar::DesktopToolbar(QWidget *parent, Qt::WindowFlags flags)
     layout_->setContentsMargins(margin, margin, margin, margin);
     layout_->setSpacing(spacing);
     apply_palette();
-    connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this] { apply_palette(); });
+    connect(&DesktopTheme::instance(), &DesktopTheme::changed, this, &DesktopToolbar::apply_palette);
 }
 
 QHBoxLayout &DesktopToolbar::add_group() {
@@ -228,7 +223,7 @@ void DesktopToolbar::show_color(QPushButton &button, const QColor &color) {
 }
 
 void DesktopToolbar::apply_palette() {
-    dark_ = desktop_uses_dark_colors(*this);
+    dark_ = DesktopTheme::instance().uses_dark_colors(*this);
     surface_ = QColor(dark_ ? "#252e44" : "#fcfcff");
     border_ = QColor(dark_ ? "#46526d" : "#d6dded");
     const QString foreground = dark_ ? "#e7ebf6" : "#26334e";

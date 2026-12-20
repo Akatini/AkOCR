@@ -3,6 +3,7 @@
 #include "capture_overlay.h"
 #include "capture_panel.h"
 #include "desktop_settings_dialog.h"
+#include "desktop_theme.h"
 #include "image_selection_window.h"
 #include "image_windows.h"
 #include "result_window.h"
@@ -70,6 +71,8 @@ unsigned int chord_virtual_key(const RAWKEYBOARD &key) {
 } // namespace
 
 DesktopApp::DesktopApp() {
+    const auto preferences = DesktopSettings::load();
+    DesktopTheme::instance().apply(preferences.color_scheme);
     tray_.setIcon(QApplication::windowIcon());
     task_status_ = tray_menu_.addAction(QString{});
     task_status_->setEnabled(false);
@@ -117,7 +120,7 @@ DesktopApp::DesktopApp() {
     });
     qApp->installNativeEventFilter(this);
     tray_.show();
-    if (!set_hotkey(DesktopSettings::load().hotkey)) {
+    if (!set_hotkey(preferences.hotkey)) {
         tray_.showMessage(tr("快捷键已被占用"), tr("仍可通过托盘菜单开始截屏。"), QSystemTrayIcon::Warning);
     }
 }
@@ -405,6 +408,7 @@ void DesktopApp::settings() {
             return;
         }
         preferences.save();
+        DesktopTheme::instance().apply(preferences.color_scheme);
         if (pin_image_glow != preferences.pin_image_glow) {
             pin_image_glow = preferences.pin_image_glow;
             set_pinned_image_glow(pin_image_glow);
