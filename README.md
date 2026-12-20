@@ -1,87 +1,88 @@
 # AkOCR
 
-<img src="assets/doc_media/iris-icon.png" width="96" height="96" alt="AkOCR 的像素鸢尾花图标">
+<img src="assets/doc_media/iris-icon.png" width="72" height="72" alt="AkOCR 图标">
 
-AkOCR 是由 C++ 开发的 Windows 截图与 OCR 工具，目前仍在开发中。可从托盘开始截图，也可在图片工作台打开或粘贴已有图片。两个入口都支持标注、识别、翻译和译图。
+AkOCR 是一款用 C++ 和 Qt 开发的 Windows 截图工具。截图后可以直接编辑、贴图、识别文字，也可以把译文放回图中。已有图片可在图片工作台打开或粘贴。识别和翻译可以分别选择本地模型或网络服务。项目还在开发中。
 
-![AkOCR 功能总览。多屏截图与图片工作台都支持标注、识别、译文和译图。识别与翻译的服务可独立配置。](assets/doc_media/overview.svg)
+[演示视频](#演示视频) · [模型下载与配置](#模型下载与配置) · [构建与运行](#构建与运行)
 
-## 多屏截图与贴图
+![亮色图片工作台，左侧为英文参考图，右侧为可暂存的中文译图](assets/doc_media/image-workbench.png)
 
-### 窗口点选与取色
+## 演示视频
 
-默认按 `Ctrl+Alt+A` 开始截图。鼠标移到任意屏幕上的窗口时会预览边框，单击选中该窗口，按住左键拖动可自由框选。选区可移动，也可拉边或拉角调整大小。
+录屏演示了截图取色、原位编辑、译图和图片工作台的操作。 [打开演示视频（2 分 18 秒，约 11 MB）](assets/doc_media/akocr-demo.mp4)
 
-鼠标旁的放大镜显示坐标和颜色，按 `C` 复制颜色值。颜色可在「设置 → 截图」中切换 RGB 或 HSV。选区确认后，坐标以选区左上角为起点。
+[![播放 AkOCR 录屏，画面为正在编辑的 OCR 文字云](assets/doc_media/akocr-demo-cover.jpg)](assets/doc_media/akocr-demo.mp4)
 
-![截屏时高亮鼠标下方的窗口，旁边的放大镜展示采样坐标与 RGB 颜色值](assets/doc_media/capture-window.png)
+## 截图、贴图与工作台
 
-### 标注与悬浮贴图
+- **截图**。默认按 `Ctrl+Alt+A`。可以跨屏选取窗口或拖动框选，用方向键微调鼠标位置。按 `C` 复制当前颜色，支持 RGB 和 HSV。选区确定后，坐标从选区左上角算起。
+- **编辑与贴图**。截图选区、悬浮贴图和图片工作台都能使用画笔、矩形、箭头、文本和橡皮擦，支持撤销与重做。悬浮贴图可拖动、滚轮缩放、双击关闭，也可以从托盘一次清除全部贴图。
+- **图片工作台**。选择文件或按 `Ctrl+V` 粘贴图片。参考图和结果图支持同步缩放、平移。右侧草稿可丢弃或暂存到左侧，暂存可用 `Ctrl+Z` 撤销、用 `Ctrl+Y` 重做。保存时以左侧参考图为准。
 
-用画笔、矩形、箭头和橡皮擦直接标注选区，支持撤销和重做。完成后可复制、保存为 PNG 或贴到桌面。
+![截图时点选窗口，鼠标旁显示采样坐标和 RGB 颜色](assets/doc_media/capture-window.png)
 
-![截图选区内的矩形、箭头与标注工具栏](assets/doc_media/capture-annotation.png)
+## 识别、译文与译图
 
-悬浮贴图可拖动、滚轮缩放、右键原位标注。双击关闭单张贴图，也可以从托盘右键菜单选择「清除全部贴图」。淡蓝光边可在设置中关闭，也可从单张贴图的右键菜单切换。
-
-![带淡蓝光边的悬浮贴图，箭头和矩形直接画在图上，标注工具栏在贴图下方](assets/doc_media/pin-annotation.png)
-
-## 图片工作台
-
-从托盘打开「图片工作台」，选择文件或按 `Ctrl+V` 粘贴图片。点「标注」可以在参考图上编辑，完成后右侧会出现「标注图」。右上角也可以切换到「识别」「译文」或「译图」，查看对应的结果。
-
-并排显示图片时，两侧可以同步缩放和查看同一位置。标注图和译图可暂存到左侧，使用 `Ctrl+Z` 撤销暂存、`Ctrl+Y` 重做，也可以丢弃右侧草稿。保存图片时以左侧参考图为准。
-
-![图片工作台里的真实翻译结果，左侧为英文原图，右侧为中文译图](assets/doc_media/image-workbench.png)
-
-## 三种文字结果
-
-| 操作 | 得到的结果 |
+| 操作 | 输出 |
 | --- | --- |
-| **识别** | 提取并复制图片里的文字。截图识别结果也支持划选翻译。 |
-| **译文** | 结合识别框的上下文，输出可复制的目标语言文本。截图工具栏上这个按钮叫「翻译」。 |
-| **译图** | 把译文贴回图片，尽量保留原文的位置、字号、颜色和角度。 |
+| **识别** | 提取并复制图片中的文字。独立识别结果窗口支持划选一段文字进行翻译。 |
+| **译文** | 结合邻近文字的上下文，输出可复制的目标语言文本。截图工具栏上的对应按钮是「翻译」。 |
+| **译图** | 将译文贴回图片，尽量保留原文的位置、角度、颜色和段间留白。空间紧张时会调整字号与行距。 |
 
-### 划选翻译
+![工程交接说明译图前后对照，展示标题、段落和编号清单的回贴效果](assets/doc_media/handover-translation.png)
 
-在截图的识别结果中，拖选左侧的一段文字，右侧会显示这段的译文。此功能可在「设置 → 文字识别」中关闭。
+[划选翻译实拍](assets/doc_media/selection-translation.png) · [倾斜文字译图效果](assets/doc_media/angled-translation.png)
 
-![识别结果左侧选中英文，右侧显示本地模型返回的中文译文](assets/doc_media/selection-translation.png)
+## 模型下载与配置
 
-### 译图前后对照
+### 本地文字识别
 
-下面两组对照使用本地 OCR 和本地翻译模型。倾斜文字按各自的方向和颜色贴回，交接说明保留了标题、段落、清单及段间留白。单个文字块如果无法安全回贴，会保留该处原图，译文仍可在「译文」中复制。
+项目使用 **PP-OCRv5 Server**。从下面分别下载检测模型、识别模型和字典。
 
-![不同角度和颜色的英文文字，与回贴到相同位置的中文译图并排显示](assets/doc_media/angled-translation.png)
-
-![英文工程交接说明与中文译图，标题、正文、编号清单和底部提示均按原位置排列](assets/doc_media/handover-translation.png)
-
-工作台、设置和结果窗口可用标题栏图钉切换置顶。「设置 → 全局设置」可开启开机自启，登录 Windows 后会自动启动到托盘。
-
-## 识别和翻译可独立配置
-
-可以用本地 OCR 提取文字，再交给大模型翻译，也可以让识别和翻译两步都在本机运行。
-
-| 环节 | 本地运行 | 远程服务 |
+| 在「设置 → 文字识别」中选择 | 下载地址 | 文件大小 |
 | --- | --- | --- |
-| **文字识别** | PP-OCRv5，需准备 ONNX 检测模型、识别模型和字典。推理设备可选 CPU、GPU（DirectML）或自动。 | 腾讯云 OCR，或使用 OpenAI、Anthropic 兼容的多模态大模型。多模态识别可搭配本地检测模型定位文字。 |
-| **翻译** | 选择 GGUF 翻译模型，由应用启动随附的 `llama-server`。 | 支持 OpenAI、Anthropic 兼容接口，两种翻译模板均默认指向 DeepSeek 的 `deepseek-flash`。 |
+| 检测模型（DET） | [PP-OCRv5 Server DET ONNX](https://www.modelscope.cn/models/PaddlePaddle/PP-OCRv5_server_det_onnx/resolve/master/inference.onnx) | 约 88 MB |
+| 识别模型（REC） | [PP-OCRv5 Server REC ONNX](https://www.modelscope.cn/models/PaddlePaddle/PP-OCRv5_server_rec_onnx/resolve/master/inference.onnx) | 约 85 MB |
+| 识别字典 | [ppocrv5_dict.txt](https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/dict/ppocrv5_dict.txt) | 约 74 KB |
 
-整图翻译可选择自动、分组或逐块处理。识别和翻译的接口与密钥分别设置。缺少必要配置时，对应按钮会变灰，把鼠标停在按钮上即可查看缺少什么。 [识别配置模板](config/ocr.providers.yaml) · [翻译配置模板](config/translation.providers.yaml)
+两个 ONNX 下载文件都叫 `inference.onnx`。可分别保存为 `PP-OCRv5_server_det_infer.onnx` 和 `PP-OCRv5_server_rec_infer.onnx`，或放在不同目录以免覆盖。字典按原名保存。
+
+打开「设置 → 文字识别」，将「识别来源」设为「本地 OCR」，通过「浏览」将三个文件填入对应栏，然后保存。推理设备选「自动」即可，应用会在可用时采用 DirectML，也可以手动选择 CPU 或 GPU（DirectML）。
+
+### 本地翻译
+
+本地翻译使用经过验证的 **Hy-MT3-1.8B Q4_K_M**。从 [ModelScope 下载 Hy-MT3-1.8B-Q4_K_M.gguf（约 1.35 GB）](https://www.modelscope.cn/models/Tencent-Hunyuan/Hy-MT3-1.8B-GGUF/resolve/master/Hy-MT3-1.8B-Q4_K_M.gguf)。
+
+打开「设置 → 翻译」，选择目标语言，将「翻译服务」设为「本地模型」，在「翻译模型」一栏选择下载的 `.gguf` 文件。监听端口可用默认的 `17860`。点击「保存并启动」可以提前加载模型，状态显示「服务就绪」后即可使用。仅点击底部「保存」时，应用会在首次翻译时启动随附的 `llama-server`。
+
+整图译文和译图的「翻译方式」可选自动、分组或逐块。自动模式下，本地模型逐块翻译，大模型优先分组。
+
+![设置窗口的亮暗对照，两侧展示翻译模型、端口和服务状态](assets/doc_media/settings-themes.png)
+
+「设置 → 全局设置」可选择亮色、暗色或随系统。选中即预览，保存会保留主题。
+
+### 云 OCR 与大模型
+
+- **文字识别**。在「设置 → 文字识别」中把「识别来源」设为「云服务」，选择腾讯云 OCR 或多模态大模型。多模态大模型按 OpenAI 或 Anthropic 兼容协议配置，所选模型需支持输入图片。也可以为多模态识别加上本地 DET 定位。
+- **翻译**。在「设置 → 翻译」中将「翻译服务」设为「大模型」，选择 OpenAI 或 Anthropic 兼容协议。两种翻译模板均默认指向 DeepSeek。
+- **填写配置**。使用对应页的「编辑 YAML」填写接口参数，再用「编辑密钥」保存凭据。识别和翻译的配置各自生效。 [识别模板](config/ocr.providers.yaml) · [翻译模板](config/translation.providers.yaml)
+
+缺少必要的模型文件或服务配置时，相关按钮会置灰。将鼠标移到按钮上可查看原因。
 
 ## 构建与运行
 
-需要 64 位 Windows、CMake 3.15+、C++17 编译器，以及与编译器匹配的 Qt 6.5+（Widgets、Network）。如果 CMake 找不到 Qt，可用 `CMAKE_PREFIX_PATH` 指向 Qt SDK。
+需要 64 位 Windows、CMake 3.15+、支持 C++17 的编译器，以及与编译器匹配的 Qt 6.5+（Widgets、Network）。若 CMake 找不到 Qt，可用 `CMAKE_PREFIX_PATH` 指向 Qt SDK。
 
 ```powershell
 cmake -B build
 cmake --build build --target ak_ocr_desktop
 ```
 
-双击 `bin/AkOCR.exe`，从系统托盘打开设置。多配置构建的程序位于 `bin/` 下对应的配置子目录。程序旁的 `config/` 存放默认模板和本机配置。本地模型需自行准备，再在设置中选择相应文件。
+启动 `bin/AkOCR.exe`，从系统托盘进入设置。多配置构建的程序位于 `bin/` 下对应的配置子目录。模型文件自行下载，可放在任意目录，再在设置中逐项选择。
 
-## C++ 接口
+## C++ 接口与许可证
 
-`OcrEngine` 返回整页文字和可用的坐标、置信度。结合 `TranslationEngine` 和 `OcrApplication`，可在自己的程序中使用图片识别、文字描框与替换、译文和译图。示例和耗时测试在 `example/`。 [对外接口说明](document/api/对外接口.md)
+项目提供 `OcrEngine`、`TranslationEngine` 和 `OcrApplication`。C++ 调用方可获取文字及可用的坐标、置信度，也可执行文字描框、替换和译图。示例位于 `example/`。 [对外接口说明](document/api/对外接口.md)
 
 项目采用 [Apache License 2.0](LICENSE)。
