@@ -16,6 +16,10 @@ public:
     void link_view(ImagePreview &other);
     void reset_view();
     QRectF image_rect() const;
+    void set_canvas_colors(const QColor &background, const QColor &border, const QColor &hint);
+
+signals:
+    void zoom_changed(double zoom);
 
 private:
     bool event(QEvent *event) override;
@@ -30,6 +34,9 @@ private:
     void set_view(double zoom, const QPointF &center);
 
     QImage image_;
+    QColor canvas_background_{"#eef3f9"};
+    QColor canvas_border_;
+    QColor empty_hint_{"#536b85"};
     QPointer<ImagePreview> linked_;
     double zoom_ = 1.0;
     QPointF center_{0.5, 0.5};

@@ -99,6 +99,13 @@ void paint_icon(QPainter &painter, ToolbarIcon icon) {
     case ToolbarIcon::done:
         line({{4, 10}, {8, 14}, {16, 6}});
         break;
+    case ToolbarIcon::folder:
+        line({{3, 15}, {3, 5}, {8, 5}, {10, 7}, {17, 7}, {17, 15}, {3, 15}});
+        break;
+    case ToolbarIcon::clipboard:
+        painter.drawRoundedRect(QRectF(7, 3, 6, 4), 1, 1);
+        line({{5, 5}, {4, 5}, {4, 17}, {16, 17}, {16, 5}, {15, 5}});
+        break;
     case ToolbarIcon::color:
         painter.setBrush(painter.pen().color());
         painter.drawEllipse(QPointF(10, 10), 5, 5);
@@ -120,6 +127,21 @@ QPixmap icon_pixmap(ToolbarIcon icon, const QColor &color) {
 }
 
 } // namespace
+
+bool desktop_uses_dark_colors(const QWidget &widget) {
+    const auto scheme = QGuiApplication::styleHints()->colorScheme();
+    return scheme == Qt::ColorScheme::Dark ||
+           (scheme == Qt::ColorScheme::Unknown && widget.palette().color(QPalette::Window).lightness() < 128);
+}
+
+QIcon desktop_toolbar_icon(ToolbarIcon icon, const QColor &normal, const QColor &disabled, const QColor &checked) {
+    QIcon result(icon_pixmap(icon, normal));
+    result.addPixmap(icon_pixmap(icon, disabled), QIcon::Disabled);
+    if (checked.isValid()) {
+        result.addPixmap(icon_pixmap(icon, checked), QIcon::Normal, QIcon::On);
+    }
+    return result;
+}
 
 DesktopToolbar::DesktopToolbar(QWidget *parent, Qt::WindowFlags flags)
     : QWidget(parent, flags), layout_(new QVBoxLayout(this)) {
@@ -206,9 +228,7 @@ void DesktopToolbar::show_color(QPushButton &button, const QColor &color) {
 }
 
 void DesktopToolbar::apply_palette() {
-    const auto scheme = QGuiApplication::styleHints()->colorScheme();
-    dark_ = scheme == Qt::ColorScheme::Dark ||
-            (scheme == Qt::ColorScheme::Unknown && palette().color(QPalette::Window).lightness() < 128);
+    dark_ = desktop_uses_dark_colors(*this);
     surface_ = QColor(dark_ ? "#252e44" : "#fcfcff");
     border_ = QColor(dark_ ? "#46526d" : "#d6dded");
     const QString foreground = dark_ ? "#e7ebf6" : "#26334e";
@@ -250,11 +270,9 @@ void DesktopToolbar::update_icon(const Button &button) const {
     }
     const QColor foreground(dark_ ? "#e7ebf6" : "#26334e");
     const QColor on_primary(dark_ ? "#1d285d" : "#ffffff");
-    QIcon icon;
-    icon.addPixmap(icon_pixmap(button.icon, button.primary ? on_primary : foreground));
-    icon.addPixmap(icon_pixmap(button.icon, QColor(dark_ ? "#c4cdff" : "#4959ba")), QIcon::Normal, QIcon::On);
-    icon.addPixmap(icon_pixmap(button.icon, QColor(dark_ ? "#858fac" : "#7b849a")), QIcon::Disabled);
-    button.widget->setIcon(icon);
+    button.widget->setIcon(desktop_toolbar_icon(button.icon, button.primary ? on_primary : foreground,
+                                               QColor(dark_ ? "#858fac" : "#7b849a"),
+                                               QColor(dark_ ? "#c4cdff" : "#4959ba")));
 }
 
 void DesktopToolbar::paintEvent(QPaintEvent *) {

@@ -1559,9 +1559,13 @@ void ImagePreview::link_view(ImagePreview &other) {
     }
     linked_ = &other;
     other.linked_ = this;
+    const bool changed = other.zoom_ != zoom_;
     other.zoom_ = zoom_;
     other.center_ = center_;
     other.update();
+    if (changed) {
+        emit other.zoom_changed(zoom_);
+    }
     update();
 }
 
@@ -1578,12 +1582,12 @@ bool ImagePreview::event(QEvent *event) {
 }
 
 QRectF ImagePreview::viewport_rect() const {
-    auto area = size();
+    auto area = contentsRect().size();
     if (linked_ && linked_->isVisible()) {
-        area = area.boundedTo(linked_->size());
+        area = area.boundedTo(linked_->contentsRect().size());
     }
     QRectF viewport{QPointF(), QSizeF(area)};
-    viewport.moveCenter(QRectF(rect()).center());
+    viewport.moveCenter(QRectF(contentsRect()).center());
     return viewport;
 }
 
@@ -1616,21 +1620,43 @@ QRectF ImagePreview::image_rect() const {
 }
 
 void ImagePreview::set_view(double zoom, const QPointF &center) {
+    const bool changed = zoom_ != zoom;
     zoom_ = zoom;
     center_ = bounded_center(center, image_size(zoom));
     if (linked_) {
+        const bool linked_changed = linked_->zoom_ != zoom;
         linked_->zoom_ = zoom_;
         linked_->center_ = center_;
         linked_->update();
+        if (linked_changed) {
+            emit linked_->zoom_changed(zoom);
+        }
     }
+    update();
+    if (changed) {
+        emit zoom_changed(zoom);
+    }
+}
+
+void ImagePreview::set_canvas_colors(const QColor &background, const QColor &border, const QColor &hint) {
+    canvas_background_ = background;
+    canvas_border_ = border;
+    empty_hint_ = hint;
     update();
 }
 
 void ImagePreview::paintEvent(QPaintEvent *) {
     QPainter painter(this);
-    painter.fillRect(rect(), QColor("#eef3f9"));
+    if (canvas_border_.isValid()) {
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(canvas_border_);
+        painter.setBrush(canvas_background_);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
+    } else {
+        painter.fillRect(rect(), canvas_background_);
+    }
     if (image_.isNull()) {
-        painter.setPen(QColor("#536b85"));
+        painter.setPen(empty_hint_);
         painter.drawText(rect(), Qt::AlignCenter, tr("请选择或粘贴图片"));
         return;
     }

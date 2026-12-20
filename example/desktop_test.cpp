@@ -321,7 +321,20 @@ void expect_disabled_hint(QPushButton &button, const QString &reason) {
     const auto point = button.rect().center();
     QHelpEvent hover(QEvent::ToolTip, point, button.mapToGlobal(point));
     QApplication::sendEvent(&button, &hover);
-    expect(QToolTip::isVisible() && QToolTip::text().contains(reason), "hovering over a disabled action did not show its reason");
+    const auto shows_reason = [&] { return QToolTip::isVisible() && QToolTip::text().contains(reason); };
+    if (!shows_reason()) {
+        QEventLoop tooltip_events;
+        QTimer poll;
+        QObject::connect(&poll, &QTimer::timeout, &tooltip_events, [&] {
+            if (shows_reason()) {
+                tooltip_events.quit();
+            }
+        });
+        poll.start(20);
+        QTimer::singleShot(1000, &tooltip_events, &QEventLoop::quit);
+        tooltip_events.exec();
+    }
+    expect(shows_reason(), "hovering over a disabled action did not show its reason");
     QToolTip::hideText();
 }
 
@@ -918,7 +931,7 @@ void test_image_selection() {
 
     window->show_result(DesktopTask::translate_image, QStringLiteral("翻译结果"), "translation without an image", {}, 2);
     auto *failure = splitter->widget(1)->findChild<QPlainTextEdit *>();
-    const auto *failure_status = window->findChild<QLabel *>("imageSelectionStatus");
+    const auto *failure_status = window->findChild<QLabel *>("workbenchResultTitle");
     expect(image_tab->isChecked() && failure_status && failure_status->text() == QStringLiteral("译图失败") &&
            failure && failure->toPlainText().contains(QStringLiteral("2 处文字未能回贴")) &&
            !failure->toPlainText().contains("translation without an image"),
@@ -934,7 +947,7 @@ void test_image_selection() {
     const auto previews = window->findChildren<ImagePreview *>();
     expect(previews.size() == 2 && image_tab->isChecked() && !window->findChild<QTabBar *>(),
            "the translated image did not open under the top-level task controls");
-    auto *original = qobject_cast<ImagePreview *>(splitter->widget(0));
+    auto *original = splitter->widget(0)->findChild<ImagePreview *>();
     auto *comparison = splitter->widget(1)->findChild<ImagePreview *>();
     expect(original && comparison, "original and translated canvases are missing");
     splitter->setSizes({530, 290});
@@ -988,6 +1001,12 @@ void test_image_selection() {
     QApplication::sendEvent(comparison, &zoom_out);
     expect(qAbs(original->image_rect().width() - initial_width) < 1e-6 && same_region(),
            "zooming out on the translated image did not restore both previews");
+    QApplication::sendEvent(original, &zoom);
+    auto *reset = panel_button(*window, QStringLiteral("适应窗口"));
+    expect(reset->text().contains('%'), "zoom status did not show the current scale");
+    reset->click();
+    expect(qAbs(original->image_rect().width() - initial_width) < 1e-6 && same_region(),
+           "fit to window did not reset both previews");
 
     const auto save_reference = [&](const QString &destination) {
         QTimer::singleShot(0, window, [&] {
@@ -999,7 +1018,13 @@ void test_image_selection() {
         panel_button(*window, QStringLiteral("保存图片"))->click();
         return QImage(destination);
     };
-    auto *stage = panel_button(*window, QStringLiteral("暂存到左侧"));
+    auto *stage = panel_button(*splitter->widget(1), QStringLiteral("暂存到左侧"));
+    auto *save = panel_button(*splitter->widget(0), QStringLiteral("保存图片"));
+    expect(save->mapToGlobal(QPoint()).y() == stage->mapToGlobal(QPoint()).y(),
+           "the draft and reference actions were not aligned below their own previews");
+    auto *right_copy = panel_button(*splitter->widget(1), QStringLiteral("复制图片"));
+    right_copy->click();
+    expect(QApplication::clipboard()->image() == translated, "the right copy action copied the wrong pane");
     expect(stage->isVisible() && original->image().pixelColor(0, 0) == QColor(Qt::white),
            "showing the image draft replaced the reference before staging");
     expect(save_reference(directory.filePath("before-staging.png")).pixelColor(0, 0) == QColor(Qt::white),
@@ -1022,6 +1047,10 @@ void test_image_selection() {
            "saving after undo did not use the restored reference");
     reference_shortcut(Qt::Key_Y);
     expect(original->image() == translated, "Ctrl+Y did not restore the staged reference");
+    panel_button(*splitter->widget(0), QStringLiteral("撤销暂存"))->click();
+    expect(original->image().pixelColor(0, 0) == QColor(Qt::white), "the undo button did not restore the previous reference");
+    panel_button(*splitter->widget(0), QStringLiteral("重做暂存"))->click();
+    expect(original->image() == translated, "the redo button did not restore the staged reference");
 
     panel_button(*window, QStringLiteral("编辑"))->click();
     auto *annotation = QApplication::activeModalWidget();
@@ -2983,6 +3012,11 @@ int main(int argc, char **argv) try {
         test_pinned_image_controls(true);
         test_pinned_image_annotation(true);
         out << "PASS: pin zoom, dragging and inline annotation on " << app.platformName() << '\n';
+        return 0;
+    }
+    if (args.size() == 2 && args[1] == "--workbench") {
+        test_image_selection();
+        out << "PASS: workbench actions, comparison, staging and history\n";
         return 0;
     }
     if (args.size() == 2 && args[1] == "--capture-tools") {

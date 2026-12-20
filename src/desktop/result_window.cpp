@@ -74,7 +74,9 @@ ResultView create_result_view(QWidget &parent, const QString &text, const QImage
     view.actions = new QWidget(&parent);
     auto *footer = new QHBoxLayout(view.actions);
     footer->setContentsMargins(0, 0, 0, 0);
-    footer->addStretch();
+    if (!reference) {
+        footer->addStretch();
+    }
     const auto displays_text = [tabs = view.navigation, text_tab = view.text_tab, has_image] {
         return !has_image || (tabs && tabs->currentIndex() == text_tab);
     };
@@ -88,12 +90,14 @@ ResultView create_result_view(QWidget &parent, const QString &text, const QImage
         }
         copy->setText(QObject::tr("已复制"));
     });
+    view.copy_button = copy;
     footer->addWidget(copy);
     if (has_image) {
         auto *pin = new QPushButton(QObject::tr("贴图"), view.actions);
         QObject::connect(pin, &QPushButton::clicked, view.actions, [preview] {
             pin_desktop_image(preview->image(), QCursor::pos());
         });
+        view.pin_button = pin;
         footer->addWidget(pin);
         QPushButton *annotate = nullptr;
         QPushButton *save = nullptr;

@@ -6,6 +6,7 @@
 class ImagePreview;
 class DesktopJobs;
 class QDialog;
+class QPushButton;
 class QTabBar;
 class QWidget;
 enum class DesktopTask;
@@ -14,6 +15,8 @@ struct ResultView {
     QWidget *content = nullptr;
     QTabBar *navigation = nullptr;
     QWidget *actions = nullptr;
+    QPushButton *copy_button = nullptr;
+    QPushButton *pin_button = nullptr;
     int text_tab = -1;
     QString notice;
 };
