@@ -73,7 +73,6 @@ private:
     QLabel *filename_;
     QLabel *status_;
     QLabel *result_title_;
-    QPushButton *zoom_reset_;
     QWidget *progress_;
     QLabel *progress_label_;
     QWidget *actions_;

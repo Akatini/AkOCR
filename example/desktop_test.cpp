@@ -970,12 +970,17 @@ void test_image_selection() {
             (sample(*original, QRectF(original->rect()).center()) -
              sample(*comparison, QRectF(comparison->rect()).center())).manhattanLength() < 1e-6;
     };
+    auto *reset = panel_button(*window, QStringLiteral("重置缩放"));
+    expect(reset->isHidden(), "the reset control was shown before zooming");
+    const auto preview_size = original->size();
     const auto anchor = original->rect().center() + QPoint(20, 9);
     const auto before = sample(*original, anchor);
     const auto initial_width = comparison->image_rect().width();
     QWheelEvent zoom(anchor, original->mapToGlobal(anchor), QPoint(), QPoint(0, 360), Qt::NoButton,
                      Qt::NoModifier, Qt::NoScrollPhase, false);
     QApplication::sendEvent(original, &zoom);
+    QApplication::processEvents();
+    expect(reset->isVisible() && original->size() == preview_size, "the reset control was missing or resized the preview");
     expect(comparison->image_rect().width() > initial_width && same_region() &&
            (sample(*original, anchor) - before).manhattanLength() < 1e-6, "mouse-anchored zoom did not update both previews");
 
@@ -1006,12 +1011,13 @@ void test_image_selection() {
     QApplication::sendEvent(comparison, &zoom_out);
     expect(qAbs(original->image_rect().width() - initial_width) < 1e-6 && same_region(),
            "zooming out on the translated image did not restore both previews");
+    expect(reset->isHidden(), "the reset control was shown at fit scale");
     QApplication::sendEvent(original, &zoom);
-    auto *reset = panel_button(*window, QStringLiteral("适应窗口"));
-    expect(reset->text().contains('%'), "zoom status did not show the current scale");
+    expect(reset->isVisible() && reset->text().contains('%'), "zoom status did not show the current scale");
     reset->click();
     expect(qAbs(original->image_rect().width() - initial_width) < 1e-6 && same_region(),
            "fit to window did not reset both previews");
+    expect(reset->isHidden(), "resetting the zoom did not hide the reset control");
 
     const auto save_reference = [&](const QString &destination) {
         QTimer::singleShot(0, window, [&] {

@@ -241,13 +241,21 @@ ImageSelectionWindow::ImageSelectionWindow() : QWidget(nullptr, Qt::Window) {
     status_->setWordWrap(true);
     status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     status_row->addWidget(status_, 1);
-    zoom_reset_ = new QPushButton(tr("适应窗口"), status_bar);
-    zoom_reset_->setAccessibleName(tr("适应窗口"));
-    zoom_reset_->setToolTip(tr("恢复预览缩放和位置"));
-    status_row->addWidget(zoom_reset_);
-    connect(zoom_reset_, &QPushButton::clicked, preview_, &ImagePreview::reset_view);
-    connect(preview_, &ImagePreview::zoom_changed, this, [this](double zoom) {
-        zoom_reset_->setText(qFuzzyCompare(zoom, 1.0) ? tr("适应窗口") : tr("%1% · 重置").arg(qRound(zoom * 100)));
+    auto *zoom_reset = new QPushButton(tr("重置缩放"), status_bar);
+    zoom_reset->setAccessibleName(tr("重置缩放"));
+    zoom_reset->setToolTip(tr("恢复预览缩放和位置"));
+    auto size_policy = zoom_reset->sizePolicy();
+    size_policy.setRetainSizeWhenHidden(true);
+    zoom_reset->setSizePolicy(size_policy);
+    zoom_reset->hide();
+    status_row->addWidget(zoom_reset);
+    connect(zoom_reset, &QPushButton::clicked, preview_, &ImagePreview::reset_view);
+    connect(preview_, &ImagePreview::zoom_changed, zoom_reset, [zoom_reset](double zoom) {
+        const bool zoomed = !qFuzzyCompare(zoom, 1.0);
+        if (zoomed) {
+            zoom_reset->setText(tr("%1% · 重置").arg(qRound(zoom * 100)));
+        }
+        zoom_reset->setVisible(zoomed);
     });
     layout->addWidget(status_bar);
 
@@ -544,7 +552,6 @@ void ImageSelectionWindow::update_reference_actions() {
     redo_stage_->setEnabled(can_redo);
     undo_button_->setEnabled(can_undo);
     redo_button_->setEnabled(can_redo);
-    zoom_reset_->setEnabled(has_reference);
 }
 
 void ImageSelectionWindow::display_result() {
