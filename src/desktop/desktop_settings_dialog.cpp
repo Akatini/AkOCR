@@ -289,6 +289,9 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     color_scheme_->addItem(tr("暗色"), static_cast<int>(Qt::ColorScheme::Dark));
     color_scheme_->setCurrentIndex(color_scheme_->findData(static_cast<int>(preferences.color_scheme)));
     global->addRow(tr("界面主题"), color_scheme_);
+    connect(color_scheme_, &QComboBox::currentIndexChanged, this, [this] {
+        emit theme_preview_requested(color_scheme());
+    });
     launch_at_login_ = new QCheckBox(tr("登录 Windows 时启动 AkOCR"));
     launch_at_login_->setObjectName("launchAtLogin");
     launch_at_login_->setChecked(launch_at_login);
@@ -534,8 +537,11 @@ DesktopSettings DesktopSettingsDialog::preferences() const {
             config_directory_, provider_->currentData().toString(),
             language_->currentText(), hotkey_->shortcut(), translation(), pin_image_glow_->isChecked(),
             auto_translate_selection_->isChecked(),
-            static_cast<CaptureColorFormat>(capture_color_format_->currentData().toInt()),
-            static_cast<Qt::ColorScheme>(color_scheme_->currentData().toInt())};
+            static_cast<CaptureColorFormat>(capture_color_format_->currentData().toInt()), color_scheme()};
+}
+
+Qt::ColorScheme DesktopSettingsDialog::color_scheme() const {
+    return static_cast<Qt::ColorScheme>(color_scheme_->currentData().toInt());
 }
 
 DesktopTranslationSettings DesktopSettingsDialog::translation() const {

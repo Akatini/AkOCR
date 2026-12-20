@@ -2219,18 +2219,22 @@ void test_translated_result_annotation() {
     result->close();
 }
 
-void test_restore_settings_from_tray() {
-    DesktopApp desktop;
-    QAction *settings_action = nullptr;
+QAction *tray_settings_action() {
     for (auto *widget : QApplication::topLevelWidgets()) {
         if (auto *menu = qobject_cast<QMenu *>(widget)) {
             for (auto *action : menu->actions()) {
                 if (action->text() == QStringLiteral("设置…")) {
-                    settings_action = action;
+                    return action;
                 }
             }
         }
     }
+    return nullptr;
+}
+
+void test_restore_settings_from_tray() {
+    DesktopApp desktop;
+    auto *settings_action = tray_settings_action();
     expect(settings_action, "the settings action is missing from the tray menu");
 
     bool restored = false;
@@ -2309,6 +2313,39 @@ void test_desktop_theme() {
     {
         DesktopApp desktop;
         expect(!theme.uses_dark_colors(workbench), "desktop startup did not apply the persisted light theme");
+        auto *settings_action = tray_settings_action();
+        expect(settings_action, "the settings action is missing from the tray menu");
+        for (const bool close_window : {false, true}) {
+            bool previewed = false;
+            QTimer::singleShot(0, &desktop, [&] {
+                auto *settings = qobject_cast<DesktopSettingsDialog *>(QApplication::activeModalWidget());
+                if (!settings) {
+                    return;
+                }
+                auto *options = settings->findChild<QComboBox *>("desktopColorScheme");
+                auto *pages = settings->findChild<QTabWidget *>();
+                auto *buttons = settings->findChild<QDialogButtonBox *>();
+                if (!options || !pages || !buttons) {
+                    settings->reject();
+                    return;
+                }
+                pages->setCurrentWidget(options->parentWidget());
+                options->setCurrentIndex(options->findData(static_cast<int>(Qt::ColorScheme::Dark)));
+                QApplication::processEvents();
+                const auto surface = settings->grab().toImage().pixelColor(5, 5);
+                previewed = surface.lightness() < 128 && header_color() == QColor("#222b3e") &&
+                            DesktopSettings::load().color_scheme == Qt::ColorScheme::Light;
+                if (close_window) {
+                    settings->close();
+                } else {
+                    buttons->button(QDialogButtonBox::Cancel)->click();
+                }
+            });
+            settings_action->trigger();
+            expect(previewed, "the settings dialog did not preview the theme before saving");
+            expect(header_color() == QColor("#f7f8fc") && DesktopSettings::load().color_scheme == Qt::ColorScheme::Light,
+                   "dismissing settings did not restore the saved theme");
+        }
     }
     DesktopSettingsDialog reopened(DesktopSettings::load(), jobs);
     auto *restored = reopened.findChild<QComboBox *>("desktopColorScheme");
@@ -3118,7 +3155,7 @@ int main(int argc, char **argv) try {
     }
     if (args.size() == 2 && args[1] == "--theme") {
         test_desktop_theme();
-        out << "PASS: light, dark and system themes, live repaint and preference persistence\n";
+        out << "PASS: theme preview, cancellation, live repaint and preference persistence\n";
         return 0;
     }
     if (args.size() == 2 && args[1] == "--workbench") {

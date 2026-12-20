@@ -32,6 +32,7 @@ public:
 
 signals:
     void save_requested(bool start_service);
+    void theme_preview_requested(Qt::ColorScheme scheme);
 
 private:
     enum class ServiceStatus { checking, ready, unavailable };
@@ -43,6 +44,7 @@ private:
     void edit_translation_yaml(TranslationYamlPart part);
     void update_translation_status();
     DesktopTranslationSettings translation() const;
+    Qt::ColorScheme color_scheme() const;
     void queue_probe();
     void probe_status();
     void set_status(ServiceStatus status, const QString &text);

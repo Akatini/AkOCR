@@ -390,6 +390,7 @@ void DesktopApp::settings() {
     const auto initial_preferences = DesktopSettings::load();
     auto pin_image_glow = initial_preferences.pin_image_glow;
     DesktopSettingsDialog dialog(initial_preferences, jobs_, startup_settings::enabled());
+    connect(&dialog, &DesktopSettingsDialog::theme_preview_requested, &DesktopTheme::instance(), &DesktopTheme::apply);
     // A registered shortcut can consume its final key before the recorder sees it.
     unregister_single_hotkey();
     connect(&dialog, &DesktopSettingsDialog::save_requested, this, [this, &dialog, &pin_image_glow](bool start_service) {
@@ -408,7 +409,6 @@ void DesktopApp::settings() {
             return;
         }
         preferences.save();
-        DesktopTheme::instance().apply(preferences.color_scheme);
         if (pin_image_glow != preferences.pin_image_glow) {
             pin_image_glow = preferences.pin_image_glow;
             set_pinned_image_glow(pin_image_glow);
@@ -422,6 +422,7 @@ void DesktopApp::settings() {
     });
     dialog.exec();
     const auto settings = DesktopSettings::load();
+    DesktopTheme::instance().apply(settings.color_scheme);
     const auto availability = check_task_availability(settings);
     if (image_selection_) {
         image_selection_->update_task_availability(availability);
