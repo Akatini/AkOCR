@@ -31,11 +31,14 @@
 #include <QStackedWidget>
 #include <QVBoxLayout>
 
+#include <functional>
 #include <stdexcept>
+#include <utility>
 
 class CaptureShortcutEdit final : public QLineEdit {
 public:
-    explicit CaptureShortcutEdit(const CaptureShortcut &shortcut) : shortcut_(shortcut) {
+    CaptureShortcutEdit(const CaptureShortcut &shortcut, std::function<void(bool)> recording_changed)
+        : shortcut_(shortcut), recording_changed_(std::move(recording_changed)) {
         setObjectName("captureShortcut");
         setReadOnly(true);
         setText(shortcut_.display_text());
@@ -98,9 +101,16 @@ private:
         first_held_ = Qt::Key_unknown;
         second_held_ = Qt::Key_unknown;
         QLineEdit::focusOutEvent(event);
+        recording_changed_(false);
+    }
+
+    void focusInEvent(QFocusEvent *event) override {
+        QLineEdit::focusInEvent(event);
+        recording_changed_(true);
     }
 
     CaptureShortcut shortcut_;
+    std::function<void(bool)> recording_changed_;
     Qt::Key first_held_ = Qt::Key_unknown;
     Qt::Key second_held_ = Qt::Key_unknown;
 };
@@ -341,7 +351,9 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     auto *capture_page = add_page(tr("截图"), ToolbarIcon::image);
     capture_page_ = capture_page;
     auto *capture = capture_page->add_section(tr("截屏"));
-    hotkey_ = new CaptureShortcutEdit(preferences.hotkey);
+    hotkey_ = new CaptureShortcutEdit(preferences.hotkey, [this](bool recording) {
+        emit hotkey_recording_changed(recording);
+    });
     capture->addRow(tr("快捷键"), hotkey_);
     auto *hotkey_hint = new QLabel(tr("点击输入框后同时按下组合键，例如 Ctrl+Alt+A 或 Ctrl+A+B。"));
     hotkey_hint->setWordWrap(true);
@@ -381,6 +393,12 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     footer->setAttribute(Qt::WA_StyledBackground);
     auto *footer_layout = new QHBoxLayout(footer);
     footer_layout->setContentsMargins(18, 9, 18, 9);
+    save_feedback_ = new QLabel(footer);
+    save_feedback_->setObjectName("settingsSaveFeedback");
+    save_feedback_->setTextFormat(Qt::PlainText);
+    save_feedback_->hide();
+    footer_layout->addWidget(save_feedback_);
+    footer_layout->addStretch(1);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, footer);
     buttons->button(QDialogButtonBox::Save)->setText(tr("保存"));
     buttons->button(QDialogButtonBox::Save)->setObjectName("settingsSave");
@@ -401,6 +419,11 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
 
     probe_timer_.setSingleShot(true);
     connect(&probe_timer_, &QTimer::timeout, this, &DesktopSettingsDialog::probe_status);
+    save_feedback_timer_.setSingleShot(true);
+    connect(&save_feedback_timer_, &QTimer::timeout, this, [this] {
+        save_feedback_->clear();
+        save_feedback_->hide();
+    });
     connect(listen_port_, &QSpinBox::valueChanged, this, &DesktopSettingsDialog::queue_probe);
     connect(model_, &QLineEdit::textChanged, this, &DesktopSettingsDialog::queue_probe);
     connect(&jobs_, &DesktopJobs::translation_service_checked, this, [this](quint16, const QString &error) {
@@ -473,6 +496,7 @@ void DesktopSettingsDialog::update_appearance() {
     for (auto *toggle : pages_->findChildren<QCheckBox *>()) {
         toggle->setPalette(toggle_palette);
     }
+    save_feedback_->setStyleSheet(QStringLiteral("color: %1;").arg(accent));
     for (int row = 0; row < navigation_->count(); ++row) {
         auto *item = navigation_->item(row);
         const auto icon = static_cast<ToolbarIcon>(item->data(Qt::UserRole).toInt());
@@ -750,6 +774,12 @@ bool DesktopSettingsDialog::launch_at_login() const {
 void DesktopSettingsDialog::focus_startup() {
     navigation_->setCurrentRow(pages_->indexOf(global_page_));
     launch_at_login_->setFocus();
+}
+
+void DesktopSettingsDialog::show_saved() {
+    save_feedback_->setText(tr("已保存"));
+    save_feedback_->show();
+    save_feedback_timer_.start(2200);
 }
 
 void DesktopSettingsDialog::start_service() {

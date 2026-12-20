@@ -30,10 +30,12 @@ public:
     void focus_hotkey();
     bool launch_at_login() const;
     void focus_startup();
+    void show_saved();
 
 signals:
     void save_requested(bool start_service);
     void theme_preview_requested(Qt::ColorScheme scheme);
+    void hotkey_recording_changed(bool recording);
 
 private:
     enum class ServiceStatus { checking, ready, unavailable };
@@ -56,6 +58,7 @@ private:
     const QString config_directory_;
     QNetworkAccessManager *client_;
     QTimer probe_timer_;
+    QTimer save_feedback_timer_;
     int probe_generation_ = 0;
     bool starting_ = false;
     QListWidget *navigation_;
@@ -90,4 +93,5 @@ private:
     QLabel *status_text_;
     QLabel *service_message_;
     QLabel *translation_config_status_;
+    QLabel *save_feedback_;
 };

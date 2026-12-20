@@ -70,11 +70,11 @@ QString DesktopSettings::migrate_ocr_config(const QString &application_directory
 DesktopSettings DesktopSettings::load() {
     const QSettings saved;
     const QDir executable(QCoreApplication::applicationDirPath());
-    auto model_directory = executable;
-    if (!model_directory.exists("assets/models")) {
-        model_directory.cdUp();
-    }
-    const QDir legacy_models(saved.value("ocr/models", model_directory.filePath("assets/models")).toString());
+    const auto legacy_model_directory = saved.value("ocr/models").toString().trimmed();
+    const QDir legacy_models(legacy_model_directory);
+    const auto legacy_model_path = [&](const QString &filename) {
+        return legacy_model_directory.isEmpty() ? QString{} : legacy_models.filePath(filename);
+    };
     const auto backend = saved.value("ocr/backend", 0).toInt();
     const auto device = saved.value("ocr/device", static_cast<int>(OcrExecutionProvider::automatic)).toInt();
     auto provider = saved.value("ocr/provider").toString();
@@ -101,9 +101,9 @@ DesktopSettings DesktopSettings::load() {
     return {
         static_cast<DesktopOcrBackend>(qBound(0, backend, 3)),
         static_cast<OcrExecutionProvider>(qBound(0, device, 2)),
-        saved.value("ocr/detector", legacy_models.filePath("PP-OCRv5_server_det_infer.onnx")).toString(),
-        saved.value("ocr/recognizer", legacy_models.filePath("PP-OCRv5_server_rec_infer.onnx")).toString(),
-        saved.value("ocr/dictionary", legacy_models.filePath("ppocrv5_dict.txt")).toString(),
+        saved.value("ocr/detector", legacy_model_path("PP-OCRv5_server_det_infer.onnx")).toString(),
+        saved.value("ocr/recognizer", legacy_model_path("PP-OCRv5_server_rec_infer.onnx")).toString(),
+        saved.value("ocr/dictionary", legacy_model_path("ppocrv5_dict.txt")).toString(),
         executable.filePath("config"),
         provider,
         saved.value("translation/language", QStringLiteral("简体中文")).toString(),

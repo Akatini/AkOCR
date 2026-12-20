@@ -2283,6 +2283,27 @@ void test_restore_settings_from_tray() {
     expect(activated, "the restored settings window did not become active");
 }
 
+void test_settings_save_feedback() {
+    DesktopJobs jobs;
+    DesktopSettingsDialog dialog(DesktopSettings::load(), jobs);
+    auto *buttons = dialog.findChild<QDialogButtonBox *>();
+    auto *feedback = dialog.findChild<QLabel *>("settingsSaveFeedback");
+    bool saved = false;
+    QObject::connect(&dialog, &DesktopSettingsDialog::save_requested, &dialog, [&](bool start_service) {
+        saved = !start_service;
+        dialog.show_saved();
+    });
+    expect(buttons && feedback && feedback->isHidden(), "the settings save feedback is missing");
+    dialog.show();
+    buttons->button(QDialogButtonBox::Save)->click();
+    QApplication::processEvents();
+    expect(saved && dialog.isVisible() && feedback->isVisible() &&
+           feedback->text() == QStringLiteral("已保存"),
+           "saving settings closed the window or omitted the saved confirmation");
+    buttons->button(QDialogButtonBox::Cancel)->click();
+    expect(dialog.isHidden(), "cancel did not close the settings window after saving");
+}
+
 void test_desktop_theme() {
     constexpr auto setting_key = "global/color_scheme";
     QSettings saved;
@@ -2731,6 +2752,38 @@ void test_ocr_settings() {
     const auto cleared_vision = load_ocr_config(path).multimodal.at("openai");
     expect(cleared_vision.api_key.empty() && cleared_vision.timeout_seconds == 20,
            "the saved reset did not clear the multimodal OCR key");
+}
+
+void test_initial_model_paths_are_empty() {
+    QSettings saved;
+    const QStringList keys{"ocr/models", "ocr/detector", "ocr/recognizer", "ocr/dictionary"};
+    std::array<QVariant, 4> previous;
+    std::array<bool, 4> existed{};
+    for (std::size_t index = 0; index < keys.size(); ++index) {
+        existed[index] = saved.contains(keys[index]);
+        previous[index] = saved.value(keys[index]);
+        saved.remove(keys[index]);
+    }
+    const auto restore = qScopeGuard([&] {
+        for (std::size_t index = 0; index < keys.size(); ++index) {
+            if (existed[index]) {
+                saved.setValue(keys[index], previous[index]);
+            } else {
+                saved.remove(keys[index]);
+            }
+        }
+    });
+    const auto settings = DesktopSettings::load();
+    expect(settings.detector.isEmpty() && settings.recognizer.isEmpty() && settings.dictionary.isEmpty(),
+           "fresh OCR settings were prefilled with a development machine model path");
+    DesktopJobs jobs;
+    DesktopSettingsDialog dialog(settings, jobs);
+    auto *detector = dialog.findChild<QLineEdit *>("ocrDetector");
+    auto *recognizer = dialog.findChild<QLineEdit *>("ocrRecognizer");
+    auto *dictionary = dialog.findChild<QLineEdit *>("ocrDictionary");
+    expect(detector && recognizer && dictionary && detector->text().isEmpty() &&
+           recognizer->text().isEmpty() && dictionary->text().isEmpty(),
+           "the initial OCR model fields were not left blank");
 }
 
 void test_capture_shortcut() {
@@ -3256,8 +3309,10 @@ int main(int argc, char **argv) try {
     }
     if (args.size() == 2 && args[1] == "--settings") {
         test_restore_settings_from_tray();
+        test_settings_save_feedback();
         test_desktop_theme();
         test_theme_surfaces();
+        test_initial_model_paths_are_empty();
         test_ocr_settings();
         test_service_status();
         test_capture_shortcut();
@@ -3318,9 +3373,11 @@ int main(int argc, char **argv) try {
     test_service_status();
     test_selection_translation();
     test_restore_settings_from_tray();
+    test_settings_save_feedback();
     test_desktop_theme();
     test_theme_surfaces();
     test_ocr_config_migration();
+    test_initial_model_paths_are_empty();
     test_ocr_settings();
     test_capture_shortcut();
     test_capture_task_feedback();

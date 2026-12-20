@@ -422,6 +422,14 @@ void DesktopApp::settings() {
     auto pin_image_glow = initial_preferences.pin_image_glow;
     DesktopSettingsDialog dialog(initial_preferences, jobs_, startup_settings::enabled());
     connect(&dialog, &DesktopSettingsDialog::theme_preview_requested, &DesktopTheme::instance(), &DesktopTheme::apply);
+    connect(&dialog, &DesktopSettingsDialog::hotkey_recording_changed, this, [this](bool recording) {
+        if (recording) {
+            unregister_single_hotkey();
+            unregister_chord_hotkey();
+        } else if (!active_hotkey_ && !chord_window_ && !set_hotkey(DesktopSettings::load().hotkey)) {
+            tray_.showMessage(tr("无法启用截屏快捷键"), tr("仍可通过托盘菜单开始截屏。"), QSystemTrayIcon::Warning);
+        }
+    });
     // A registered shortcut can consume its final key before the recorder sees it.
     unregister_single_hotkey();
     connect(&dialog, &DesktopSettingsDialog::save_requested, this, [this, &dialog, &pin_image_glow](bool start_service) {
@@ -440,6 +448,7 @@ void DesktopApp::settings() {
             return;
         }
         preferences.save();
+        dialog.show_saved();
         if (pin_image_glow != preferences.pin_image_glow) {
             pin_image_glow = preferences.pin_image_glow;
             set_pinned_image_glow(pin_image_glow);
@@ -447,8 +456,6 @@ void DesktopApp::settings() {
         if (start_service) {
             unregister_single_hotkey();
             dialog.start_service();
-        } else {
-            dialog.accept();
         }
     });
     dialog.exec();
