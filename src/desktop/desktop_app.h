@@ -32,6 +32,7 @@ private:
     void activate_capture();
     void close_capture(CaptureOverlay *dismissed = nullptr);
     void show_image_selection();
+    void update_tray_appearance();
     void settings();
     bool set_hotkey(const CaptureShortcut &shortcut);
     void unregister_single_hotkey();

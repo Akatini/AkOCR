@@ -115,6 +115,11 @@ void paint_icon(QPainter &painter, ToolbarIcon icon) {
         line({{15, 14}, {17, 14}});
         painter.drawEllipse(QPointF(13, 14), 2, 2);
         break;
+    case ToolbarIcon::trash:
+        line({{4, 6}, {16, 6}});
+        line({{7, 6}, {7, 4}, {13, 4}, {13, 6}});
+        line({{5, 6}, {6, 17}, {14, 17}, {15, 6}});
+        break;
     case ToolbarIcon::color:
         painter.setBrush(painter.pen().color());
         painter.drawEllipse(QPointF(10, 10), 5, 5);

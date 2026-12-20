@@ -4,6 +4,7 @@
 #include "capture_panel.h"
 #include "desktop_settings_dialog.h"
 #include "desktop_theme.h"
+#include "desktop_toolbar.h"
 #include "image_selection_window.h"
 #include "image_windows.h"
 #include "result_window.h"
@@ -74,15 +75,25 @@ DesktopApp::DesktopApp() {
     const auto preferences = DesktopSettings::load();
     DesktopTheme::instance().apply(preferences.color_scheme);
     tray_.setIcon(QApplication::windowIcon());
+    tray_menu_.setObjectName("trayMenu");
+    tray_menu_.setAttribute(Qt::WA_TranslucentBackground);
+    const auto with_icon = [](QAction *action, ToolbarIcon icon) {
+        action->setData(static_cast<int>(icon));
+        action->setIconVisibleInMenu(true);
+        return action;
+    };
     task_status_ = tray_menu_.addAction(QString{});
     task_status_->setEnabled(false);
     task_status_->setVisible(false);
-    capture_action_ = tray_menu_.addAction(tr("截屏"), this, &DesktopApp::capture);
-    tray_menu_.addAction(tr("图片工作台…"), this, &DesktopApp::show_image_selection);
-    tray_menu_.addAction(tr("设置…"), this, &DesktopApp::settings);
-    tray_menu_.addAction(tr("清除全部贴图"), this, &close_all_pinned_images);
+    capture_action_ = with_icon(tray_menu_.addAction(tr("截屏"), this, &DesktopApp::capture), ToolbarIcon::rectangle);
+    with_icon(tray_menu_.addAction(tr("图片工作台…"), this, &DesktopApp::show_image_selection), ToolbarIcon::image);
+    with_icon(tray_menu_.addAction(tr("设置…"), this, &DesktopApp::settings), ToolbarIcon::settings);
+    with_icon(tray_menu_.addAction(tr("清除全部贴图"), this, &close_all_pinned_images), ToolbarIcon::trash);
     tray_menu_.addSeparator();
-    tray_menu_.addAction(tr("退出"), qApp, &QApplication::quit);
+    with_icon(tray_menu_.addAction(tr("退出"), qApp, &QApplication::quit), ToolbarIcon::close);
+    update_tray_appearance();
+    connect(&DesktopTheme::instance(), &DesktopTheme::changed, this, &DesktopApp::update_tray_appearance,
+            Qt::QueuedConnection);
     tray_.setContextMenu(&tray_menu_);
     tray_.setToolTip(tr("AkOCR 截屏"));
     connect(&tray_, &QSystemTrayIcon::activated, this, [this](auto reason) {
@@ -122,6 +133,26 @@ DesktopApp::DesktopApp() {
     tray_.show();
     if (!set_hotkey(preferences.hotkey)) {
         tray_.showMessage(tr("快捷键已被占用"), tr("仍可通过托盘菜单开始截屏。"), QSystemTrayIcon::Warning);
+    }
+}
+
+void DesktopApp::update_tray_appearance() {
+    const bool dark = DesktopTheme::instance().uses_dark_colors(tray_menu_);
+    const auto muted = dark ? "#aebbd3" : "#566582";
+    tray_menu_.setStyleSheet(QStringLiteral(
+        "#trayMenu { background: %1; color: %3; border: 1px solid %2; border-radius: 8px; padding: 5px; min-width: 160px; }"
+        "#trayMenu::item { padding: 5px 12px 5px 31px; min-height: 20px; border-radius: 5px; }"
+        "#trayMenu::item:selected { background: %5; color: %6; }"
+        "#trayMenu::item:disabled { color: %4; background: transparent; }"
+        "#trayMenu::icon { left: 8px; }"
+        "#trayMenu::separator { height: 1px; background: %2; margin: 4px 7px; }"
+    ).arg(dark ? "#252e44" : "#fcfcff", dark ? "#46526d" : "#d9e1ee", dark ? "#e7ebf6" : "#26334e",
+          muted, dark ? "#343f6c" : "#e8ecff", dark ? "#c4cdff" : "#4254b2"));
+    for (auto *action : tray_menu_.actions()) {
+        if (action->data().isValid()) {
+            const auto icon = static_cast<ToolbarIcon>(action->data().toInt());
+            action->setIcon(desktop_toolbar_icon(icon, QColor(muted), QColor(muted)));
+        }
     }
 }
 
