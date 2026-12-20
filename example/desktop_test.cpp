@@ -1747,6 +1747,7 @@ void test_pinned_image_controls(bool verify_screen = false) {
     QApplication::processEvents();
     const auto initial_error = native_geometry_error();
     expect(initial_error.isEmpty(), qPrintable(initial_error));
+    expect(window->cursor().shape() == Qt::ArrowCursor, "a pin did not use an arrow cursor while idle");
     const auto initial = window->contentsRect();
     const auto padding = initial.topLeft();
     const auto focus = initial.topLeft() + QPoint(initial.width() / 4, initial.height() / 2);
@@ -1836,6 +1837,7 @@ void test_pinned_image_controls(bool verify_screen = false) {
         drag_widget(*window, enlarged.center(), enlarged.center() + movement);
         expect(window->geometry() == before_drag.translated(movement) && window->contentsRect() == enlarged,
                "dragging an enlarged pin changed its size or moved it away from the mouse");
+        expect(window->cursor().shape() == Qt::ArrowCursor, "releasing a dragged pin did not restore the arrow cursor");
         const auto drag_error = native_geometry_error();
         expect(drag_error.isEmpty(), qPrintable(drag_error));
         check_screen();
@@ -1934,6 +1936,7 @@ void test_pinned_image_annotation(bool verify_screen = false) {
     check_pixel(ink);
     panel_button(*toolbar, QStringLiteral("完成编辑"))->click();
     expect(pin->isVisible() && !toolbar->isVisible() && pin->geometry() == pin_bounds, "finishing changed or closed the pin");
+    expect(pin->cursor().shape() == Qt::ArrowCursor, "finishing the pin edit did not restore the arrow cursor");
     check_pixel(ink);
 
     expect(trigger_pin_action(*pin, QStringLiteral("复制")), "the pin menu did not offer copy");

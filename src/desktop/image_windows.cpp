@@ -129,7 +129,7 @@ public:
         setAttribute(Qt::WA_DeleteOnClose);
         setAttribute(Qt::WA_TranslucentBackground);
         setWindowTitle(tr("AkOCR 贴图"));
-        setCursor(Qt::OpenHandCursor);
+        setCursor(Qt::ArrowCursor);
         const auto *screen = QGuiApplication::screenAt(position);
         const auto area = (screen ? screen : QGuiApplication::primaryScreen())->availableGeometry();
         const auto ratio = screen ? screen->devicePixelRatio() : QGuiApplication::primaryScreen()->devicePixelRatio();
@@ -275,7 +275,7 @@ private:
 
     void mouseReleaseEvent(QMouseEvent *) override {
         if (!annotation_) {
-            setCursor(Qt::OpenHandCursor);
+            setCursor(Qt::ArrowCursor);
         }
     }
 
@@ -1950,7 +1950,7 @@ void PinnedImage::begin_annotation() {
             image_ = std::move(result);
         }
         close_shortcut_->setEnabled(true);
-        setCursor(Qt::OpenHandCursor);
+        setCursor(Qt::ArrowCursor);
         activateWindow();
         place_frame(original_frame, glow_bounds(original_frame));
     }, [this] { refresh_frame(); });
