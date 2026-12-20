@@ -1,5 +1,6 @@
 #include <QtCore/qt_windows.h>
 #include <dwmapi.h>
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
@@ -2330,10 +2331,24 @@ void test_desktop_theme() {
                     return;
                 }
                 pages->setCurrentWidget(options->parentWidget());
-                options->setCurrentIndex(options->findData(static_cast<int>(Qt::ColorScheme::Dark)));
-                QApplication::processEvents();
-                const auto surface = settings->grab().toImage().pixelColor(5, 5);
-                previewed = surface.lightness() < 128 && header_color() == QColor("#222b3e") &&
+                const auto preview_matches = [&](Qt::ColorScheme scheme) {
+                    options->setCurrentIndex(options->findData(static_cast<int>(scheme)));
+                    QApplication::processEvents();
+                    options->showPopup();
+                    QApplication::processEvents();
+                    const bool dark = scheme == Qt::ColorScheme::Dark;
+                    const auto surface = settings->grab().toImage().pixelColor(5, 5);
+                    const auto palette = options->view()->palette();
+                    const bool matches = (surface.lightness() < 128) == dark &&
+                        (pages->palette().color(QPalette::Base).lightness() < 128) == dark &&
+                        (palette.color(QPalette::Base).lightness() < 128) == dark &&
+                        (palette.color(QPalette::Text).lightness() >= 128) == dark &&
+                        header_color() == QColor(dark ? "#222b3e" : "#f7f8fc");
+                    options->hidePopup();
+                    return matches;
+                };
+                previewed = preview_matches(Qt::ColorScheme::Dark) && preview_matches(Qt::ColorScheme::Light) &&
+                            preview_matches(Qt::ColorScheme::Dark) &&
                             DesktopSettings::load().color_scheme == Qt::ColorScheme::Light;
                 if (close_window) {
                     settings->close();

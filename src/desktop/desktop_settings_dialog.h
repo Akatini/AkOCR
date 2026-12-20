@@ -37,6 +37,7 @@ signals:
 private:
     enum class ServiceStatus { checking, ready, unavailable };
 
+    void update_tab_style();
     void setup_ocr_page(QFormLayout &form, const DesktopSettings &preferences);
     OcrProviderKind cloud_kind() const;
     void refresh_providers(const QString &selected);

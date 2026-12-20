@@ -1,6 +1,7 @@
 #include "desktop_settings_dialog.h"
 
 #include "desktop_jobs.h"
+#include "desktop_theme.h"
 #include "task_availability.h"
 #include "translation_service.h"
 #include "window_pin_button.h"
@@ -154,9 +155,10 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(16, 16, 16, 16);
     layout->setSpacing(12);
-    tabs_->setStyleSheet("QTabWidget::pane { background: palette(base); border: 1px solid palette(midlight); border-radius: 6px; }"
-                         "QTabBar::tab { color: palette(window-text); padding: 7px 15px; margin: 0 4px 4px 0; }"
-                         "QTabBar::tab:selected { color: #173050; background: #dceafd; border-radius: 5px; }");
+    update_tab_style();
+    // Reapply the stylesheet after Qt has installed the new palette.
+    connect(&DesktopTheme::instance(), &DesktopTheme::changed, this, &DesktopSettingsDialog::update_tab_style,
+            Qt::QueuedConnection);
     new WindowPinButton(*this);
     layout->addWidget(tabs_, 1);
 
@@ -327,6 +329,18 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
         }
     });
     update_translation_rows();
+}
+
+void DesktopSettingsDialog::update_tab_style() {
+    const bool dark = DesktopTheme::instance().uses_dark_colors(*this);
+    tabs_->setStyleSheet({});
+    tabs_->setStyleSheet(QStringLiteral(
+        "QTabWidget::pane { background: palette(base); border: 1px solid palette(midlight); border-radius: 6px; }"
+        "QTabBar::tab { color: palette(window-text); background: transparent; border: 1px solid transparent;"
+        " border-radius: 5px; padding: 7px 15px; margin: 0 4px 4px 0; }"
+        "QTabBar::tab:hover { background: palette(base); }"
+        "QTabBar::tab:selected { color: %1; background: %2; }"
+    ).arg(dark ? "#dce3ff" : "#173050", dark ? "#343f6c" : "#dceafd"));
 }
 
 void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSettings &preferences) {
