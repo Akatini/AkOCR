@@ -2,6 +2,7 @@
 
 #include "desktop_jobs.h"
 #include "desktop_theme.h"
+#include "desktop_toolbar.h"
 #include "task_availability.h"
 #include "translation_service.h"
 #include "window_pin_button.h"
@@ -19,12 +20,15 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QNetworkAccessManager>
+#include <QPalette>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStringList>
-#include <QTabWidget>
+#include <QStackedWidget>
 #include <QVBoxLayout>
 
 #include <stdexcept>
@@ -108,16 +112,48 @@ OcrProviderKind provider_kind(DesktopOcrBackend backend) {
         ? OcrProviderKind::multimodal : OcrProviderKind::ocr_service;
 }
 
-QFormLayout *add_page(QTabWidget &tabs, const QString &label) {
-    auto *page = new QWidget(&tabs);
-    auto *form = new QFormLayout(page);
-    form->setContentsMargins(18, 18, 18, 18);
-    form->setHorizontalSpacing(14);
-    form->setVerticalSpacing(12);
-    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    tabs.addTab(page, label);
-    return form;
-}
+class SettingsPage final : public QScrollArea {
+public:
+    SettingsPage() {
+        setObjectName("settingsPage");
+        setFrameShape(QFrame::NoFrame);
+        setWidgetResizable(true);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        auto *content = new QWidget;
+        content->setObjectName("settingsPageContents");
+        content->setAttribute(Qt::WA_StyledBackground);
+        sections_ = new QVBoxLayout(content);
+        sections_->setContentsMargins(18, 16, 18, 16);
+        sections_->setSpacing(12);
+        sections_->addStretch();
+        setWidget(content);
+    }
+
+    QFormLayout *add_section(const QString &title) {
+        auto *card = new QWidget(widget());
+        card->setProperty("settingsCard", true);
+        card->setAttribute(Qt::WA_StyledBackground);
+        auto *layout = new QVBoxLayout(card);
+        layout->setContentsMargins(14, 12, 14, 14);
+        layout->setSpacing(8);
+        auto *heading = new QLabel(title, card);
+        heading->setProperty("settingsSectionTitle", true);
+        layout->addWidget(heading);
+
+        auto *form = new QFormLayout;
+        form->setHorizontalSpacing(14);
+        form->setVerticalSpacing(8);
+        form->setLabelAlignment(Qt::AlignLeft);
+        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        layout->addLayout(form);
+        sections_->insertWidget(sections_->count() - 1, card);
+        return form;
+    }
+
+private:
+    QVBoxLayout *sections_;
+};
 
 struct PathField {
     QWidget *row;
@@ -128,7 +164,11 @@ PathField add_path(QFormLayout &form, const QString &label, const QString &value
     auto *row = new QWidget;
     auto *layout = new QHBoxLayout(row);
     layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(6);
     auto *edit = new QLineEdit(value, row);
+    edit->setPlaceholderText(QObject::tr("未选择文件"));
+    edit->setToolTip(value);
+    QObject::connect(edit, &QLineEdit::textChanged, edit, &QWidget::setToolTip);
     auto *browse = new QPushButton(QObject::tr("浏览…"), row);
     QObject::connect(browse, &QPushButton::clicked, row, [row, edit, label, filter] {
         const auto selected = filter.isEmpty() ? QFileDialog::getExistingDirectory(row, label, edit->text())
@@ -149,22 +189,51 @@ PathField add_path(QFormLayout &form, const QString &label, const QString &value
 } // namespace
 
 DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences, DesktopJobs &jobs, bool launch_at_login)
-    : jobs_(jobs), config_directory_(preferences.config), client_(new QNetworkAccessManager(this)), tabs_(new QTabWidget(this)) {
+    : jobs_(jobs), config_directory_(preferences.config), client_(new QNetworkAccessManager(this)) {
     setWindowTitle(tr("AkOCR 设置"));
-    resize(610, 410);
+    setObjectName("settingsWindow");
+    resize(760, 500);
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(16, 16, 16, 16);
-    layout->setSpacing(12);
-    update_tab_style();
-    // Reapply the stylesheet after Qt has installed the new palette.
-    connect(&DesktopTheme::instance(), &DesktopTheme::changed, this, &DesktopSettingsDialog::update_tab_style,
-            Qt::QueuedConnection);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
     new WindowPinButton(*this);
-    layout->addWidget(tabs_, 1);
 
-    setup_ocr_page(*add_page(*tabs_, tr("文字识别")), preferences);
+    auto *body = new QHBoxLayout;
+    body->setContentsMargins(0, 0, 0, 0);
+    body->setSpacing(0);
+    navigation_ = new QListWidget(this);
+    navigation_->setObjectName("settingsNavigation");
+    navigation_->setAccessibleName(tr("设置分类"));
+    navigation_->setFixedWidth(144);
+    navigation_->setIconSize(QSize(17, 17));
+    navigation_->setSpacing(2);
+    navigation_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    body->addWidget(navigation_);
 
-    auto *translate = add_page(*tabs_, tr("翻译"));
+    pages_ = new QStackedWidget(this);
+    pages_->setObjectName("settingsPages");
+    body->addWidget(pages_, 1);
+    layout->addLayout(body, 1);
+    connect(navigation_, &QListWidget::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
+    const auto add_page = [this](const QString &label, ToolbarIcon icon) {
+        auto *page = new SettingsPage;
+        page->setAccessibleName(label);
+        pages_->addWidget(page);
+        auto *item = new QListWidgetItem(label, navigation_);
+        item->setData(Qt::UserRole, static_cast<int>(icon));
+        item->setSizeHint(QSize(0, 38));
+        return page;
+    };
+
+    auto *ocr_page = add_page(tr("文字识别"), ToolbarIcon::recognize);
+    auto *ocr_provider = ocr_page->add_section(tr("识别引擎"));
+    auto *ocr_models = ocr_page->add_section(tr("模型文件"));
+    auto *ocr_result = ocr_page->add_section(tr("识别结果"));
+    setup_ocr_page(*ocr_provider, *ocr_models, *ocr_result, preferences);
+
+    auto *translation_page = add_page(tr("翻译"), ToolbarIcon::translate);
+    auto *translate = translation_page->add_section(tr("翻译选项"));
+    auto *service = translation_page->add_section(tr("服务配置"));
     language_ = new QComboBox;
     language_->setObjectName("translationLanguage");
     language_->addItems({tr("简体中文"), tr("繁體中文"), tr("英语"), tr("日语"), tr("韩语"), tr("法语"), tr("德语")});
@@ -185,7 +254,7 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
         translation_batch_mode_->findData(static_cast<int>(preferences.translation.batch_mode))));
     translation_batch_mode_->setToolTip(tr("适用于整图译文和译图。自动模式下，大模型优先分组，本地模型逐块翻译。"));
     translate->addRow(tr("翻译方式"), translation_batch_mode_);
-    const auto model = add_path(*translate, tr("翻译模型"), preferences.translation.model, tr("GGUF 模型 (*.gguf)"));
+    const auto model = add_path(*service, tr("翻译模型"), preferences.translation.model, tr("GGUF 模型 (*.gguf)"));
     model_ = model.edit;
 
     auto *port_row = new QWidget;
@@ -206,7 +275,7 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     port_layout->addWidget(status_dot_);
     port_layout->addWidget(status_text_);
     port_layout->addStretch(1);
-    translate->addRow(port_label, port_row);
+    service->addRow(port_label, port_row);
 
     start_ = new QPushButton(tr("保存并启动"));
     start_->setAutoDefault(false);
@@ -215,39 +284,42 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     action_row->setContentsMargins(0, 0, 0, 0);
     action_row->addWidget(start_);
     action_row->addStretch(1);
-    translate->addRow(QString{}, actions);
+    service->addRow(QString{}, actions);
     service_message_ = new QLabel;
     service_message_->setTextFormat(Qt::PlainText);
     service_message_->setWordWrap(true);
-    translate->addRow(service_message_);
+    service_message_->setProperty("settingsHint", true);
+    service->addRow(service_message_);
 
     translation_protocol_ = new QComboBox;
     translation_protocol_->setObjectName("translationProtocol");
     translation_protocol_->addItem(tr("OpenAI 兼容"), QStringLiteral("openai"));
     translation_protocol_->addItem(tr("Anthropic 兼容"), QStringLiteral("anthropic"));
     translation_protocol_->setCurrentIndex(preferences.translation.protocol == "anthropic" ? 1 : 0);
-    translate->addRow(tr("接口协议"), translation_protocol_);
+    service->addRow(tr("接口协议"), translation_protocol_);
     auto *edit_translation_provider = new QPushButton(tr("编辑 YAML…"));
     auto *edit_translation_credentials = new QPushButton(tr("编辑密钥…"));
     edit_translation_provider->setObjectName("editTranslationProvider");
     edit_translation_credentials->setObjectName("editTranslationCredentials");
-    translate->addRow(tr("接口配置"), edit_translation_provider);
-    translate->addRow(tr("API 密钥"), edit_translation_credentials);
+    service->addRow(tr("接口配置"), edit_translation_provider);
+    service->addRow(tr("API 密钥"), edit_translation_credentials);
     translation_config_status_ = new QLabel;
     translation_config_status_->setObjectName("translationConfigStatus");
     translation_config_status_->setTextFormat(Qt::PlainText);
     translation_config_status_->setWordWrap(true);
-    translate->addRow(translation_config_status_);
-    const auto update_translation_rows = [this, translate, model_row = model.row, port_row, actions,
+    translation_config_status_->setProperty("settingsHint", true);
+    service->addRow(translation_config_status_);
+    const auto update_translation_rows = [this, service, model_row = model.row, port_row, actions,
                                           edit_translation_provider, edit_translation_credentials] {
         const bool local = translation().backend == DesktopTranslationBackend::local;
-        for (auto *row : {model_row, port_row, actions, static_cast<QWidget *>(service_message_)}) {
-            translate->setRowVisible(row, local);
+        for (auto *row : {model_row, port_row, actions}) {
+            service->setRowVisible(row, local);
         }
-        translate->setRowVisible(translation_protocol_, !local);
+        service->setRowVisible(service_message_, local && !service_message_->text().isEmpty());
+        service->setRowVisible(translation_protocol_, !local);
         for (auto *row : {static_cast<QWidget *>(edit_translation_provider),
                           static_cast<QWidget *>(edit_translation_credentials), static_cast<QWidget *>(translation_config_status_)}) {
-            translate->setRowVisible(row, !local);
+            service->setRowVisible(row, !local);
         }
         if (local) {
             queue_probe();
@@ -266,11 +338,14 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
         edit_translation_yaml(TranslationYamlPart::credentials);
     });
 
-    auto *capture = add_page(*tabs_, tr("截图"));
+    auto *capture_page = add_page(tr("截图"), ToolbarIcon::image);
+    capture_page_ = capture_page;
+    auto *capture = capture_page->add_section(tr("截屏"));
     hotkey_ = new CaptureShortcutEdit(preferences.hotkey);
-    capture->addRow(tr("截屏快捷键"), hotkey_);
+    capture->addRow(tr("快捷键"), hotkey_);
     auto *hotkey_hint = new QLabel(tr("点击输入框后同时按下组合键，例如 Ctrl+Alt+A 或 Ctrl+A+B。"));
     hotkey_hint->setWordWrap(true);
+    hotkey_hint->setProperty("settingsHint", true);
     capture->addRow(QString{}, hotkey_hint);
     capture_color_format_ = new QComboBox;
     capture_color_format_->setObjectName("captureColorFormat");
@@ -281,9 +356,11 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     pin_image_glow_ = new QCheckBox(tr("显示淡蓝光边"));
     pin_image_glow_->setObjectName("pinImageGlow");
     pin_image_glow_->setChecked(preferences.pin_image_glow);
-    capture->addRow(tr("悬浮贴图"), pin_image_glow_);
+    capture_page->add_section(tr("悬浮贴图"))->addRow(pin_image_glow_);
 
-    auto *global = add_page(*tabs_, tr("全局设置"));
+    auto *global_page = add_page(tr("全局设置"), ToolbarIcon::settings);
+    global_page_ = global_page;
+    auto *global = global_page->add_section(tr("外观与启动"));
     color_scheme_ = new QComboBox;
     color_scheme_->setObjectName("desktopColorScheme");
     color_scheme_->addItem(tr("随系统"), static_cast<int>(Qt::ColorScheme::Unknown));
@@ -299,13 +376,20 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     launch_at_login_->setChecked(launch_at_login);
     global->addRow(tr("开机自启"), launch_at_login_);
 
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
+    auto *footer = new QWidget(this);
+    footer->setObjectName("settingsFooter");
+    footer->setAttribute(Qt::WA_StyledBackground);
+    auto *footer_layout = new QHBoxLayout(footer);
+    footer_layout->setContentsMargins(18, 9, 18, 9);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, footer);
     buttons->button(QDialogButtonBox::Save)->setText(tr("保存"));
+    buttons->button(QDialogButtonBox::Save)->setObjectName("settingsSave");
     buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
-    layout->addWidget(buttons);
+    footer_layout->addWidget(buttons);
+    layout->addWidget(footer);
     const auto request_save = [this](bool start) {
         if (start && model_->text().trimmed().isEmpty()) {
-            service_message_->setText(tr("请选择 GGUF 翻译模型。"));
+            set_service_message(tr("请选择 GGUF 翻译模型。"));
             model_->setFocus();
             return;
         }
@@ -324,26 +408,80 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
             starting_ = false;
             start_->setEnabled(true);
             queue_probe();
-            service_message_->setText(error.section('\n', 0, 0));
-            service_message_->setToolTip(error);
+            set_service_message(error);
         }
     });
     update_translation_rows();
+    for (auto *form : pages_->findChildren<QFormLayout *>()) {
+        for (int row = 0; row < form->rowCount(); ++row) {
+            auto *item = form->itemAt(row, QFormLayout::LabelRole);
+            if (auto *label = item ? qobject_cast<QLabel *>(item->widget()) : nullptr) {
+                label->setMinimumWidth(104);
+            }
+        }
+    }
+    navigation_->setCurrentRow(0);
+    update_appearance();
+    // Refresh style caches after Qt finishes changing the system palette.
+    connect(&DesktopTheme::instance(), &DesktopTheme::changed, this, &DesktopSettingsDialog::update_appearance,
+            Qt::QueuedConnection);
 }
 
-void DesktopSettingsDialog::update_tab_style() {
+void DesktopSettingsDialog::update_appearance() {
     const bool dark = DesktopTheme::instance().uses_dark_colors(*this);
-    tabs_->setStyleSheet({});
-    tabs_->setStyleSheet(QStringLiteral(
-        "QTabWidget::pane { background: palette(base); border: 1px solid palette(midlight); border-radius: 6px; }"
-        "QTabBar::tab { color: palette(window-text); background: transparent; border: 1px solid transparent;"
-        " border-radius: 5px; padding: 7px 15px; margin: 0 4px 4px 0; }"
-        "QTabBar::tab:hover { background: palette(base); }"
-        "QTabBar::tab:selected { color: %1; background: %2; }"
-    ).arg(dark ? "#dce3ff" : "#173050", dark ? "#343f6c" : "#dceafd"));
+    const auto text = dark ? "#e7ebf6" : "#26334e";
+    const auto muted = dark ? "#aebbd3" : "#566582";
+    const auto disabled = dark ? "#858fac" : "#7b849a";
+    const auto accent = dark ? "#c4cdff" : "#4254b2";
+    const auto primary = dark ? "#abb7ff" : "#4d5fc3";
+    const auto primary_text = dark ? "#1d285d" : "#ffffff";
+    setStyleSheet({});
+    setStyleSheet(QStringLiteral(
+        "#settingsWindow, #settingsPageContents { background: %1; }"
+        "#settingsNavigation { color: %5; background: %2; border: 0; border-right: 1px solid %4;"
+        " padding: 13px 9px; outline: 0; }"
+        "#settingsNavigation::item { color: %6; border: 1px solid transparent; border-radius: 6px; padding: 0 9px; }"
+        "#settingsNavigation::item:hover { background: %8; }"
+        "#settingsNavigation::item:selected { background: %9; color: %10; }"
+        "#settingsPage { border: 0; }"
+        "#settingsPages QWidget[settingsCard=true] { background: %3; border: 1px solid %4; border-radius: 8px; }"
+        "#settingsPages QLabel, #settingsPages QCheckBox { color: %5; }"
+        "#settingsPages QLabel[settingsSectionTitle=true] { color: %5; font-size: 15px; font-weight: 600; }"
+        "#settingsPages QLabel[settingsHint=true] { color: %6; }"
+        "#settingsPages QLineEdit { color: %5; background: %7; border: 1px solid %4;"
+        " border-radius: 5px; min-height: 27px; padding-left: 7px; }"
+        "#settingsPages QComboBox, #settingsPages QSpinBox { min-height: 29px; }"
+        "#settingsPages QPushButton, #settingsFooter QPushButton { color: %5; background: %7; border: 1px solid %4;"
+        " border-radius: 5px; min-height: 29px; padding: 0 11px; }"
+        "#settingsPages QPushButton:hover, #settingsFooter QPushButton:hover { background: %8; }"
+        "#settingsPages QPushButton:disabled { color: %13; background: %2; }"
+        "#settingsPages QLineEdit:focus, #settingsPages QPushButton:focus,"
+        " #settingsFooter QPushButton:focus, #settingsNavigation::item:focus { border-color: %14; }"
+        "#settingsFooter { background: %3; border-top: 1px solid %4; }"
+        "#settingsFooter QPushButton { min-width: 56px; }"
+        "#settingsFooter #settingsSave { background: %11; color: %12; border-color: %11; font-weight: 600; }"
+        "#settingsFooter #settingsSave:hover, #settingsFooter #settingsSave:focus { border-color: %14; }"
+    ).arg(dark ? "#1b2232" : "#f7f8fc", dark ? "#222b3e" : "#f0f3f9", dark ? "#222b3e" : "#fcfcff",
+          dark ? "#3d4961" : "#d9e1ee", text, muted, dark ? "#1b2232" : "#ffffff", dark ? "#2e3951" : "#eef2fb",
+          dark ? "#343f6c" : "#e8ecff", accent, primary, primary_text, disabled, dark ? "#91a1ff" : "#6576e5"));
+    QPalette toggle_palette;
+    toggle_palette.setColor(QPalette::Highlight, QColor(primary));
+    toggle_palette.setColor(QPalette::HighlightedText, QColor(primary_text));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    toggle_palette.setColor(QPalette::Accent, QColor(primary));
+#endif
+    for (auto *toggle : pages_->findChildren<QCheckBox *>()) {
+        toggle->setPalette(toggle_palette);
+    }
+    for (int row = 0; row < navigation_->count(); ++row) {
+        auto *item = navigation_->item(row);
+        const auto icon = static_cast<ToolbarIcon>(item->data(Qt::UserRole).toInt());
+        item->setIcon(desktop_toolbar_icon(icon, QColor(muted), QColor(disabled), QColor(accent)));
+    }
 }
 
-void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSettings &preferences) {
+void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, QFormLayout &models, QFormLayout &result,
+                                           const DesktopSettings &preferences) {
     backend_ = new QComboBox;
     backend_->setObjectName("ocrSource");
     backend_->addItems({tr("本地 OCR"), tr("云服务")});
@@ -378,9 +516,9 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
     local_detection_->setChecked(preferences.backend == DesktopOcrBackend::multimodal_with_detector);
     form.addRow(tr("文字定位"), local_detection_);
 
-    const auto detector = add_path(form, tr("检测模型（DET）"), preferences.detector, tr("ONNX 模型 (*.onnx)"));
-    const auto recognizer = add_path(form, tr("识别模型（REC）"), preferences.recognizer, tr("ONNX 模型 (*.onnx)"));
-    const auto dictionary = add_path(form, tr("识别字典"), preferences.dictionary, tr("文本文件 (*.txt);;所有文件 (*)"));
+    const auto detector = add_path(models, tr("检测模型（DET）"), preferences.detector, tr("ONNX 模型 (*.onnx)"));
+    const auto recognizer = add_path(models, tr("识别模型（REC）"), preferences.recognizer, tr("ONNX 模型 (*.onnx)"));
+    const auto dictionary = add_path(models, tr("识别字典"), preferences.dictionary, tr("文本文件 (*.txt);;所有文件 (*)"));
     detector_ = detector.edit;
     recognizer_ = recognizer.edit;
     dictionary_ = dictionary.edit;
@@ -391,17 +529,19 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
     provider_status_ = new QLabel;
     provider_status_->setTextFormat(Qt::PlainText);
     provider_status_->setWordWrap(true);
+    provider_status_->setProperty("settingsHint", true);
     form.addRow(provider_status_);
     auto *model_status = new QLabel;
     model_status->setWordWrap(true);
-    form.addRow(model_status);
+    model_status->setProperty("settingsHint", true);
+    models.addRow(model_status);
 
     auto_translate_selection_ = new QCheckBox(tr("划选文字后自动翻译"));
     auto_translate_selection_->setObjectName("ocrAutoTranslateSelection");
     auto_translate_selection_->setChecked(preferences.auto_translate_selection);
-    form.addRow(tr("识别结果"), auto_translate_selection_);
+    result.addRow(auto_translate_selection_);
 
-    const auto update_rows = [this, &form, detector, recognizer, dictionary, model_status] {
+    const auto update_rows = [this, &form, &models, detector, recognizer, dictionary, model_status] {
         const bool local = backend_->currentIndex() == 0;
         const bool cloud_model = !local && cloud_kind() == OcrProviderKind::multimodal;
         const bool uses_detector = local || (cloud_model && local_detection_->isChecked());
@@ -413,9 +553,10 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
         form.setRowVisible(edit_provider_, !local);
         form.setRowVisible(edit_credentials_, !local);
         form.setRowVisible(local_detection_, cloud_model);
-        form.setRowVisible(detector.row, local || cloud_model);
-        form.setRowVisible(recognizer.row, local);
-        form.setRowVisible(dictionary.row, local);
+        models.parentWidget()->setVisible(local || cloud_model);
+        models.setRowVisible(detector.row, local || cloud_model);
+        models.setRowVisible(recognizer.row, local);
+        models.setRowVisible(dictionary.row, local);
         edit_provider_->setEnabled(provider_->currentIndex() >= 0);
         edit_credentials_->setEnabled(provider_->currentIndex() >= 0);
 
@@ -424,7 +565,7 @@ void DesktopSettingsDialog::setup_ocr_page(QFormLayout &form, const DesktopSetti
         if (local && !QFileInfo(recognizer_->text().trimmed()).isFile()) missing << tr("识别模型");
         if (local && !QFileInfo(dictionary_->text().trimmed()).isFile()) missing << tr("识别字典");
         model_status->setText(missing.isEmpty() ? QString{} : tr("缺少文件：%1").arg(missing.join(tr("、"))));
-        form.setRowVisible(model_status, !missing.isEmpty());
+        models.setRowVisible(model_status, !missing.isEmpty());
         form.setRowVisible(provider_status_, !local && !provider_status_->text().isEmpty());
     };
     connect(backend_, &QComboBox::currentIndexChanged, this, [this, update_rows](int index) {
@@ -598,7 +739,7 @@ void DesktopSettingsDialog::update_translation_status() {
 }
 
 void DesktopSettingsDialog::focus_hotkey() {
-    tabs_->setCurrentWidget(hotkey_->parentWidget());
+    navigation_->setCurrentRow(pages_->indexOf(capture_page_));
     hotkey_->setFocus();
 }
 
@@ -607,22 +748,20 @@ bool DesktopSettingsDialog::launch_at_login() const {
 }
 
 void DesktopSettingsDialog::focus_startup() {
-    tabs_->setCurrentWidget(launch_at_login_->parentWidget());
+    navigation_->setCurrentRow(pages_->indexOf(global_page_));
     launch_at_login_->setFocus();
 }
 
 void DesktopSettingsDialog::start_service() {
     if (!jobs_.check_translation_service(translation())) {
-        service_message_->setText(tr("当前任务结束后可启动服务。"));
-        service_message_->setToolTip({});
+        set_service_message(tr("当前任务结束后可启动服务。"));
         return;
     }
     starting_ = true;
     start_->setEnabled(false);
     ++probe_generation_;
     probe_timer_.stop();
-    service_message_->clear();
-    service_message_->setToolTip({});
+    set_service_message({});
     set_status(ServiceStatus::checking, tr("正在启动…"));
 }
 
@@ -631,8 +770,7 @@ void DesktopSettingsDialog::queue_probe() {
         return;
     }
     ++probe_generation_;
-    service_message_->clear();
-    service_message_->setToolTip({});
+    set_service_message({});
     set_status(ServiceStatus::checking, tr("正在检查…"));
     probe_timer_.start(150);
 }
@@ -651,6 +789,12 @@ void DesktopSettingsDialog::probe_status() {
             probe_timer_.start(1500);
         }
     });
+}
+
+void DesktopSettingsDialog::set_service_message(const QString &message) {
+    service_message_->setText(message.section('\n', 0, 0));
+    service_message_->setToolTip(message);
+    service_message_->setVisible(!message.isEmpty() && translation().backend == DesktopTranslationBackend::local);
 }
 
 void DesktopSettingsDialog::set_status(ServiceStatus status, const QString &text) {

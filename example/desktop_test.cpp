@@ -17,6 +17,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QNetworkProxy>
@@ -33,7 +34,7 @@
 #include <QSpinBox>
 #include <QTabBar>
 #include <QSyntaxHighlighter>
-#include <QTabWidget>
+#include <QStackedWidget>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -2281,8 +2282,9 @@ void test_desktop_theme() {
     DesktopJobs jobs;
     DesktopSettingsDialog dialog(preferences, jobs);
     auto *combo = dialog.findChild<QComboBox *>("desktopColorScheme");
-    auto *tabs = dialog.findChild<QTabWidget *>();
-    expect(combo && tabs && tabs->tabText(tabs->indexOf(combo->parentWidget())) == QStringLiteral("全局设置") &&
+    auto *navigation = dialog.findChild<QListWidget *>("settingsNavigation");
+    dialog.focus_startup();
+    expect(combo && navigation && navigation->currentItem() && navigation->currentItem()->text() == QStringLiteral("全局设置") &&
            !combo->isEditable() && combo->count() == 3 && combo->currentText() == QStringLiteral("随系统") &&
            combo->itemText(1) == QStringLiteral("亮色") && combo->itemText(2) == QStringLiteral("暗色"),
            "the global theme menu did not offer the three color schemes");
@@ -2324,13 +2326,13 @@ void test_desktop_theme() {
                     return;
                 }
                 auto *options = settings->findChild<QComboBox *>("desktopColorScheme");
-                auto *pages = settings->findChild<QTabWidget *>();
+                auto *pages = settings->findChild<QStackedWidget *>("settingsPages");
                 auto *buttons = settings->findChild<QDialogButtonBox *>();
                 if (!options || !pages || !buttons) {
                     settings->reject();
                     return;
                 }
-                pages->setCurrentWidget(options->parentWidget());
+                settings->focus_startup();
                 const auto preview_matches = [&](Qt::ColorScheme scheme) {
                     options->setCurrentIndex(options->findData(static_cast<int>(scheme)));
                     QApplication::processEvents();
@@ -2798,13 +2800,14 @@ void test_service_status() {
     settings.config = config.path();
     DesktopJobs jobs;
     DesktopSettingsDialog dialog(settings, jobs);
-    auto *tabs = dialog.findChild<QTabWidget *>();
-    expect(tabs && tabs->count() == 4, "settings tabs are missing");
-    tabs->setCurrentIndex(1);
+    auto *navigation = dialog.findChild<QListWidget *>("settingsNavigation");
+    auto *pages = dialog.findChild<QStackedWidget *>("settingsPages");
+    expect(navigation && pages && navigation->count() == 4, "settings categories are missing");
+    navigation->setCurrentRow(1);
     dialog.show();
     expect(wait_for_service_status(dialog, QStringLiteral("所选模型未启动")),
            "an unrelated endpoint was shown as the bundled service");
-    const auto *page = tabs->currentWidget();
+    const auto *page = pages->currentWidget();
     auto *service = page->findChild<QComboBox *>("translationService");
     expect(service && !service->isEditable() && service->count() == 2 &&
            service->currentText() == QStringLiteral("本地模型"), "translation service was not a dropdown");
@@ -2986,7 +2989,7 @@ void test_translation_service(const QString &model, int port) {
     settings.translation = managed;
     DesktopJobs owner;
     DesktopSettingsDialog dialog(settings, owner);
-    dialog.findChild<QTabWidget *>()->setCurrentIndex(1);
+    dialog.findChild<QListWidget *>("settingsNavigation")->setCurrentRow(1);
     dialog.show();
     dialog.start_service();
     expect(wait_for_service_status(dialog, QStringLiteral("服务就绪"), 40000), "managed model was not reported ready");
@@ -3171,6 +3174,15 @@ int main(int argc, char **argv) try {
     if (args.size() == 2 && args[1] == "--theme") {
         test_desktop_theme();
         out << "PASS: theme preview, cancellation, live repaint and preference persistence\n";
+        return 0;
+    }
+    if (args.size() == 2 && args[1] == "--settings") {
+        test_restore_settings_from_tray();
+        test_desktop_theme();
+        test_ocr_settings();
+        test_service_status();
+        test_capture_shortcut();
+        out << "PASS: settings navigation, theme preview, providers, service status and capture preferences\n";
         return 0;
     }
     if (args.size() == 2 && args[1] == "--workbench") {

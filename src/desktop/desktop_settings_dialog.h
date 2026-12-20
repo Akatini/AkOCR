@@ -10,11 +10,12 @@ class CaptureShortcutEdit;
 class QCheckBox;
 class QComboBox;
 class QLabel;
+class QListWidget;
 class QLineEdit;
 class QNetworkAccessManager;
 class QPushButton;
 class QSpinBox;
-class QTabWidget;
+class QStackedWidget;
 class QFormLayout;
 enum class OcrYamlPart;
 enum class OcrProviderKind;
@@ -37,8 +38,8 @@ signals:
 private:
     enum class ServiceStatus { checking, ready, unavailable };
 
-    void update_tab_style();
-    void setup_ocr_page(QFormLayout &form, const DesktopSettings &preferences);
+    void update_appearance();
+    void setup_ocr_page(QFormLayout &form, QFormLayout &models, QFormLayout &result, const DesktopSettings &preferences);
     OcrProviderKind cloud_kind() const;
     void refresh_providers(const QString &selected);
     void edit_cloud_yaml(OcrYamlPart part);
@@ -49,6 +50,7 @@ private:
     void queue_probe();
     void probe_status();
     void set_status(ServiceStatus status, const QString &text);
+    void set_service_message(const QString &message);
 
     DesktopJobs &jobs_;
     const QString config_directory_;
@@ -56,7 +58,10 @@ private:
     QTimer probe_timer_;
     int probe_generation_ = 0;
     bool starting_ = false;
-    QTabWidget *tabs_;
+    QListWidget *navigation_;
+    QStackedWidget *pages_;
+    QWidget *capture_page_;
+    QWidget *global_page_;
     QComboBox *backend_;
     QComboBox *device_;
     QLineEdit *detector_;
