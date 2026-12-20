@@ -1834,10 +1834,22 @@ void test_pinned_image_controls(bool verify_screen = false) {
     check_screen();
     for (const auto &movement : {QPoint(37, 23), QPoint(-18, 14)}) {
         const auto before_drag = window->geometry();
-        drag_widget(*window, enlarged.center(), enlarged.center() + movement);
+        const auto from = enlarged.center();
+        const auto to = from + movement;
+        const auto destination = window->mapToGlobal(to);
+        QMouseEvent press(QEvent::MouseButtonPress, from, window->mapToGlobal(from), Qt::LeftButton,
+                          Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(window.get(), &press);
+        expect(window->cursor().shape() == Qt::ArrowCursor, "pressing the pin changed the arrow cursor");
+        QMouseEvent move(QEvent::MouseMove, to, destination, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(window.get(), &move);
+        expect(window->cursor().shape() == Qt::ArrowCursor, "moving the pin changed the arrow cursor");
+        QMouseEvent release(QEvent::MouseButtonRelease, window->mapFromGlobal(destination), destination, Qt::LeftButton,
+                            Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(window.get(), &release);
         expect(window->geometry() == before_drag.translated(movement) && window->contentsRect() == enlarged,
                "dragging an enlarged pin changed its size or moved it away from the mouse");
-        expect(window->cursor().shape() == Qt::ArrowCursor, "releasing a dragged pin did not restore the arrow cursor");
+        expect(window->cursor().shape() == Qt::ArrowCursor, "releasing a dragged pin changed the arrow cursor");
         const auto drag_error = native_geometry_error();
         expect(drag_error.isEmpty(), qPrintable(drag_error));
         check_screen();

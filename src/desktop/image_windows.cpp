@@ -246,7 +246,6 @@ private:
         if (event->button() == Qt::LeftButton) {
             settle_current_zoom();
             drag_offset_ = event->globalPosition().toPoint() - pos();
-            setCursor(Qt::ClosedHandCursor);
         } else if (event->button() == Qt::RightButton) {
             QMenu menu(this);
             auto *annotate = menu.addAction(tr("编辑"));
@@ -270,12 +269,6 @@ private:
                 // Move the layered image with its current size and pixels.
                 place_frame(contentsRect().translated(position), QRect(position, size()));
             }
-        }
-    }
-
-    void mouseReleaseEvent(QMouseEvent *) override {
-        if (!annotation_) {
-            setCursor(Qt::ArrowCursor);
         }
     }
 
@@ -1950,14 +1943,12 @@ void PinnedImage::begin_annotation() {
             image_ = std::move(result);
         }
         close_shortcut_->setEnabled(true);
-        setCursor(Qt::ArrowCursor);
         activateWindow();
         place_frame(original_frame, glow_bounds(original_frame));
     }, [this] { refresh_frame(); });
     annotation_ = editor;
     annotation_canvas_ = widgets.canvas;
     close_shortcut_->setEnabled(false);
-    setCursor(Qt::ArrowCursor);
     const auto space = screen()->availableGeometry();
     auto image_frame = original_frame;
     position_capture_toolbar(*widgets.toolbar, glow_bounds(image_frame));
