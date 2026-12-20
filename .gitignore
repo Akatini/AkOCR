@@ -37,6 +37,7 @@ assets/doc_media/*
 !assets/doc_media/*.jpeg
 !assets/doc_media/*.webp
 !assets/doc_media/akocr-demo.mp4
+!assets/doc_media/akocr-demo-preview.gif
 output/
 
 

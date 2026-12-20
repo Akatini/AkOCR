@@ -10,9 +10,11 @@ AkOCR 是一款用 C++ 和 Qt 开发的 Windows 截图工具。截图后可以�
 
 ## 演示视频
 
-录屏演示了截图取色、原位编辑、译图和图片工作台的操作。 [打开演示视频（2 分 18 秒，约 11 MB）](assets/doc_media/akocr-demo.mp4)
+录屏演示了截图取色、原位编辑、译图和图片工作台的操作。
 
-[![播放 AkOCR 录屏，画面为正在编辑的 OCR 文字云](assets/doc_media/akocr-demo-cover.jpg)](assets/doc_media/akocr-demo.mp4)
+![AkOCR 截图和图片工作台演示片段](assets/doc_media/akocr-demo-preview.gif)
+
+[下载完整演示视频（MP4，2 分 18 秒，约 11 MB）](https://raw.githubusercontent.com/Akatini/AkOCR/main/assets/doc_media/akocr-demo.mp4)
 
 ## 截图、贴图与工作台
 
