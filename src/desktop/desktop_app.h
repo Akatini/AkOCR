@@ -7,12 +7,14 @@
 #include <QObject>
 #include <QPointer>
 #include <QSystemTrayIcon>
+#include <QTimer>
 
 #include <memory>
 
 #include "desktop_jobs.h"
 
 class CaptureOverlay;
+class DesktopMagnifier;
 class ImageSelectionWindow;
 class QDialog;
 class QWindow;
@@ -36,7 +38,13 @@ private:
     void settings();
     bool set_hotkey(const CaptureShortcut &shortcut);
     void unregister_single_hotkey();
-    void unregister_chord_hotkey();
+    void unregister_keyboard_listener();
+    bool ensure_keyboard_listener();
+    bool sync_keyboard_listener();
+    void apply_magnifier_settings(bool enabled, const CaptureShortcut &shortcut);
+    void cancel_magnifier_show();
+    void handle_magnifier_key(unsigned int virtual_key, bool pressed);
+    void show_magnifier();
 
     QSystemTrayIcon tray_;
     QMenu tray_menu_;
@@ -52,5 +60,10 @@ private:
     int active_hotkey_ = 0;
     CaptureShortcut hotkey_;
     CaptureChordState chord_state_;
-    std::unique_ptr<QWindow> chord_window_;
+    std::unique_ptr<QWindow> keyboard_window_;
+    std::unique_ptr<DesktopMagnifier> magnifier_;
+    QTimer magnifier_hold_timer_;
+    CaptureShortcut magnifier_hotkey_;
+    HoldShortcutState magnifier_state_;
+    bool magnifier_enabled_ = false;
 };

@@ -2,6 +2,7 @@
 
 #include "capture_overlay.h"
 #include "capture_panel.h"
+#include "desktop_magnifier.h"
 #include "desktop_settings_dialog.h"
 #include "desktop_theme.h"
 #include "desktop_toolbar.h"
@@ -69,6 +70,11 @@ unsigned int chord_virtual_key(const RAWKEYBOARD &key) {
     }
 }
 
+bool magnifier_conflicts(const DesktopSettings &settings) {
+    return settings.magnifier_enabled && settings.hotkey.is_valid() && settings.magnifier_hotkey.is_valid() &&
+        settings.hotkey.to_string() == settings.magnifier_hotkey.to_string();
+}
+
 } // namespace
 
 DesktopApp::DesktopApp() {
@@ -131,8 +137,16 @@ DesktopApp::DesktopApp() {
     });
     qApp->installNativeEventFilter(this);
     tray_.show();
+    magnifier_hold_timer_.setSingleShot(true);
+    connect(&magnifier_hold_timer_, &QTimer::timeout, this, &DesktopApp::show_magnifier);
     if (!set_hotkey(preferences.hotkey)) {
         tray_.showMessage(tr("快捷键已被占用"), tr("仍可通过托盘菜单开始截屏。"), QSystemTrayIcon::Warning);
+    }
+    const bool conflict = magnifier_conflicts(preferences);
+    apply_magnifier_settings(preferences.magnifier_enabled && !conflict, preferences.magnifier_hotkey);
+    if (conflict) {
+        tray_.showMessage(tr("放大镜快捷键与截屏快捷键相同"), tr("打开设置修改放大镜快捷键后即可使用。"),
+                          QSystemTrayIcon::Warning);
     }
 }
 
@@ -158,7 +172,8 @@ void DesktopApp::update_tray_appearance() {
 
 DesktopApp::~DesktopApp() {
     unregister_single_hotkey();
-    unregister_chord_hotkey();
+    unregister_keyboard_listener();
+    cancel_magnifier_show();
     qApp->removeNativeEventFilter(this);
     for (const auto &overlay : capture_overlays_) {
         delete overlay.data();
@@ -178,7 +193,8 @@ bool DesktopApp::nativeEventFilter(const QByteArray &type, void *message, qintpt
         }
         return true;
     }
-    if (event.message == WM_INPUT && chord_window_ && event.hwnd == reinterpret_cast<HWND>(chord_window_->winId())) {
+    if (event.message == WM_INPUT && keyboard_window_ &&
+        event.hwnd == reinterpret_cast<HWND>(keyboard_window_->winId())) {
         RAWINPUT input{};
         UINT size = sizeof(input);
         const auto copied = GetRawInputData(reinterpret_cast<HRAWINPUT>(event.lParam), RID_INPUT, &input, &size,
@@ -186,10 +202,13 @@ bool DesktopApp::nativeEventFilter(const QByteArray &type, void *message, qintpt
         if (copied != UINT(-1) && copied >= sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD) &&
             input.header.dwType == RIM_TYPEKEYBOARD) {
             const auto &key = input.data.keyboard;
-            const bool triggered = chord_state_.update(hotkey_, chord_virtual_key(key), !(key.Flags & RI_KEY_BREAK));
+            const auto virtual_key = chord_virtual_key(key);
+            const bool pressed = !(key.Flags & RI_KEY_BREAK);
+            const bool triggered = chord_state_.update(hotkey_, virtual_key, pressed);
             if (triggered && !QApplication::activeModalWidget()) {
                 QTimer::singleShot(0, this, &DesktopApp::capture);
             }
+            handle_magnifier_key(virtual_key, pressed);
         }
     }
     return false;
@@ -202,12 +221,37 @@ void DesktopApp::unregister_single_hotkey() {
     }
 }
 
-void DesktopApp::unregister_chord_hotkey() {
-    if (chord_window_) {
+void DesktopApp::unregister_keyboard_listener() {
+    if (keyboard_window_) {
         const RAWINPUTDEVICE keyboard{0x01, 0x06, RIDEV_REMOVE, nullptr};
         RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard));
-        chord_window_.reset();
+        keyboard_window_.reset();
     }
+}
+
+bool DesktopApp::ensure_keyboard_listener() {
+    if (keyboard_window_) {
+        return true;
+    }
+    auto window = std::make_unique<QWindow>();
+    const RAWINPUTDEVICE keyboard{0x01, 0x06, RIDEV_INPUTSINK, reinterpret_cast<HWND>(window->winId())};
+    if (!RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard))) {
+        return false;
+    }
+    keyboard_window_ = std::move(window);
+    return true;
+}
+
+bool DesktopApp::sync_keyboard_listener() {
+    if (hotkey_.has_second_key() || magnifier_enabled_) {
+        return ensure_keyboard_listener();
+    }
+    if (keyboard_window_) {
+        unregister_keyboard_listener();
+        chord_state_ = {};
+        magnifier_state_.reset();
+    }
+    return true;
 }
 
 bool DesktopApp::set_hotkey(const CaptureShortcut &shortcut) {
@@ -215,13 +259,8 @@ bool DesktopApp::set_hotkey(const CaptureShortcut &shortcut) {
         return false;
     }
     if (shortcut.has_second_key()) {
-        if (!chord_window_) {
-            auto window = std::make_unique<QWindow>();
-            const RAWINPUTDEVICE keyboard{0x01, 0x06, RIDEV_INPUTSINK, reinterpret_cast<HWND>(window->winId())};
-            if (!RegisterRawInputDevices(&keyboard, 1, sizeof(keyboard))) {
-                return false;
-            }
-            chord_window_ = std::move(window);
+        if (!ensure_keyboard_listener()) {
+            return false;
         }
         unregister_single_hotkey();
         chord_state_ = {};
@@ -239,14 +278,53 @@ bool DesktopApp::set_hotkey(const CaptureShortcut &shortcut) {
             return false;
         }
         unregister_single_hotkey();
-        unregister_chord_hotkey();
         active_hotkey_ = next;
+        chord_state_ = {};
     }
     hotkey_ = shortcut;
     const auto label = tr("截屏  %1").arg(shortcut.display_text());
     capture_action_->setText(label);
     tray_.setToolTip("AkOCR  " + label);
-    return true;
+    return sync_keyboard_listener();
+}
+
+void DesktopApp::apply_magnifier_settings(bool enabled, const CaptureShortcut &shortcut) {
+    cancel_magnifier_show();
+    magnifier_state_.reset();
+    magnifier_enabled_ = enabled && shortcut.is_valid();
+    magnifier_hotkey_ = shortcut;
+    sync_keyboard_listener();
+}
+
+void DesktopApp::cancel_magnifier_show() {
+    magnifier_hold_timer_.stop();
+    if (magnifier_) {
+        magnifier_->end();
+    }
+}
+
+void DesktopApp::handle_magnifier_key(unsigned int virtual_key, bool pressed) {
+    if (!magnifier_enabled_) {
+        return;
+    }
+    const auto change = magnifier_state_.update(magnifier_hotkey_, virtual_key, pressed);
+    if (change == HoldShortcutState::Change::started) {
+        if (!magnifier_hold_timer_.isActive()) {
+            magnifier_hold_timer_.start(magnifier_hold_delay_ms);
+        }
+    } else if (change == HoldShortcutState::Change::ended) {
+        cancel_magnifier_show();
+    }
+}
+
+void DesktopApp::show_magnifier() {
+    if (!magnifier_enabled_ || !magnifier_state_.held()) {
+        return;
+    }
+    if (!magnifier_) {
+        magnifier_ = std::make_unique<DesktopMagnifier>();
+    }
+    magnifier_->begin();
 }
 
 void DesktopApp::capture() {
@@ -425,15 +503,29 @@ void DesktopApp::settings() {
     connect(&dialog, &DesktopSettingsDialog::hotkey_recording_changed, this, [this](bool recording) {
         if (recording) {
             unregister_single_hotkey();
-            unregister_chord_hotkey();
-        } else if (!active_hotkey_ && !chord_window_ && !set_hotkey(DesktopSettings::load().hotkey)) {
-            tray_.showMessage(tr("无法启用截屏快捷键"), tr("仍可通过托盘菜单开始截屏。"), QSystemTrayIcon::Warning);
+            unregister_keyboard_listener();
+            chord_state_ = {};
+            magnifier_state_.reset();
+            cancel_magnifier_show();
+        } else {
+            const auto saved = DesktopSettings::load();
+            if (!set_hotkey(saved.hotkey)) {
+                tray_.showMessage(tr("无法启用截屏快捷键"), tr("仍可通过托盘菜单开始截屏。"), QSystemTrayIcon::Warning);
+            }
+            const bool conflict = magnifier_conflicts(saved);
+            apply_magnifier_settings(saved.magnifier_enabled && !conflict, saved.magnifier_hotkey);
         }
     });
     // A registered shortcut can consume its final key before the recorder sees it.
     unregister_single_hotkey();
     connect(&dialog, &DesktopSettingsDialog::save_requested, this, [this, &dialog, &pin_image_glow](bool start_service) {
         const auto preferences = dialog.preferences();
+        if (preferences.magnifier_enabled && preferences.magnifier_hotkey.is_valid() &&
+            preferences.magnifier_hotkey.to_string() == preferences.hotkey.to_string()) {
+            QMessageBox::warning(&dialog, tr("放大镜快捷键"), tr("放大镜的快捷键不能与截屏快捷键相同，请换一个组合。"));
+            dialog.focus_magnifier_hotkey();
+            return;
+        }
         const auto previous_hotkey = hotkey_;
         if (!set_hotkey(preferences.hotkey)) {
             QMessageBox::warning(&dialog, tr("截屏快捷键"), tr("快捷键被占用或不受支持。可尝试 Ctrl+Alt+A、Ctrl+A+B 或功能键。"));
@@ -449,6 +541,7 @@ void DesktopApp::settings() {
         }
         preferences.save();
         dialog.show_saved();
+        apply_magnifier_settings(preferences.magnifier_enabled, preferences.magnifier_hotkey);
         if (pin_image_glow != preferences.pin_image_glow) {
             pin_image_glow = preferences.pin_image_glow;
             set_pinned_image_glow(pin_image_glow);
@@ -470,7 +563,9 @@ void DesktopApp::settings() {
             panel->update_task_availability(availability);
         }
     }
-    if (!active_hotkey_ && !chord_window_ && !set_hotkey(settings.hotkey)) {
+    if (!set_hotkey(settings.hotkey)) {
         tray_.showMessage(tr("无法启用截屏快捷键"), tr("仍可通过托盘菜单开始截屏。"), QSystemTrayIcon::Warning);
     }
+    const bool conflict = magnifier_conflicts(settings);
+    apply_magnifier_settings(settings.magnifier_enabled && !conflict, settings.magnifier_hotkey);
 }
