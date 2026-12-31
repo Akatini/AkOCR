@@ -396,31 +396,50 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     launch_at_login_->setChecked(launch_at_login);
     global->addRow(tr("开机自启"), launch_at_login_);
     auto *magnifier = global_page->add_section(tr("放大镜"));
-    magnifier_enabled_ = new QCheckBox(tr("按住快捷键显示鼠标放大镜"));
+    magnifier_enabled_ = new QCheckBox(tr("放大镜功能"));
     magnifier_enabled_->setObjectName("magnifierEnabled");
     magnifier_enabled_->setChecked(preferences.magnifier_enabled);
     magnifier->addRow(magnifier_enabled_);
+    magnifier_mode_ = new QComboBox;
+    magnifier_mode_->setObjectName("magnifierMode");
+    magnifier_mode_->addItem(tr("切换放大"), static_cast<int>(MagnifierMode::toggle));
+    magnifier_mode_->addItem(tr("按住放大"), static_cast<int>(MagnifierMode::hold));
+    magnifier_mode_->setCurrentIndex(qMax(0, magnifier_mode_->findData(static_cast<int>(preferences.magnifier_mode))));
+    magnifier->addRow(tr("触发方式"), magnifier_mode_);
     magnifier_hotkey_ = new CaptureShortcutEdit(preferences.magnifier_hotkey, [this](bool recording) {
         emit hotkey_recording_changed(recording);
     }, QStringLiteral("magnifierShortcut"));
     magnifier->addRow(tr("快捷键"), magnifier_hotkey_);
-    auto *magnifier_hint = new QLabel(tr("按住约 %1 秒后显示鼠标附近的放大镜，松开后隐藏。")
-                                          .arg(magnifier_hold_delay_ms / 1000.0, 0, 'f', 2));
+    auto *magnifier_hint = new QLabel;
     magnifier_hint->setWordWrap(true);
     magnifier_hint->setProperty("settingsHint", true);
     magnifier->addRow(QString{}, magnifier_hint);
     auto *magnifier_label = qobject_cast<QLabel *>(magnifier->labelForField(magnifier_hotkey_));
-    const auto update_magnifier_controls = [this, magnifier_label] {
+    auto *magnifier_mode_label = qobject_cast<QLabel *>(magnifier->labelForField(magnifier_mode_));
+    const auto update_magnifier_controls = [this, magnifier_label, magnifier_mode_label, magnifier_hint] {
         const bool enabled = magnifier_enabled_->isChecked();
         magnifier_hotkey_->setEnabled(enabled);
-        const auto tip = enabled ? tr("点击后按下快捷键，例如 F8 或 Ctrl+Shift+Z。")
-                                 : tr("放大镜未开启，请先勾选上方的选项。");
-        magnifier_hotkey_->setToolTip(tip);
+        magnifier_mode_->setEnabled(enabled);
+        const auto disabled_tip = tr("放大镜未开启，请先勾选上方的选项。");
+        const auto shortcut_tip = enabled ? tr("点击后按下快捷键，例如 Alt+T 或 Ctrl+Shift+Z。") : disabled_tip;
+        magnifier_hotkey_->setToolTip(shortcut_tip);
         if (magnifier_label) {
-            magnifier_label->setToolTip(tip);
+            magnifier_label->setToolTip(shortcut_tip);
+        }
+        const auto mode_tip = enabled ? tr("选择按一次切换，还是按住显示、松开隐藏。") : disabled_tip;
+        magnifier_mode_->setToolTip(mode_tip);
+        if (magnifier_mode_label) {
+            magnifier_mode_label->setToolTip(mode_tip);
+        }
+        if (static_cast<MagnifierMode>(magnifier_mode_->currentData().toInt()) == MagnifierMode::hold) {
+            magnifier_hint->setText(tr("按住约 %1 秒后显示鼠标附近的放大镜，松开后隐藏。")
+                                        .arg(magnifier_hold_delay_ms / 1000.0, 0, 'f', 2));
+        } else {
+            magnifier_hint->setText(tr("按一次快捷键显示鼠标附近的放大镜，再按一次隐藏。"));
         }
     };
     connect(magnifier_enabled_, &QCheckBox::toggled, this, update_magnifier_controls);
+    connect(magnifier_mode_, &QComboBox::currentIndexChanged, this, update_magnifier_controls);
     update_magnifier_controls();
 
     auto *footer = new QWidget(this);
@@ -752,7 +771,8 @@ DesktopSettings DesktopSettingsDialog::preferences() const {
             language_->currentText(), hotkey_->shortcut(), translation(), pin_image_glow_->isChecked(),
             auto_translate_selection_->isChecked(),
             static_cast<CaptureColorFormat>(capture_color_format_->currentData().toInt()), color_scheme(),
-            magnifier_enabled_->isChecked(), magnifier_hotkey_->shortcut()};
+            magnifier_enabled_->isChecked(),
+            static_cast<MagnifierMode>(magnifier_mode_->currentData().toInt()), magnifier_hotkey_->shortcut()};
 }
 
 Qt::ColorScheme DesktopSettingsDialog::color_scheme() const {

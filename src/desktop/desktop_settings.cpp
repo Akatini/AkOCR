@@ -98,10 +98,16 @@ DesktopSettings DesktopSettings::load() {
         ? QStringLiteral("anthropic") : QStringLiteral("openai");
     const auto batch_mode = static_cast<TranslationBatchMode>(saved.value("translation/batch_mode").toInt());
     const auto color_scheme = static_cast<Qt::ColorScheme>(saved.value("global/color_scheme").toInt());
-    auto magnifier_hotkey = CaptureShortcut::from_string(saved.value("magnifier/hotkey", "F8").toString());
-    if (!magnifier_hotkey.is_valid()) {
-        magnifier_hotkey = CaptureShortcut::from_string("F8");
+    auto magnifier_hotkey = CaptureShortcut::from_string(saved.value("magnifier/hotkey", "Alt+T").toString());
+    // 旧版本没有触发方式字段，当时默认是 F8；升级后把这一旧默认值迁移到 Alt+T。
+    if (!saved.contains("magnifier/mode") && magnifier_hotkey.to_string() == "F8") {
+        magnifier_hotkey = CaptureShortcut::from_string("Alt+T");
     }
+    if (!magnifier_hotkey.is_valid()) {
+        magnifier_hotkey = CaptureShortcut::from_string("Alt+T");
+    }
+    const auto magnifier_mode = saved.value("magnifier/mode").toString() == "hold"
+        ? MagnifierMode::hold : MagnifierMode::toggle;
     return {
         static_cast<DesktopOcrBackend>(qBound(0, backend, 3)),
         static_cast<OcrExecutionProvider>(qBound(0, device, 2)),
@@ -126,6 +132,7 @@ DesktopSettings DesktopSettings::load() {
         saved.value("capture/color_format").toString() == "hsv" ? CaptureColorFormat::hsv : CaptureColorFormat::rgb,
         color_scheme == Qt::ColorScheme::Light || color_scheme == Qt::ColorScheme::Dark ? color_scheme : Qt::ColorScheme::Unknown,
         saved.value("magnifier/enabled", true).toBool(),
+        magnifier_mode,
         magnifier_hotkey
     };
 }
@@ -155,5 +162,6 @@ void DesktopSettings::save() const {
     target.setValue("translation/protocol", translation.protocol);
     target.setValue("translation/batch_mode", static_cast<int>(translation.batch_mode));
     target.setValue("magnifier/enabled", magnifier_enabled);
+    target.setValue("magnifier/mode", magnifier_mode == MagnifierMode::hold ? "hold" : "toggle");
     target.setValue("magnifier/hotkey", magnifier_hotkey.to_string());
 }

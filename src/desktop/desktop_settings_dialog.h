@@ -86,6 +86,7 @@ private:
     QLineEdit *model_;
     CaptureShortcutEdit *hotkey_;
     QCheckBox *magnifier_enabled_;
+    QComboBox *magnifier_mode_;
     CaptureShortcutEdit *magnifier_hotkey_;
     QComboBox *capture_color_format_;
     QCheckBox *pin_image_glow_;
