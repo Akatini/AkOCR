@@ -9,6 +9,26 @@ namespace {
 constexpr Qt::KeyboardModifiers shortcut_modifiers =
     Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier;
 
+bool is_modifier_key(unsigned int virtual_key) {
+    return (virtual_key >= VK_LSHIFT && virtual_key <= VK_RMENU) || virtual_key == VK_LWIN || virtual_key == VK_RWIN;
+}
+
+Qt::KeyboardModifiers pressed_modifiers(const std::array<bool, 256> &pressed) {
+    Qt::KeyboardModifiers modifiers;
+    if (pressed[VK_LCONTROL] || pressed[VK_RCONTROL]) modifiers |= Qt::ControlModifier;
+    if (pressed[VK_LMENU] || pressed[VK_RMENU]) modifiers |= Qt::AltModifier;
+    if (pressed[VK_LSHIFT] || pressed[VK_RSHIFT]) modifiers |= Qt::ShiftModifier;
+    if (pressed[VK_LWIN] || pressed[VK_RWIN]) modifiers |= Qt::MetaModifier;
+    return modifiers;
+}
+
+unsigned int shortcut_virtual_key(Qt::Key key) {
+    if (key >= Qt::Key_F1 && key <= Qt::Key_F12) {
+        return VK_F1 + static_cast<unsigned int>(key - Qt::Key_F1);
+    }
+    return static_cast<unsigned int>(key);
+}
+
 } // namespace
 
 CaptureShortcut CaptureShortcut::from_string(const QString &value) {
@@ -55,18 +75,43 @@ bool CaptureShortcut::is_valid() const {
 bool CaptureChordState::update(const CaptureShortcut &shortcut, unsigned int virtual_key, bool pressed) {
     const auto first = static_cast<unsigned int>(shortcut.first.key());
     const auto second = static_cast<unsigned int>(shortcut.second);
-    const bool is_modifier = (virtual_key >= VK_LSHIFT && virtual_key <= VK_RMENU) ||
-        virtual_key == VK_LWIN || virtual_key == VK_RWIN;
+    const bool is_modifier = is_modifier_key(virtual_key);
     if (!shortcut.has_second_key() || first >= pressed_.size() || second >= pressed_.size() ||
         (!is_modifier && virtual_key != first && virtual_key != second) || pressed_[virtual_key] == pressed) {
         return false;
     }
     pressed_[virtual_key] = pressed;
-    Qt::KeyboardModifiers modifiers;
-    if (pressed_[VK_LCONTROL] || pressed_[VK_RCONTROL]) modifiers |= Qt::ControlModifier;
-    if (pressed_[VK_LMENU] || pressed_[VK_RMENU]) modifiers |= Qt::AltModifier;
-    if (pressed_[VK_LSHIFT] || pressed_[VK_RSHIFT]) modifiers |= Qt::ShiftModifier;
-    if (pressed_[VK_LWIN] || pressed_[VK_RWIN]) modifiers |= Qt::MetaModifier;
-    const bool matched = pressed_[first] && pressed_[second] && modifiers == shortcut.first.keyboardModifiers();
+    const bool matched = pressed_[first] && pressed_[second] &&
+        pressed_modifiers(pressed_) == shortcut.first.keyboardModifiers();
     return !std::exchange(matched_, matched) && matched && pressed;
+}
+
+HoldShortcutState::Change HoldShortcutState::update(const CaptureShortcut &shortcut, unsigned int virtual_key, bool pressed) {
+    if (!shortcut.is_valid() || virtual_key >= pressed_.size()) {
+        return Change::none;
+    }
+    const auto first = shortcut_virtual_key(shortcut.first.key());
+    const auto second = shortcut.has_second_key() ? shortcut_virtual_key(shortcut.second) : 0u;
+    if (first >= pressed_.size() || second >= pressed_.size()) {
+        return Change::none;
+    }
+    if (!is_modifier_key(virtual_key) && virtual_key != first && virtual_key != second) {
+        return Change::none;
+    }
+    if (pressed_[virtual_key] == pressed) {
+        return Change::none;
+    }
+    pressed_[virtual_key] = pressed;
+    const bool matched = pressed_[first] && (!shortcut.has_second_key() || pressed_[second]) &&
+        pressed_modifiers(pressed_) == shortcut.first.keyboardModifiers();
+    if (matched == held_) {
+        return Change::none;
+    }
+    held_ = matched;
+    return held_ ? Change::started : Change::ended;
+}
+
+void HoldShortcutState::reset() {
+    pressed_.fill(false);
+    held_ = false;
 }

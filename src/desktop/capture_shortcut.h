@@ -26,3 +26,16 @@ private:
     std::array<bool, 256> pressed_{};
     bool matched_ = false;
 };
+
+class HoldShortcutState {
+public:
+    enum class Change { none, started, ended };
+
+    Change update(const CaptureShortcut &shortcut, unsigned int virtual_key, bool pressed);
+    void reset();
+    bool held() const { return held_; }
+
+private:
+    std::array<bool, 256> pressed_{};
+    bool held_ = false;
+};
