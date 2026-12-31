@@ -123,6 +123,19 @@ private:
 
 class AnnotationCanvas;
 
+QRect native_screen_rect(const QScreen *screen) {
+    return {screen->geometry().topLeft(), (QSizeF(screen->geometry().size()) * screen->devicePixelRatio()).toSize()};
+}
+
+QScreen *screen_at_native_point(const QPoint &point) {
+    for (auto *screen : QGuiApplication::screens()) {
+        if (native_screen_rect(screen).contains(point)) {
+            return screen;
+        }
+    }
+    return nullptr;
+}
+
 class PinnedImage final : public QWidget {
 public:
     PinnedImage(const QImage &image, QPoint position, bool glow)
@@ -247,6 +260,19 @@ private:
         if (event->button() == Qt::LeftButton) {
             settle_current_zoom();
             drag_offset_ = event->globalPosition().toPoint() - pos();
+            native_drag_ = false;
+            if (QGuiApplication::platformName() == "windows") {
+                POINT cursor{};
+                RECT frame{};
+                const auto window = reinterpret_cast<HWND>(winId());
+                // 跨屏时 Qt 的全局坐标以各屏为原点换算，跨过边界会跳变；拖动改用物理像素。
+                if (GetCursorPos(&cursor) && GetWindowRect(window, &frame)) {
+                    drag_offset_ = QPoint(cursor.x - frame.left, cursor.y - frame.top);
+                    drag_anchor_ = QPointF(qreal(cursor.x - frame.left) / qMax(1, frame.right - frame.left),
+                                           qreal(cursor.y - frame.top) / qMax(1, frame.bottom - frame.top));
+                    native_drag_ = true;
+                }
+            }
         } else if (event->button() == Qt::RightButton) {
             QMenu menu(this);
             auto *annotate = menu.addAction(tr("编辑"));
@@ -264,13 +290,65 @@ private:
     }
 
     void mouseMoveEvent(QMouseEvent *event) override {
-        if (!annotation_ && event->buttons().testFlag(Qt::LeftButton)) {
-            const auto position = event->globalPosition().toPoint() - drag_offset_;
-            if (position != pos()) {
-                // Move the layered image with its current size and pixels.
-                place_frame(contentsRect().translated(position), QRect(position, size()));
+        if (annotation_ || !event->buttons().testFlag(Qt::LeftButton)) {
+            return;
+        }
+        if (native_drag_) {
+            POINT cursor{};
+            if (GetCursorPos(&cursor)) {
+                move_with_native_cursor(QPoint(cursor.x, cursor.y));
+            }
+            return;
+        }
+        const auto position = event->globalPosition().toPoint() - drag_offset_;
+        if (position != pos()) {
+            // Move the layered image with its current size and pixels.
+            place_frame(contentsRect().translated(position), QRect(position, size()));
+        }
+    }
+
+    void move_with_native_cursor(const QPoint &cursor) {
+        RECT frame{};
+        if (!GetWindowRect(reinterpret_cast<HWND>(winId()), &frame)) {
+            return;
+        }
+        const QSize current_size(frame.right - frame.left, frame.bottom - frame.top);
+        QSizeF native_size = current_size;
+        const QPoint center(qRound(cursor.x() - drag_anchor_.x() * native_size.width() + native_size.width() / 2),
+                            qRound(cursor.y() - drag_anchor_.y() * native_size.height() + native_size.height() / 2));
+        auto *destination = screen_at_native_point(center);
+        if (!destination) {
+            destination = screen();
+        }
+        if (!destination) {
+            return;
+        }
+        if (!qFuzzyCompare(destination->devicePixelRatio(), devicePixelRatioF())) {
+            // 跨到缩放不同的屏幕后，窗口的物理尺寸会随 DPR 变化；抓取点按比例落在新尺寸上。
+            native_size = QSizeF(size()) * destination->devicePixelRatio();
+        }
+        const QPoint native_top_left(qRound(cursor.x() - drag_anchor_.x() * native_size.width()),
+                                     qRound(cursor.y() - drag_anchor_.y() * native_size.height()));
+        // native_top_left 是窗口左上角的物理像素；按目标屏幕的缩放原点和比例还原成 Qt 坐标。
+        const auto origin = destination->geometry().topLeft();
+        const auto ratio = destination->devicePixelRatio();
+        const QPoint position(qRound(origin.x() + (native_top_left.x() - origin.x()) / ratio),
+                              qRound(origin.y() + (native_top_left.y() - origin.y()) / ratio));
+        if (position == pos() && destination == screen()) {
+            return;
+        }
+        const QRect bounds(position, size());
+        const auto content = contentsRect();
+        setUpdatesEnabled(false);
+        // 让 Qt 自己完成跨屏移动，屏幕归属和 DPR 才会随之更新；随后再按目标屏幕提交分层像素。
+        set_frame_geometry(content, bounds);
+        if (isVisible() && QGuiApplication::platformName() == "windows") {
+            if (present_layered_frame(content, bounds, destination)) {
+                return;
             }
         }
+        setUpdatesEnabled(true);
+        update();
     }
 
     void mouseDoubleClickEvent(QMouseEvent *event) override {
@@ -340,14 +418,14 @@ private:
         }
     }
 
-    bool present_layered_frame(const QRect &content, const QRect &bounds) {
+    bool present_layered_frame(const QRect &content, const QRect &bounds, const QScreen *target_screen = nullptr) {
         const auto window = reinterpret_cast<HWND>(winId());
         if (!(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_LAYERED)) {
             return false;
         }
         const auto ratio = devicePixelRatioF();
-        if (const auto *destination = QGuiApplication::screenAt(bounds.center());
-            destination && !qFuzzyCompare(destination->devicePixelRatio(), ratio)) {
+        const auto *presentation_screen = target_screen ? target_screen : QGuiApplication::screenAt(bounds.center());
+        if (presentation_screen && !qFuzzyCompare(presentation_screen->devicePixelRatio(), ratio)) {
             return false;
         }
         const auto pixels = (QSizeF(bounds.size()) * ratio).toSize();
@@ -364,7 +442,12 @@ private:
             }
         }
 
-        const auto screen_origin = screen()->geometry().topLeft();
+        // 拖动时窗口可能刚换屏，screen() 还未更新，沿用调用方指定的目标屏幕。
+        const auto *frame_screen = target_screen ? target_screen : screen();
+        if (!frame_screen) {
+            return false;
+        }
+        const auto screen_origin = frame_screen->geometry().topLeft();
         const auto native_position = screen_origin + (bounds.topLeft() - screen_origin) * ratio;
         const POINT destination{native_position.x(), native_position.y()};
         const SIZE size{pixels.width(), pixels.height()};
@@ -388,7 +471,7 @@ private:
         return true;
     }
 
-    void place_frame(const QRect &image_frame, const QRect &bounds) {
+    void place_frame(const QRect &image_frame, const QRect &bounds, const QScreen *target_screen = nullptr) {
         const auto local = image_frame.translated(-bounds.topLeft());
         if (annotation_) {
             annotation_->move(local.topLeft());
@@ -397,7 +480,7 @@ private:
         if (native) {
             // Keep Qt's backing store from submitting an older frame after the layered update.
             setUpdatesEnabled(false);
-            if (present_layered_frame(local, bounds)) {
+            if (present_layered_frame(local, bounds, target_screen)) {
                 return;
             }
         }
@@ -449,6 +532,8 @@ private:
     QElapsedTimer frame_clock_;
     QTimer zoom_timer_;
     QPoint drag_offset_;
+    QPointF drag_anchor_;
+    bool native_drag_ = false;
     QWidget *annotation_ = nullptr;
     AnnotationCanvas *annotation_canvas_ = nullptr;
     QShortcut *close_shortcut_;
