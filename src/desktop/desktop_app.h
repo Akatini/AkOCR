@@ -41,7 +41,7 @@ private:
     void unregister_keyboard_listener();
     bool ensure_keyboard_listener();
     bool sync_keyboard_listener();
-    void apply_magnifier_settings(bool enabled, const CaptureShortcut &shortcut);
+    void apply_magnifier_settings(bool enabled, MagnifierMode mode, const CaptureShortcut &shortcut);
     void cancel_magnifier_show();
     void handle_magnifier_key(unsigned int virtual_key, bool pressed);
     void show_magnifier();
@@ -66,4 +66,5 @@ private:
     CaptureShortcut magnifier_hotkey_;
     HoldShortcutState magnifier_state_;
     bool magnifier_enabled_ = false;
+    MagnifierMode magnifier_mode_ = MagnifierMode::toggle;
 };

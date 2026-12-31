@@ -143,7 +143,8 @@ DesktopApp::DesktopApp() {
         tray_.showMessage(tr("快捷键已被占用"), tr("仍可通过托盘菜单开始截屏。"), QSystemTrayIcon::Warning);
     }
     const bool conflict = magnifier_conflicts(preferences);
-    apply_magnifier_settings(preferences.magnifier_enabled && !conflict, preferences.magnifier_hotkey);
+    apply_magnifier_settings(preferences.magnifier_enabled && !conflict, preferences.magnifier_mode,
+                             preferences.magnifier_hotkey);
     if (conflict) {
         tray_.showMessage(tr("放大镜快捷键与截屏快捷键相同"), tr("打开设置修改放大镜快捷键后即可使用。"),
                           QSystemTrayIcon::Warning);
@@ -288,10 +289,11 @@ bool DesktopApp::set_hotkey(const CaptureShortcut &shortcut) {
     return sync_keyboard_listener();
 }
 
-void DesktopApp::apply_magnifier_settings(bool enabled, const CaptureShortcut &shortcut) {
+void DesktopApp::apply_magnifier_settings(bool enabled, MagnifierMode mode, const CaptureShortcut &shortcut) {
     cancel_magnifier_show();
     magnifier_state_.reset();
     magnifier_enabled_ = enabled && shortcut.is_valid();
+    magnifier_mode_ = mode;
     magnifier_hotkey_ = shortcut;
     sync_keyboard_listener();
 }
@@ -308,6 +310,16 @@ void DesktopApp::handle_magnifier_key(unsigned int virtual_key, bool pressed) {
         return;
     }
     const auto change = magnifier_state_.update(magnifier_hotkey_, virtual_key, pressed);
+    if (magnifier_mode_ == MagnifierMode::toggle) {
+        if (change == HoldShortcutState::Change::started) {
+            if (magnifier_ && magnifier_->active()) {
+                cancel_magnifier_show();
+            } else {
+                show_magnifier();
+            }
+        }
+        return;
+    }
     if (change == HoldShortcutState::Change::started) {
         if (!magnifier_hold_timer_.isActive()) {
             magnifier_hold_timer_.start(magnifier_hold_delay_ms);
@@ -513,7 +525,7 @@ void DesktopApp::settings() {
                 tray_.showMessage(tr("无法启用截屏快捷键"), tr("仍可通过托盘菜单开始截屏。"), QSystemTrayIcon::Warning);
             }
             const bool conflict = magnifier_conflicts(saved);
-            apply_magnifier_settings(saved.magnifier_enabled && !conflict, saved.magnifier_hotkey);
+            apply_magnifier_settings(saved.magnifier_enabled && !conflict, saved.magnifier_mode, saved.magnifier_hotkey);
         }
     });
     // A registered shortcut can consume its final key before the recorder sees it.
@@ -541,7 +553,7 @@ void DesktopApp::settings() {
         }
         preferences.save();
         dialog.show_saved();
-        apply_magnifier_settings(preferences.magnifier_enabled, preferences.magnifier_hotkey);
+        apply_magnifier_settings(preferences.magnifier_enabled, preferences.magnifier_mode, preferences.magnifier_hotkey);
         if (pin_image_glow != preferences.pin_image_glow) {
             pin_image_glow = preferences.pin_image_glow;
             set_pinned_image_glow(pin_image_glow);
@@ -567,5 +579,5 @@ void DesktopApp::settings() {
         tray_.showMessage(tr("无法启用截屏快捷键"), tr("仍可通过托盘菜单开始截屏。"), QSystemTrayIcon::Warning);
     }
     const bool conflict = magnifier_conflicts(settings);
-    apply_magnifier_settings(settings.magnifier_enabled && !conflict, settings.magnifier_hotkey);
+    apply_magnifier_settings(settings.magnifier_enabled && !conflict, settings.magnifier_mode, settings.magnifier_hotkey);
 }
