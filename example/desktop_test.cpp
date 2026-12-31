@@ -9,6 +9,7 @@
 #include <QCursor>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
@@ -61,6 +62,7 @@
 #include "config/yaml_config_store.h"
 #include "desktop_app.h"
 #include "desktop_jobs.h"
+#include "desktop_magnifier.h"
 #include "desktop_settings_dialog.h"
 #include "desktop_theme.h"
 #include "desktop_toolbar.h"
@@ -336,6 +338,14 @@ void drag_pin_with_cursor(QWidget &pin, const QPoint &from, const QPoint &to) {
     QMouseEvent release(QEvent::MouseButtonRelease, QPointF(pin.mapFromGlobal(move_global)), move_global, Qt::LeftButton,
                         Qt::NoButton, Qt::NoModifier);
     QApplication::sendEvent(&pin, &release);
+}
+
+void send_test_key(UINT virtual_key, bool pressed) {
+    INPUT input{};
+    input.type = INPUT_KEYBOARD;
+    input.ki.wVk = virtual_key;
+    input.ki.dwFlags = pressed ? 0 : KEYEVENTF_KEYUP;
+    SendInput(1, &input, sizeof(INPUT));
 }
 
 QPushButton *panel_button(QWidget &panel, const QString &label) {
@@ -3034,6 +3044,259 @@ void test_capture_shortcut() {
     QSettings{}.remove("capture/hotkey");
 }
 
+void test_hold_shortcut_state() {
+    using Change = HoldShortcutState::Change;
+    const auto f8 = CaptureShortcut::from_string("F8");
+    const auto chord = CaptureShortcut::from_string("Ctrl+Shift+Z");
+    expect(f8.is_valid() && chord.is_valid(), "the hold-state fixtures were not valid shortcuts");
+    HoldShortcutState state;
+    expect(state.update(f8, VK_F8, true) == Change::started, "pressing F8 did not start a hold");
+    expect(state.held(), "the hold state did not stay pressed");
+    expect(state.update(f8, VK_F8, true) == Change::none, "auto-repeat restarted the hold");
+    expect(state.update(f8, VK_F8, false) == Change::ended, "releasing F8 did not end the hold");
+    expect(state.update(f8, VK_F8, false) == Change::none, "a repeated release changed the hold state");
+
+    state.update(f8, VK_LCONTROL, true);
+    expect(state.update(f8, VK_F8, true) == Change::none, "an extra modifier started an F8 hold");
+    expect(state.update(f8, VK_F8, false) == Change::none, "releasing a blocked F8 changed the state");
+    state.update(f8, VK_LCONTROL, false);
+    state.reset();
+
+    expect(state.update(chord, VK_LCONTROL, true) == Change::none &&
+           state.update(chord, VK_LSHIFT, true) == Change::none &&
+           state.update(chord, 'Z', true) == Change::started,
+           "a held Ctrl+Shift+Z chord did not start");
+    expect(state.update(chord, 'Z', true) == Change::none, "auto-repeat restarted the chord hold");
+    expect(state.update(chord, VK_LSHIFT, false) == Change::ended, "releasing one chord modifier did not end the hold");
+    expect(state.update(chord, VK_LSHIFT, true) == Change::started, "pressing the chord modifier again did not restart the hold");
+}
+
+void test_magnifier_settings() {
+    const auto original = DesktopSettings::load();
+    const auto restore = qScopeGuard([&] {
+        original.save();
+        QSettings{}.sync();
+    });
+    {
+        QSettings saved;
+        saved.remove("magnifier/enabled");
+        saved.remove("magnifier/hotkey");
+    }
+    const auto defaults = DesktopSettings::load();
+    expect(defaults.magnifier_enabled, "the magnifier should be enabled by default");
+    expect(defaults.magnifier_hotkey.to_string() == "F8", "the magnifier shortcut should default to F8");
+    expect(magnifier_hold_delay_ms > 0, "the magnifier is missing its hold delay");
+
+    DesktopJobs jobs;
+    DesktopSettingsDialog dialog(defaults, jobs);
+    dialog.show();
+    QApplication::processEvents();
+    auto *enabled = dialog.findChild<QCheckBox *>("magnifierEnabled");
+    auto *shortcut = dialog.findChild<QLineEdit *>("magnifierShortcut");
+    expect(enabled && enabled->isChecked() && shortcut && shortcut->isEnabled(),
+           "the magnifier settings did not load enabled");
+    enabled->setChecked(false);
+    expect(!shortcut->isEnabled(), "unchecking the magnifier left its shortcut editable");
+    expect(shortcut->toolTip().contains("未开启"), "the disabled shortcut did not explain that the magnifier is off");
+    QHelpEvent help(QEvent::ToolTip, QPoint(4, 4), shortcut->mapToGlobal(QPoint(4, 4)));
+    QApplication::sendEvent(shortcut, &help);
+    expect(QToolTip::text().contains("未开启"), "hovering the disabled shortcut did not show the disabled hint");
+    QToolTip::hideText();
+    auto preferences = dialog.preferences();
+    expect(!preferences.magnifier_enabled && preferences.magnifier_hotkey.to_string() == "F8",
+           "unchecking the magnifier did not reach the saved preferences");
+    enabled->setChecked(true);
+    expect(shortcut->isEnabled(), "checking the magnifier did not re-enable its shortcut");
+
+    dialog.focus_magnifier_hotkey();
+    const auto send_key = [shortcut](QEvent::Type type, Qt::Key key, Qt::KeyboardModifiers modifiers) {
+        QKeyEvent event(type, key, modifiers);
+        QApplication::sendEvent(shortcut, &event);
+    };
+    constexpr auto ctrl_shift = Qt::ControlModifier | Qt::ShiftModifier;
+    send_key(QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier);
+    send_key(QEvent::KeyPress, Qt::Key_Shift, ctrl_shift);
+    send_key(QEvent::KeyPress, Qt::Key_Z, ctrl_shift);
+    send_key(QEvent::KeyRelease, Qt::Key_Z, ctrl_shift);
+    send_key(QEvent::KeyRelease, Qt::Key_Shift, Qt::ControlModifier);
+    send_key(QEvent::KeyRelease, Qt::Key_Control, Qt::NoModifier);
+    expect(dialog.preferences().magnifier_hotkey.to_string() == "Ctrl+Shift+Z",
+           "recording did not update the magnifier shortcut");
+    dialog.preferences().save();
+    const auto reloaded = DesktopSettings::load();
+    expect(reloaded.magnifier_enabled && reloaded.magnifier_hotkey.to_string() == "Ctrl+Shift+Z",
+           "the magnifier shortcut was not persisted");
+
+    auto disabled = reloaded;
+    disabled.magnifier_enabled = false;
+    disabled.save();
+    DesktopSettingsDialog disabled_dialog(DesktopSettings::load(), jobs);
+    auto *disabled_enabled = disabled_dialog.findChild<QCheckBox *>("magnifierEnabled");
+    auto *disabled_shortcut = disabled_dialog.findChild<QLineEdit *>("magnifierShortcut");
+    expect(disabled_enabled && !disabled_enabled->isChecked() && disabled_shortcut && !disabled_shortcut->isEnabled(),
+           "a saved unchecked magnifier did not reopen disabled");
+}
+
+void test_desktop_magnifier() {
+    if (QApplication::platformName() != "windows") {
+        return;
+    }
+    POINT original_cursor{};
+    GetPhysicalCursorPos(&original_cursor);
+    const auto restore_cursor = qScopeGuard([&] { SetPhysicalCursorPos(original_cursor.x, original_cursor.y); });
+
+    auto *primary = QApplication::primaryScreen();
+    const auto area = primary->availableGeometry();
+    const QRect fixture_rect(area.center() - QPoint(140, 100), QSize(280, 200));
+    QWidget fixture(nullptr, Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+    fixture.setWindowTitle(QStringLiteral("Magnifier fixture"));
+    fixture.setAttribute(Qt::WA_DeleteOnClose, false);
+    QPalette palette = fixture.palette();
+    palette.setColor(QPalette::Window, QColor("#1a73e8"));
+    fixture.setPalette(palette);
+    fixture.setAutoFillBackground(true);
+    fixture.setGeometry(fixture_rect);
+    fixture.show();
+    fixture.raise();
+    fixture.activateWindow();
+    QApplication::processEvents();
+    QThread::msleep(80);
+    QApplication::processEvents();
+    place_test_cursor(native_client_point(fixture, fixture.rect().center()));
+    QApplication::processEvents();
+    QThread::msleep(60);
+    QApplication::processEvents();
+
+    DesktopMagnifier magnifier;
+    expect(magnifier.windowFlags().testFlag(Qt::WindowTransparentForInput) &&
+           magnifier.windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus),
+           "the magnifier window can take pointer input or focus");
+    magnifier.begin();
+    QApplication::processEvents();
+    expect(magnifier.isVisible(), "the magnifier did not appear");
+    expect(QApplication::activeWindow() != &magnifier, "the magnifier activated itself");
+    expect(primary->availableGeometry().contains(magnifier.geometry()), "the magnifier left the screen");
+    expect(!magnifier.sample_rectangle().intersects(magnifier.geometry()),
+           "the magnifier overlapped the area it samples");
+    expect(magnifier.sample_rectangle().contains(QCursor::pos()), "the sampled area was not around the cursor");
+    expect(!magnifier.sample().isNull() && magnifier.sampled_pixel().x() >= 0 &&
+           magnifier.sampled_pixel().x() < magnifier.sample().width(),
+           "the magnifier did not capture a sample under the cursor");
+    expect(magnifier.sample().pixelColor(magnifier.sampled_pixel()) == QColor("#1a73e8"),
+           qPrintable(QString("the magnifier sampled the wrong screen pixel: got %1 at %2,%3 of %4×%5, cursor %6,%7 on %8 dpr %9, sample rect %10,%11 %12×%13, lens %14,%15 %16×%17")
+                          .arg(magnifier.sample().pixelColor(magnifier.sampled_pixel()).name())
+                          .arg(magnifier.sampled_pixel().x()).arg(magnifier.sampled_pixel().y())
+                          .arg(magnifier.sample().width()).arg(magnifier.sample().height())
+                          .arg(QCursor::pos().x()).arg(QCursor::pos().y())
+                          .arg(primary->name()).arg(primary->devicePixelRatio())
+                          .arg(magnifier.sample_rectangle().x()).arg(magnifier.sample_rectangle().y())
+                          .arg(magnifier.sample_rectangle().width()).arg(magnifier.sample_rectangle().height())
+                          .arg(magnifier.geometry().x()).arg(magnifier.geometry().y())
+                          .arg(magnifier.geometry().width()).arg(magnifier.geometry().height())));
+    expect(magnifier.sample().width() * DesktopMagnifier::zoom_factor <
+               magnifier.width() * magnifier.devicePixelRatioF() &&
+           magnifier.sample().height() * DesktopMagnifier::zoom_factor <
+               magnifier.height() * magnifier.devicePixelRatioF(),
+           "the magnifier did not enlarge its sample");
+
+    const auto previous_rectangle = magnifier.sample_rectangle();
+    place_test_cursor(native_client_point(fixture, fixture.rect().center() + QPoint(30, 20)));
+    QElapsedTimer refresh_timer;
+    refresh_timer.start();
+    while (magnifier.sample_rectangle() == previous_rectangle && refresh_timer.elapsed() < 1000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(5);
+    }
+    expect(magnifier.sample_rectangle() != previous_rectangle, "the magnifier did not follow the cursor");
+    expect(magnifier.sample().pixelColor(magnifier.sampled_pixel()) == QColor("#1a73e8"),
+           "the refreshed magnifier sampled the wrong pixel");
+
+    for (auto *screen : QApplication::screens()) {
+        if (screen == primary) {
+            continue;
+        }
+        place_test_cursor(native_screen_rect(screen).center());
+        const auto before_move = magnifier.sample_rectangle();
+        QElapsedTimer move_timer;
+        move_timer.start();
+        while (magnifier.sample_rectangle() == before_move && move_timer.elapsed() < 1000) {
+            QApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(5);
+        }
+        expect(magnifier.sample_rectangle() != before_move, "the magnifier did not refresh on another screen");
+        expect(screen->geometry().contains(magnifier.sample_rectangle().center()),
+               "the magnifier sampled another screen after the cursor crossed displays");
+        expect(screen->availableGeometry().contains(magnifier.geometry()),
+               "the magnifier was placed outside the cursor screen");
+        expect(!magnifier.sample().isNull(), "the magnifier lost its sample after crossing displays");
+    }
+
+    magnifier.end();
+    expect(!magnifier.isVisible(), "ending the magnifier left it visible");
+    fixture.close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void test_magnifier_hold() {
+    if (QApplication::platformName() != "windows") {
+        return;
+    }
+    const auto original = DesktopSettings::load();
+    const auto restore = qScopeGuard([&] {
+        original.save();
+        QSettings{}.sync();
+    });
+    auto settings = original;
+    settings.magnifier_enabled = true;
+    settings.magnifier_hotkey = CaptureShortcut::from_string("F8");
+    settings.hotkey = CaptureShortcut::from_string("Ctrl+Alt+A");
+    settings.save();
+    QSettings{}.sync();
+
+    DesktopApp desktop;
+    const auto release_key = qScopeGuard([&] { send_test_key(VK_F8, false); });
+    const auto magnifier_window = []() -> QWidget * {
+        for (auto *widget : QApplication::topLevelWidgets()) {
+            if (widget->isVisible() && widget->objectName() == "desktopMagnifier") {
+                return widget;
+            }
+        }
+        return nullptr;
+    };
+    const auto wait_for_magnifier = [&](bool visible, int timeout) {
+        QElapsedTimer timer;
+        timer.start();
+        while ((magnifier_window() != nullptr) != visible && timer.elapsed() < timeout) {
+            QApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(5);
+        }
+        QApplication::processEvents();
+        return (magnifier_window() != nullptr) == visible;
+    };
+    expect(!magnifier_window(), "the magnifier was visible before holding its shortcut");
+
+    send_test_key(VK_F8, true);
+    QApplication::processEvents();
+    QThread::msleep(magnifier_hold_delay_ms / 4);
+    send_test_key(VK_F8, false);
+    QApplication::processEvents();
+    QThread::msleep(magnifier_hold_delay_ms + 120);
+    QApplication::processEvents();
+    expect(!magnifier_window(), "a short tap showed the magnifier");
+
+    send_test_key(VK_F8, true);
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (elapsed.elapsed() < magnifier_hold_delay_ms / 2) {
+        QApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(5);
+    }
+    expect(!magnifier_window(), "the magnifier appeared before the hold delay elapsed");
+    expect(wait_for_magnifier(true, magnifier_hold_delay_ms + 800), "holding F8 did not show the magnifier after the delay");
+    send_test_key(VK_F8, false);
+    expect(wait_for_magnifier(false, 800), "releasing F8 did not hide the magnifier");
+}
+
 bool wait_for_service_status(DesktopSettingsDialog &dialog, const QString &text, int timeout = 3500) {
     auto *label = dialog.findChild<QLabel *>("translationServiceStatus");
     expect(label != nullptr, "translation service indicator is missing");
@@ -3467,6 +3730,14 @@ int main(int argc, char **argv) try {
         out << "PASS: pin dragging follows the pointer across adjacent screens\n";
         return 0;
     }
+    if (args.size() == 2 && args[1] == "--magnifier") {
+        test_hold_shortcut_state();
+        test_magnifier_settings();
+        test_desktop_magnifier();
+        test_magnifier_hold();
+        out << "PASS: magnifier settings, pixel sampling, cursor follow, hold delay and release on " << app.platformName() << '\n';
+        return 0;
+    }
     if (args.size() == 2 && args[1] == "--theme") {
         test_desktop_theme();
         test_theme_surfaces();
@@ -3547,6 +3818,10 @@ int main(int argc, char **argv) try {
     test_initial_model_paths_are_empty();
     test_ocr_settings();
     test_capture_shortcut();
+    test_hold_shortcut_state();
+    test_magnifier_settings();
+    test_desktop_magnifier();
+    test_magnifier_hold();
     test_capture_task_feedback();
     test_result_viewer();
     test_translated_result_annotation();
