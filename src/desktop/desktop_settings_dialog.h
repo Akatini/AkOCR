@@ -28,6 +28,7 @@ public:
     DesktopSettings preferences() const;
     void start_service();
     void focus_hotkey();
+    void focus_magnifier_hotkey();
     bool launch_at_login() const;
     void focus_startup();
     void show_saved();
@@ -84,6 +85,8 @@ private:
     QSpinBox *listen_port_;
     QLineEdit *model_;
     CaptureShortcutEdit *hotkey_;
+    QCheckBox *magnifier_enabled_;
+    CaptureShortcutEdit *magnifier_hotkey_;
     QComboBox *capture_color_format_;
     QCheckBox *pin_image_glow_;
     QComboBox *color_scheme_;

@@ -10,6 +10,8 @@ enum class DesktopOcrBackend { local, cloud_ocr, multimodal, multimodal_with_det
 enum class DesktopTranslationBackend { local, language_model };
 enum class CaptureColorFormat { rgb, hsv };
 
+inline constexpr int magnifier_hold_delay_ms = 250;
+
 struct DesktopTranslationSettings {
     static constexpr int default_port = 17860;
 
@@ -35,6 +37,8 @@ struct DesktopSettings {
     bool auto_translate_selection = true;
     CaptureColorFormat capture_color_format = CaptureColorFormat::rgb;
     Qt::ColorScheme color_scheme = Qt::ColorScheme::Unknown;
+    bool magnifier_enabled = true;
+    CaptureShortcut magnifier_hotkey{QKeyCombination(Qt::NoModifier, Qt::Key_F8)};
 
     static QString migrate_ocr_config(const QString &application_directory);
     static DesktopSettings load();

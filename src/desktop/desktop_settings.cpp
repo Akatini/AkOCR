@@ -98,6 +98,10 @@ DesktopSettings DesktopSettings::load() {
         ? QStringLiteral("anthropic") : QStringLiteral("openai");
     const auto batch_mode = static_cast<TranslationBatchMode>(saved.value("translation/batch_mode").toInt());
     const auto color_scheme = static_cast<Qt::ColorScheme>(saved.value("global/color_scheme").toInt());
+    auto magnifier_hotkey = CaptureShortcut::from_string(saved.value("magnifier/hotkey", "F8").toString());
+    if (!magnifier_hotkey.is_valid()) {
+        magnifier_hotkey = CaptureShortcut::from_string("F8");
+    }
     return {
         static_cast<DesktopOcrBackend>(qBound(0, backend, 3)),
         static_cast<OcrExecutionProvider>(qBound(0, device, 2)),
@@ -120,7 +124,9 @@ DesktopSettings DesktopSettings::load() {
         saved.value("capture/pin_image_glow", true).toBool(),
         saved.value("ocr/auto_translate_selection", true).toBool(),
         saved.value("capture/color_format").toString() == "hsv" ? CaptureColorFormat::hsv : CaptureColorFormat::rgb,
-        color_scheme == Qt::ColorScheme::Light || color_scheme == Qt::ColorScheme::Dark ? color_scheme : Qt::ColorScheme::Unknown
+        color_scheme == Qt::ColorScheme::Light || color_scheme == Qt::ColorScheme::Dark ? color_scheme : Qt::ColorScheme::Unknown,
+        saved.value("magnifier/enabled", true).toBool(),
+        magnifier_hotkey
     };
 }
 
@@ -148,4 +154,6 @@ void DesktopSettings::save() const {
     target.remove("translation/provider");
     target.setValue("translation/protocol", translation.protocol);
     target.setValue("translation/batch_mode", static_cast<int>(translation.batch_mode));
+    target.setValue("magnifier/enabled", magnifier_enabled);
+    target.setValue("magnifier/hotkey", magnifier_hotkey.to_string());
 }

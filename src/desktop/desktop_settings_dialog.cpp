@@ -17,6 +17,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QHelpEvent>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -29,6 +30,7 @@
 #include <QSpinBox>
 #include <QStringList>
 #include <QStackedWidget>
+#include <QToolTip>
 #include <QVBoxLayout>
 
 #include <functional>
@@ -37,9 +39,10 @@
 
 class CaptureShortcutEdit final : public QLineEdit {
 public:
-    CaptureShortcutEdit(const CaptureShortcut &shortcut, std::function<void(bool)> recording_changed)
+    CaptureShortcutEdit(const CaptureShortcut &shortcut, std::function<void(bool)> recording_changed,
+                        const QString &object_name = QStringLiteral("captureShortcut"))
         : shortcut_(shortcut), recording_changed_(std::move(recording_changed)) {
-        setObjectName("captureShortcut");
+        setObjectName(object_name);
         setReadOnly(true);
         setText(shortcut_.display_text());
     }
@@ -53,6 +56,11 @@ private:
     }
 
     bool event(QEvent *event) override {
+        if (event->type() == QEvent::ToolTip && !isEnabled() && !toolTip().isEmpty()) {
+            const auto *help = static_cast<QHelpEvent *>(event);
+            QToolTip::showText(help->globalPos(), toolTip(), this);
+            return true;
+        }
         if (event->type() == QEvent::ShortcutOverride) {
             const auto key = pressed_key(*static_cast<QKeyEvent *>(event));
             if (CaptureShortcut::is_letter_or_digit(key) || (key >= Qt::Key_F1 && key <= Qt::Key_F12)) {
@@ -387,6 +395,33 @@ DesktopSettingsDialog::DesktopSettingsDialog(const DesktopSettings &preferences,
     launch_at_login_->setObjectName("launchAtLogin");
     launch_at_login_->setChecked(launch_at_login);
     global->addRow(tr("开机自启"), launch_at_login_);
+    auto *magnifier = global_page->add_section(tr("放大镜"));
+    magnifier_enabled_ = new QCheckBox(tr("按住快捷键显示鼠标放大镜"));
+    magnifier_enabled_->setObjectName("magnifierEnabled");
+    magnifier_enabled_->setChecked(preferences.magnifier_enabled);
+    magnifier->addRow(magnifier_enabled_);
+    magnifier_hotkey_ = new CaptureShortcutEdit(preferences.magnifier_hotkey, [this](bool recording) {
+        emit hotkey_recording_changed(recording);
+    }, QStringLiteral("magnifierShortcut"));
+    magnifier->addRow(tr("快捷键"), magnifier_hotkey_);
+    auto *magnifier_hint = new QLabel(tr("按住约 %1 秒后显示鼠标附近的放大镜，松开后隐藏。")
+                                          .arg(magnifier_hold_delay_ms / 1000.0, 0, 'f', 2));
+    magnifier_hint->setWordWrap(true);
+    magnifier_hint->setProperty("settingsHint", true);
+    magnifier->addRow(QString{}, magnifier_hint);
+    auto *magnifier_label = qobject_cast<QLabel *>(magnifier->labelForField(magnifier_hotkey_));
+    const auto update_magnifier_controls = [this, magnifier_label] {
+        const bool enabled = magnifier_enabled_->isChecked();
+        magnifier_hotkey_->setEnabled(enabled);
+        const auto tip = enabled ? tr("点击后按下快捷键，例如 F8 或 Ctrl+Shift+Z。")
+                                 : tr("放大镜未开启，请先勾选上方的选项。");
+        magnifier_hotkey_->setToolTip(tip);
+        if (magnifier_label) {
+            magnifier_label->setToolTip(tip);
+        }
+    };
+    connect(magnifier_enabled_, &QCheckBox::toggled, this, update_magnifier_controls);
+    update_magnifier_controls();
 
     auto *footer = new QWidget(this);
     footer->setObjectName("settingsFooter");
@@ -716,7 +751,8 @@ DesktopSettings DesktopSettingsDialog::preferences() const {
             config_directory_, provider_->currentData().toString(),
             language_->currentText(), hotkey_->shortcut(), translation(), pin_image_glow_->isChecked(),
             auto_translate_selection_->isChecked(),
-            static_cast<CaptureColorFormat>(capture_color_format_->currentData().toInt()), color_scheme()};
+            static_cast<CaptureColorFormat>(capture_color_format_->currentData().toInt()), color_scheme(),
+            magnifier_enabled_->isChecked(), magnifier_hotkey_->shortcut()};
 }
 
 Qt::ColorScheme DesktopSettingsDialog::color_scheme() const {
@@ -765,6 +801,11 @@ void DesktopSettingsDialog::update_translation_status() {
 void DesktopSettingsDialog::focus_hotkey() {
     navigation_->setCurrentRow(pages_->indexOf(capture_page_));
     hotkey_->setFocus();
+}
+
+void DesktopSettingsDialog::focus_magnifier_hotkey() {
+    navigation_->setCurrentRow(pages_->indexOf(global_page_));
+    magnifier_hotkey_->setFocus();
 }
 
 bool DesktopSettingsDialog::launch_at_login() const {
