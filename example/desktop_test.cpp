@@ -3080,11 +3080,13 @@ void test_magnifier_settings() {
     {
         QSettings saved;
         saved.remove("magnifier/enabled");
+        saved.remove("magnifier/mode");
         saved.remove("magnifier/hotkey");
     }
     const auto defaults = DesktopSettings::load();
     expect(defaults.magnifier_enabled, "the magnifier should be enabled by default");
-    expect(defaults.magnifier_hotkey.to_string() == "F8", "the magnifier shortcut should default to F8");
+    expect(defaults.magnifier_hotkey.to_string() == "Alt+T", "the magnifier shortcut should default to Alt+T");
+    expect(defaults.magnifier_mode == MagnifierMode::toggle, "the magnifier should use toggle mode by default");
     expect(magnifier_hold_delay_ms > 0, "the magnifier is missing its hold delay");
 
     DesktopJobs jobs;
@@ -3092,21 +3094,29 @@ void test_magnifier_settings() {
     dialog.show();
     QApplication::processEvents();
     auto *enabled = dialog.findChild<QCheckBox *>("magnifierEnabled");
+    auto *mode = dialog.findChild<QComboBox *>("magnifierMode");
     auto *shortcut = dialog.findChild<QLineEdit *>("magnifierShortcut");
-    expect(enabled && enabled->isChecked() && shortcut && shortcut->isEnabled(),
+    expect(enabled && enabled->isChecked() && mode && mode->isEnabled() &&
+           mode->currentData().toInt() == static_cast<int>(MagnifierMode::toggle) && shortcut && shortcut->isEnabled(),
            "the magnifier settings did not load enabled");
     enabled->setChecked(false);
     expect(!shortcut->isEnabled(), "unchecking the magnifier left its shortcut editable");
+    expect(!mode->isEnabled(), "unchecking the magnifier left its trigger mode editable");
     expect(shortcut->toolTip().contains("未开启"), "the disabled shortcut did not explain that the magnifier is off");
     QHelpEvent help(QEvent::ToolTip, QPoint(4, 4), shortcut->mapToGlobal(QPoint(4, 4)));
     QApplication::sendEvent(shortcut, &help);
     expect(QToolTip::text().contains("未开启"), "hovering the disabled shortcut did not show the disabled hint");
     QToolTip::hideText();
     auto preferences = dialog.preferences();
-    expect(!preferences.magnifier_enabled && preferences.magnifier_hotkey.to_string() == "F8",
+    expect(!preferences.magnifier_enabled && preferences.magnifier_hotkey.to_string() == "Alt+T" &&
+           preferences.magnifier_mode == MagnifierMode::toggle,
            "unchecking the magnifier did not reach the saved preferences");
     enabled->setChecked(true);
     expect(shortcut->isEnabled(), "checking the magnifier did not re-enable its shortcut");
+    expect(mode->isEnabled(), "checking the magnifier did not re-enable its trigger mode");
+    mode->setCurrentIndex(mode->findData(static_cast<int>(MagnifierMode::hold)));
+    expect(dialog.preferences().magnifier_mode == MagnifierMode::hold,
+           "selecting the hold mode did not reach the saved preferences");
 
     dialog.focus_magnifier_hotkey();
     const auto send_key = [shortcut](QEvent::Type type, Qt::Key key, Qt::KeyboardModifiers modifiers) {
@@ -3124,17 +3134,33 @@ void test_magnifier_settings() {
            "recording did not update the magnifier shortcut");
     dialog.preferences().save();
     const auto reloaded = DesktopSettings::load();
-    expect(reloaded.magnifier_enabled && reloaded.magnifier_hotkey.to_string() == "Ctrl+Shift+Z",
-           "the magnifier shortcut was not persisted");
+    expect(reloaded.magnifier_enabled && reloaded.magnifier_hotkey.to_string() == "Ctrl+Shift+Z" &&
+           reloaded.magnifier_mode == MagnifierMode::hold,
+           "the magnifier shortcut and trigger mode were not persisted");
 
     auto disabled = reloaded;
     disabled.magnifier_enabled = false;
     disabled.save();
     DesktopSettingsDialog disabled_dialog(DesktopSettings::load(), jobs);
     auto *disabled_enabled = disabled_dialog.findChild<QCheckBox *>("magnifierEnabled");
+    auto *disabled_mode = disabled_dialog.findChild<QComboBox *>("magnifierMode");
     auto *disabled_shortcut = disabled_dialog.findChild<QLineEdit *>("magnifierShortcut");
-    expect(disabled_enabled && !disabled_enabled->isChecked() && disabled_shortcut && !disabled_shortcut->isEnabled(),
+    expect(disabled_enabled && !disabled_enabled->isChecked() && disabled_mode && !disabled_mode->isEnabled() &&
+           disabled_shortcut && !disabled_shortcut->isEnabled(),
            "a saved unchecked magnifier did not reopen disabled");
+
+    {
+        QSettings legacy;
+        legacy.setValue("magnifier/hotkey", "F8");
+        legacy.remove("magnifier/mode");
+        const auto migrated = DesktopSettings::load();
+        expect(migrated.magnifier_mode == MagnifierMode::toggle && migrated.magnifier_hotkey.to_string() == "Alt+T",
+               "the previous default F8 shortcut was not migrated to toggle mode with Alt+T");
+        legacy.setValue("magnifier/mode", "toggle");
+        legacy.setValue("magnifier/hotkey", "F8");
+        expect(DesktopSettings::load().magnifier_hotkey.to_string() == "F8",
+               "an explicitly saved F8 shortcut was lost after the mode was stored");
+    }
 }
 
 void test_desktop_magnifier() {
@@ -3248,6 +3274,7 @@ void test_magnifier_hold() {
     });
     auto settings = original;
     settings.magnifier_enabled = true;
+    settings.magnifier_mode = MagnifierMode::hold;
     settings.magnifier_hotkey = CaptureShortcut::from_string("F8");
     settings.hotkey = CaptureShortcut::from_string("Ctrl+Alt+A");
     settings.save();
@@ -3295,6 +3322,65 @@ void test_magnifier_hold() {
     expect(wait_for_magnifier(true, magnifier_hold_delay_ms + 800), "holding F8 did not show the magnifier after the delay");
     send_test_key(VK_F8, false);
     expect(wait_for_magnifier(false, 800), "releasing F8 did not hide the magnifier");
+}
+
+void test_magnifier_toggle() {
+    if (QApplication::platformName() != "windows") {
+        return;
+    }
+    const auto original = DesktopSettings::load();
+    const auto restore = qScopeGuard([&] {
+        original.save();
+        QSettings{}.sync();
+    });
+    auto settings = original;
+    settings.magnifier_enabled = true;
+    settings.magnifier_mode = MagnifierMode::toggle;
+    settings.magnifier_hotkey = CaptureShortcut::from_string("Alt+T");
+    settings.hotkey = CaptureShortcut::from_string("Ctrl+Alt+A");
+    settings.save();
+    QSettings{}.sync();
+
+    DesktopApp desktop;
+    const auto release_keys = qScopeGuard([&] {
+        send_test_key('T', false);
+        send_test_key(VK_MENU, false);
+    });
+    const auto magnifier_window = []() -> QWidget * {
+        for (auto *widget : QApplication::topLevelWidgets()) {
+            if (widget->isVisible() && widget->objectName() == "desktopMagnifier") {
+                return widget;
+            }
+        }
+        return nullptr;
+    };
+    const auto wait_for_magnifier = [&](bool visible, int timeout) {
+        QElapsedTimer timer;
+        timer.start();
+        while ((magnifier_window() != nullptr) != visible && timer.elapsed() < timeout) {
+            QApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(5);
+        }
+        QApplication::processEvents();
+        return (magnifier_window() != nullptr) == visible;
+    };
+    const auto press_shortcut = [&] {
+        send_test_key(VK_MENU, true);
+        QApplication::processEvents();
+        send_test_key('T', true);
+        QApplication::processEvents();
+        send_test_key('T', false);
+        send_test_key(VK_MENU, false);
+        QApplication::processEvents();
+    };
+    expect(!magnifier_window(), "the magnifier was visible before pressing Alt+T");
+    press_shortcut();
+    expect(wait_for_magnifier(true, 800), "pressing Alt+T in toggle mode did not show the magnifier");
+    QThread::msleep(80);
+    QApplication::processEvents();
+    expect(magnifier_window(), "releasing Alt+T hid the magnifier in toggle mode");
+    press_shortcut();
+    expect(wait_for_magnifier(false, 800), "pressing Alt+T again did not hide the magnifier");
 }
 
 bool wait_for_service_status(DesktopSettingsDialog &dialog, const QString &text, int timeout = 3500) {
@@ -3735,7 +3821,9 @@ int main(int argc, char **argv) try {
         test_magnifier_settings();
         test_desktop_magnifier();
         test_magnifier_hold();
-        out << "PASS: magnifier settings, pixel sampling, cursor follow, hold delay and release on " << app.platformName() << '\n';
+        test_magnifier_toggle();
+        out << "PASS: magnifier settings, pixel sampling, cursor follow, hold delay, release and Alt+T toggle on "
+            << app.platformName() << '\n';
         return 0;
     }
     if (args.size() == 2 && args[1] == "--theme") {
@@ -3822,6 +3910,7 @@ int main(int argc, char **argv) try {
     test_magnifier_settings();
     test_desktop_magnifier();
     test_magnifier_hold();
+    test_magnifier_toggle();
     test_capture_task_feedback();
     test_result_viewer();
     test_translated_result_annotation();
