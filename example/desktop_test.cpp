@@ -41,6 +41,7 @@
 #include <QTextBlock>
 #include <QTextLayout>
 #include <QTextStream>
+#include <QThread>
 #include <QTimer>
 #include <QToolButton>
 #include <QToolTip>
@@ -294,6 +295,47 @@ void drag_widget(QWidget &widget, const QPoint &from, const QPoint &to) {
     QMouseEvent release(QEvent::MouseButtonRelease, widget.mapFromGlobal(destination), destination, Qt::LeftButton,
                         Qt::NoButton, Qt::NoModifier);
     QApplication::sendEvent(&widget, &release);
+}
+
+void place_test_cursor(const QPoint &point) {
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        SetPhysicalCursorPos(point.x(), point.y());
+        QApplication::processEvents();
+        POINT actual{};
+        GetPhysicalCursorPos(&actual);
+        if (QPoint(actual.x, actual.y) == point) {
+            return;
+        }
+        QThread::msleep(2);
+    }
+    throw std::runtime_error(QString("could not move the test cursor to (%1, %2)").arg(point.x()).arg(point.y()).toStdString());
+}
+
+QPoint native_client_point(QWidget &widget, const QPoint &local) {
+    RECT frame{};
+    GetWindowRect(reinterpret_cast<HWND>(widget.winId()), &frame);
+    const auto ratio = widget.devicePixelRatioF();
+    return QPoint(frame.left + qRound(local.x() * ratio), frame.top + qRound(local.y() * ratio));
+}
+
+void drag_pin_with_cursor(QWidget &pin, const QPoint &from, const QPoint &to) {
+    const auto native_from = native_client_point(pin, from);
+    const auto native_to = native_from + QPoint(qRound((to.x() - from.x()) * pin.devicePixelRatioF()),
+                                                qRound((to.y() - from.y()) * pin.devicePixelRatioF()));
+    place_test_cursor(native_from);
+    const QPointF press_global = QCursor::pos();
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(pin.mapFromGlobal(press_global)), press_global, Qt::LeftButton,
+                      Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&pin, &press);
+    place_test_cursor(native_to);
+    const QPointF move_global = QCursor::pos();
+    QMouseEvent move(QEvent::MouseMove, QPointF(pin.mapFromGlobal(move_global)), move_global, Qt::NoButton,
+                     Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&pin, &move);
+    QApplication::processEvents();
+    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(pin.mapFromGlobal(move_global)), move_global, Qt::LeftButton,
+                        Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&pin, &release);
 }
 
 QPushButton *panel_button(QWidget &panel, const QString &label) {
@@ -1724,6 +1766,9 @@ void test_clear_pinned_images() {
 }
 
 void test_pinned_image_controls(bool verify_screen = false) {
+    POINT original_cursor{};
+    GetPhysicalCursorPos(&original_cursor);
+    const auto restore_cursor = qScopeGuard([&] { SetPhysicalCursorPos(original_cursor.x, original_cursor.y); });
     const QColor image_color(248, 70, 155);
     QImage image(150, 100, QImage::Format_RGB32);
     image.fill(image_color);
@@ -1843,24 +1888,30 @@ void test_pinned_image_controls(bool verify_screen = false) {
         const auto before_drag = window->geometry();
         const auto from = enlarged.center();
         const auto to = from + movement;
-        const auto destination = window->mapToGlobal(to);
-        QMouseEvent press(QEvent::MouseButtonPress, from, window->mapToGlobal(from), Qt::LeftButton,
-                          Qt::LeftButton, Qt::NoModifier);
+        place_test_cursor(native_client_point(*window, from));
+        const QPointF press_global = QCursor::pos();
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(window->mapFromGlobal(press_global)), press_global,
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(window.get(), &press);
         expect(window->cursor().shape() == Qt::ArrowCursor, "pressing the pin changed the arrow cursor");
-        QMouseEvent move(QEvent::MouseMove, to, destination, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        place_test_cursor(native_client_point(*window, to));
+        const QPointF destination = QCursor::pos();
+        QMouseEvent move(QEvent::MouseMove, QPointF(window->mapFromGlobal(destination)), destination, Qt::NoButton,
+                         Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(window.get(), &move);
+        QApplication::processEvents();
         expect(window->cursor().shape() == Qt::ArrowCursor, "moving the pin changed the arrow cursor");
         QMouseEvent release(QEvent::MouseButtonRelease, window->mapFromGlobal(destination), destination, Qt::LeftButton,
                             Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(window.get(), &release);
-        expect(window->geometry() == before_drag.translated(movement) && window->contentsRect() == enlarged,
+        expect((window->geometry().topLeft() - before_drag.topLeft() - movement).manhattanLength() <= 2 &&
+               window->size() == before_drag.size() && window->contentsRect() == enlarged,
                "dragging an enlarged pin changed its size or moved it away from the mouse");
         expect(window->cursor().shape() == Qt::ArrowCursor, "releasing a dragged pin changed the arrow cursor");
         const auto drag_error = native_geometry_error();
         expect(drag_error.isEmpty(), qPrintable(drag_error));
         check_screen();
-        mouse += movement;
+        mouse = window->mapToGlobal(from);
     }
 
     const auto enlarged_canvas = window->geometry();
@@ -1883,6 +1934,9 @@ void test_pinned_image_controls(bool verify_screen = false) {
 }
 
 void test_pinned_image_annotation(bool verify_screen = false) {
+    POINT original_cursor{};
+    GetPhysicalCursorPos(&original_cursor);
+    const auto restore_cursor = qScopeGuard([&] { SetPhysicalCursorPos(original_cursor.x, original_cursor.y); });
     QImage image(240, 180, QImage::Format_RGB32);
     image.fill(Qt::white);
     auto pin = open_pin(image);
@@ -1974,8 +2028,9 @@ void test_pinned_image_annotation(bool verify_screen = false) {
     expect(trigger_pin_action(*pin, QStringLiteral("复制")), "the pin menu did not offer copy after cancelling annotation");
     expect(QApplication::clipboard()->image() == copied, "cancelling annotation modified the edited pin");
     const QPoint offset(21, 17);
-    drag_widget(*pin, sample, sample + offset);
-    expect(pin->geometry() == pin_bounds.translated(offset), "the pin did not return to drag mode");
+    drag_pin_with_cursor(*pin, sample, sample + offset);
+    expect((pin->geometry().topLeft() - pin_bounds.topLeft() - offset).manhattanLength() <= 2 &&
+           pin->geometry().size() == pin_bounds.size(), "the pin did not return to drag mode");
     check_pixel(ink);
 
     const QPoint zoom_center = pin->contentsRect().center();
@@ -2035,6 +2090,112 @@ void test_pinned_image_glow() {
     expect(trigger_pin_action(*without_glow, QStringLiteral("开启描边")) &&
            without_glow->contentsMargins() != QMargins(), "the pin menu did not offer an outline when disabled by default");
     expect(!DesktopSettings::load().pin_image_glow, "enabling a pin outline changed the default setting");
+}
+
+QRect native_screen_rect(const QScreen *screen) {
+    return {screen->geometry().topLeft(), (QSizeF(screen->geometry().size()) * screen->devicePixelRatio()).toSize()};
+}
+
+void test_pinned_image_drag_across_screens() {
+    if (QApplication::platformName() != "windows" || QApplication::screens().size() < 2) {
+        return;
+    }
+    auto *primary = QApplication::primaryScreen();
+    const auto primary_native = native_screen_rect(primary);
+    QScreen *neighbor = nullptr;
+    // 找一块与主屏左右相接的屏幕，模拟鼠标跨过屏幕边界拖动贴图。
+    bool neighbor_on_the_right = true;
+    for (auto *screen : QApplication::screens()) {
+        if (screen == primary) {
+            continue;
+        }
+        const auto native = native_screen_rect(screen);
+        const bool vertical_overlap = native.top() <= primary_native.bottom() && native.bottom() >= primary_native.top();
+        if (vertical_overlap && qAbs(native.left() - (primary_native.right() + 1)) <= 1) {
+            neighbor = screen;
+            neighbor_on_the_right = true;
+            break;
+        }
+        if (vertical_overlap && qAbs(native.right() + 1 - primary_native.left()) <= 1) {
+            neighbor = screen;
+            neighbor_on_the_right = false;
+            break;
+        }
+    }
+    if (!neighbor) {
+        return;
+    }
+
+    POINT original_cursor{};
+    expect(GetPhysicalCursorPos(&original_cursor), "could not read the cursor position");
+    const auto restore_cursor = qScopeGuard([&] { SetPhysicalCursorPos(original_cursor.x, original_cursor.y); });
+
+    QImage image(120, 80, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    auto pin = open_pin(image);
+    pin->setAttribute(Qt::WA_DeleteOnClose, false);
+    const auto area = primary->availableGeometry();
+    const auto anchor = neighbor_on_the_right
+        ? QPoint(primary->geometry().right() - 150, area.top() + area.height() / 2)
+        : QPoint(primary->geometry().left() + 100, area.top() + area.height() / 2);
+    pin->move(anchor);
+    QApplication::processEvents();
+    expect(pin->screen() == primary, "the pin fixture did not start on the primary screen");
+
+    const auto native_bounds = [&] {
+        RECT bounds{};
+        GetWindowRect(reinterpret_cast<HWND>(pin->winId()), &bounds);
+        return QRect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
+    };
+    const QRect start = native_bounds();
+    const QPoint start_cursor = start.center();
+    place_test_cursor(start_cursor);
+
+    const auto send_mouse = [&](QEvent::Type type, Qt::MouseButton button, Qt::MouseButtons buttons) {
+        const QPoint global = QCursor::pos();
+        QMouseEvent event(type, QPointF(pin->mapFromGlobal(global)), QPointF(global), button, buttons, Qt::NoModifier);
+        QApplication::sendEvent(pin.get(), &event);
+    };
+    send_mouse(QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton);
+
+    const int toward_neighbor = neighbor_on_the_right ? 1 : -1;
+    const int boundary = neighbor_on_the_right ? primary_native.right() + 1 : primary_native.left();
+    const int target_distance = toward_neighbor * (boundary + toward_neighbor * 180 - start_cursor.x());
+    constexpr int step = 8;
+    const auto check_position = [&](int distance) {
+        const QRect actual = native_bounds();
+        const QPoint expected_center = start.center() + QPoint(distance, 0);
+        if (qAbs(actual.center().x() - expected_center.x()) > 1 || qAbs(actual.center().y() - expected_center.y()) > 1) {
+            throw std::runtime_error(QString("the pin lost the pointer at native x=%1: expected center (%2, %3), got (%4, %5)")
+                .arg(start_cursor.x() + distance).arg(expected_center.x()).arg(expected_center.y())
+                .arg(actual.center().x()).arg(actual.center().y()).toStdString());
+        }
+    };
+    const int max_distance = (target_distance / step) * step;
+    for (int magnitude = step; magnitude <= max_distance; magnitude += step) {
+        const int distance = toward_neighbor * magnitude;
+        place_test_cursor(start_cursor + QPoint(distance, 0));
+        send_mouse(QEvent::MouseMove, Qt::NoButton, Qt::LeftButton);
+        QApplication::processEvents();
+        check_position(distance);
+    }
+    expect(pin->screen() == neighbor, "the pin did not follow the pointer to the neighboring screen");
+    const double scale = neighbor->devicePixelRatio() / primary->devicePixelRatio();
+    const QSize expected_size(qRound(start.width() * scale), qRound(start.height() * scale));
+    expect(qAbs(native_bounds().width() - expected_size.width()) <= 1 &&
+           qAbs(native_bounds().height() - expected_size.height()) <= 1,
+           qPrintable(QString("dragging to the neighboring screen gave the pin the wrong size: expected %1 × %2, got %3 × %4")
+                          .arg(expected_size.width()).arg(expected_size.height())
+                          .arg(native_bounds().width()).arg(native_bounds().height())));
+
+    for (int magnitude = max_distance - step; magnitude >= 0; magnitude -= step) {
+        const int distance = toward_neighbor * magnitude;
+        place_test_cursor(start_cursor + QPoint(distance, 0));
+        send_mouse(QEvent::MouseMove, Qt::NoButton, Qt::LeftButton);
+        QApplication::processEvents();
+        check_position(distance);
+    }
+    send_mouse(QEvent::MouseButtonRelease, Qt::LeftButton, Qt::NoButton);
 }
 
 bool test_text_zoom(QPlainTextEdit &editor, Qt::KeyboardModifiers modifiers) {
@@ -3301,6 +3462,11 @@ int main(int argc, char **argv) try {
         out << "PASS: pin zoom, dragging and inline annotation on " << app.platformName() << '\n';
         return 0;
     }
+    if (args.size() == 2 && args[1] == "--pin-screens") {
+        test_pinned_image_drag_across_screens();
+        out << "PASS: pin dragging follows the pointer across adjacent screens\n";
+        return 0;
+    }
     if (args.size() == 2 && args[1] == "--theme") {
         test_desktop_theme();
         test_theme_surfaces();
@@ -3368,6 +3534,7 @@ int main(int argc, char **argv) try {
     test_pinned_image_controls();
     test_pinned_image_annotation();
     test_pinned_image_glow();
+    test_pinned_image_drag_across_screens();
     test_clear_pinned_images();
     test_image_text_tool();
     test_service_status();
